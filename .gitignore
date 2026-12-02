@@ -110,6 +110,7 @@ cache/
 runtime_data/
 aigc_output/
 temp/
+shots/
 
 # ==========================================
 # Python 数据脚本产物
