@@ -1,5 +1,5 @@
 // src/ui/map_view.cpp
-// 高德真实平面图 / 真实卫星图瓦片（4x3 高清大视野）+ 基于真实地图智能提取的 1:1 贴合路网
+// 高德真实平面图 / 高德真实卫星图 + 高德纯路网图层（style=8&ltype=2）骨架提取与 1:1 贴路渲染
 #include "map_view.h"
 
 #include <QBrush>
@@ -33,7 +33,7 @@ namespace {
 
 constexpr int kNodeRole = 0;
 constexpr double kPi = 3.14159265358979323846;
-constexpr int kGridX = 4;  // 4x3 高清紧凑视口（1024x768），让真实地点与建筑清晰放大
+constexpr int kGridX = 4;  // 4x3 紧凑高清真实视口（1024x768）
 constexpr int kGridY = 3;
 
 QPointF mapPoint(double x, double y) { return QPointF(x, -y); }
@@ -55,10 +55,9 @@ struct GeoCenter {
     int zoom;
 };
 
-// 全部 30 个真实景区与 30 所真实高校的高精度 GCJ-02 中心坐标（景区 z=16，校园 z=17）
 GeoCenter lookupRealSiteGeo(const ts::SiteInfo& info) {
     static const GeoCenter kScenicCoords[30] = {
-        {30.2565, 120.1455, 16},  // 0 西湖（孤山/白堤/苏堤核心区）
+        {30.2565, 120.1455, 16},  // 0 西湖（孤山/白堤/北山街核心区）
         {30.1325, 118.1695, 16},  // 1 黄山
         {39.9999, 116.2755, 16},  // 2 颐和园
         {36.2561, 117.1008, 16},  // 3 泰山
@@ -155,6 +154,8 @@ MapView::MapView(QWidget* parent) : QGraphicsView(parent) {
     setDragMode(QGraphicsView::ScrollHandDrag);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setBackgroundBrush(QColor(236, 241, 236));
     setMinimumSize(620, 520);
 }
@@ -217,7 +218,6 @@ void MapView::rebuild() {
     const GeoCenter geo = lookupRealSiteGeo(service_->site());
     metersPerPx_ = 156543.03392 * std::cos(geo.lat * kPi / 180.0) / std::pow(2.0, geo.zoom);
 
-    // 真实地图精确米制坐标系：[0, 1024 * mpp] x [0, 768 * mpp]
     const double worldW = kGridX * 256.0 * metersPerPx_;
     const double worldH = kGridY * 256.0 * metersPerPx_;
     mapBounds_ = QRectF(0.0, 0.0, worldW, worldH);
@@ -225,24 +225,27 @@ void MapView::rebuild() {
     if (layerMode_ == MapLayerMode::Schematic) {
         setBackgroundBrush(QColor(242, 245, 240));
         drawBackdrop();
-        emit tileStatusChanged(QStringLiteral("纯矢量路网底图"));
+        emit tileStatusChanged(QStringLiteral("纯矢量路网模式"));
     } else {
         setBackgroundBrush(layerMode_ == MapLayerMode::AmapSatellite ? QColor(20, 28, 36)
                                                                      : QColor(235, 239, 235));
         loadRealMapTiles();
     }
 
-    drawRoads();
-    drawNodes();
-    drawSelection();
+    // 若该站点已完成真实道路提取，则直接绘制真实提取路网；未提取完成前不绘制旧网格以免闪现假路网
+    if (layerMode_ == MapLayerMode::Schematic || extractedSiteIndex_ == service_->siteIndex()) {
+        drawRoads();
+        drawNodes();
+        drawSelection();
+    }
     scene_->setSceneRect(mapBounds_);
-    needsFit_ = true;
+    userZoomed_ = false;
     fitAll();
 }
 
 void MapView::drawBackdrop() {
     QPainterPath basePatch;
-    basePatch.addRoundedRect(mapBounds_, 18, 18);
+    basePatch.addRoundedRect(mapBounds_, 12, 12);
     auto* baseItem = scene_->addPath(basePatch, QPen(QColor(214, 224, 214), 1.5),
                                      QBrush(QColor(246, 248, 244)));
     baseItem->setZValue(-10);
@@ -262,22 +265,22 @@ void MapView::loadRealMapTiles() {
     const bool needExtract = (extractedSiteIndex_ != service_->siteIndex());
 
     if (needExtract) {
-        stitched2dImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
-        stitched2dImage_.fill(Qt::transparent);
-        stitched2dDone_ = 0;
-        stitched2dTotal_ = kGridX * kGridY;
+        stitchedRoadImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
+        stitchedRoadImage_.fill(Qt::transparent);
+        stitchedRoadDone_ = 0;
+        stitchedRoadTotal_ = kGridX * kGridY;
     }
 
     QDir().mkpath(QStringLiteral("cache/tiles"));
 
     const bool isSat = (layerMode_ == MapLayerMode::AmapSatellite);
     pendingTiles_ = isSat ? (kGridX * kGridY * 2) : (kGridX * kGridY);
-    if (isSat && needExtract) {
-        pendingTiles_ += kGridX * kGridY;  // 后台同步拉取 2D 瓦片用于精确路网提取
+    if (needExtract) {
+        pendingTiles_ += kGridX * kGridY;  // 拉取高德纯路网透明图层（style=8&ltype=2）用于骨架提取
     }
     loadedTiles_ = 0;
-    emit tileStatusChanged(isSat ? QStringLiteral("正在加载高德高清卫星图与智能路网...")
-                                 : QStringLiteral("正在加载高德高清平面图与智能路网..."));
+    emit tileStatusChanged(isSat ? QStringLiteral("正在加载高德高清卫星图与真实道路骨架...")
+                                 : QStringLiteral("正在加载高德高清平面图与真实道路骨架..."));
 
     for (int gy = 0; gy < kGridY; ++gy) {
         for (int gx = 0; gx < kGridX; ++gx) {
@@ -286,11 +289,7 @@ void MapView::loadRealMapTiles() {
             const QPointF cellPos(gx * cellW, gy * cellH);
             const int serverIdx = ((tx + ty) & 3) + 1;
 
-            const QString url2d = QStringLiteral(
-                                      "https://webrd0%1.is.autonavi.com/appmaptile?"
-                                      "lang=zh_cn&size=1&scale=1&style=8&x=%2&y=%3&z=%4")
-                                      .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
-
+            // 1. 视觉底图瓦片（平面图或卫星图+标注）
             if (!isSat) {
                 auto* item = new QGraphicsPixmapItem();
                 item->setPos(cellPos);
@@ -298,8 +297,13 @@ void MapView::loadRealMapTiles() {
                 item->setZValue(-10);
                 scene_->addItem(item);
                 tileItems_.append(item);
+
+                const QString url2d = QStringLiteral(
+                                          "https://webrd0%1.is.autonavi.com/appmaptile?"
+                                          "lang=zh_cn&size=1&scale=1&style=8&x=%2&y=%3&z=%4")
+                                          .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
                 fetchSingleTile(QStringLiteral("amap2d"), url2d, tx, ty, geo.zoom, gx, gy,
-                                needExtract, item, gen);
+                                false, item, gen);
             } else {
                 auto* satItem = new QGraphicsPixmapItem();
                 satItem->setPos(cellPos);
@@ -328,11 +332,16 @@ void MapView::loadRealMapTiles() {
                                            .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
                 fetchSingleTile(QStringLiteral("amaplbl"), lblUrl, tx, ty, geo.zoom, gx, gy,
                                 false, lblItem, gen);
+            }
 
-                if (needExtract) {
-                    fetchSingleTile(QStringLiteral("amap2d"), url2d, tx, ty, geo.zoom, gx, gy,
-                                    true, nullptr, gen);
-                }
+            // 2. 纯道路透明图层（style=8&ltype=2）：零文字/零建筑/零水系，100% 精准真实道路！
+            if (needExtract) {
+                const QString roadUrl = QStringLiteral(
+                                            "https://webst0%1.is.autonavi.com/appmaptile?"
+                                            "style=8&ltype=2&x=%2&y=%3&z=%4")
+                                            .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
+                fetchSingleTile(QStringLiteral("amaproad"), roadUrl, tx, ty, geo.zoom, gx, gy,
+                                true, nullptr, gen);
             }
         }
     }
@@ -358,21 +367,27 @@ void MapView::fetchSingleTile(const QString& layerKey,
                 targetItem->setPixmap(QPixmap::fromImage(img));
             }
             if (feedExtractor) {
-                QPainter painter(&stitched2dImage_);
+                QPainter painter(&stitchedRoadImage_);
                 painter.drawImage(gx * 256, gy * 256, img);
                 painter.end();
-                ++stitched2dDone_;
-                if (stitched2dDone_ >= stitched2dTotal_ && service_ != nullptr) {
+                ++stitchedRoadDone_;
+                if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
                     extractedSiteIndex_ = service_->siteIndex();
-                    emit amap2dStitched(stitched2dImage_, metersPerPx_, extractedSiteIndex_);
+                    emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, extractedSiteIndex_);
                 }
+            }
+        } else if (feedExtractor) {
+            ++stitchedRoadDone_;
+            if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
+                extractedSiteIndex_ = service_->siteIndex();
+                emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, extractedSiteIndex_);
             }
         }
         ++loadedTiles_;
         if (loadedTiles_ >= pendingTiles_) {
             const QString modeName = (layerMode_ == MapLayerMode::AmapSatellite)
-                                         ? QStringLiteral("高德高清卫星图 + 智能贴合路网（已就绪）")
-                                         : QStringLiteral("高德高清平面图 + 智能贴合路网（已就绪）");
+                                         ? QStringLiteral("高德真实卫星图 · 实时贴路路网已就绪")
+                                         : QStringLiteral("高德真实平面图 · 实时贴路路网已就绪");
             emit tileStatusChanged(modeName);
         }
     };
@@ -405,7 +420,7 @@ void MapView::fetchSingleTile(const QString& layerKey,
 }
 
 QColor MapView::roadColor(double congestion) const {
-    const int alpha = (layerMode_ == MapLayerMode::Schematic) ? 245 : 175;
+    const int alpha = (layerMode_ == MapLayerMode::Schematic) ? 245 : 155;
     if (congestion >= 0.72) {
         return QColor(34, 197, 94, alpha);
     }
@@ -418,7 +433,7 @@ QColor MapView::roadColor(double congestion) const {
 void MapView::drawRoads() {
     const ts::DirectedGraph& g = service_->graph();
     const bool realMap = (layerMode_ != MapLayerMode::Schematic);
-    const double s = std::max(0.8, metersPerPx_ * 0.9);
+    const double s = std::max(0.75, metersPerPx_ * 0.85);
 
     for (int e = 0; e < g.edgeCount(); ++e) {
         const auto& edge = g.edge(e);
@@ -427,17 +442,19 @@ void MapView::drawRoads() {
         const QLineF seg(mapPoint(a.x, a.y), mapPoint(b.x, b.y));
         const bool mainRoad = (edge.mask & ts::kModeShuttle) != 0;
 
-        QPen casingPen(realMap ? QColor(255, 255, 255, 130)
-                               : (mainRoad ? QColor(255, 255, 255) : QColor(226, 232, 240)));
-        casingPen.setWidthF((mainRoad ? 4.4 : 2.8) * s);
-        casingPen.setCapStyle(Qt::RoundCap);
-        auto* casing = scene_->addLine(seg, casingPen);
-        casing->setZValue(-2);
-        casing->setVisible(showRoadOverlay_);
-        roadCasingItems_.append(casing);
+        if (!realMap) {
+            QPen casingPen(mainRoad ? QColor(255, 255, 255) : QColor(226, 232, 240));
+            casingPen.setWidthF((mainRoad ? 5.2 : 3.2) * s);
+            casingPen.setCapStyle(Qt::RoundCap);
+            auto* casing = scene_->addLine(seg, casingPen);
+            casing->setZValue(-2);
+            casing->setVisible(showRoadOverlay_);
+            roadCasingItems_.append(casing);
+        }
 
+        // 贴合在真实高德道路中心线的轻盈路况着色线
         QPen fillPen(roadColor(g.congestion(e, clock_)));
-        fillPen.setWidthF((mainRoad ? 2.6 : 1.5) * s);
+        fillPen.setWidthF((mainRoad ? 2.5 : 1.5) * s);
         fillPen.setCapStyle(Qt::RoundCap);
         auto* item = scene_->addLine(seg, fillPen);
         item->setZValue(0);
@@ -448,32 +465,32 @@ void MapView::drawRoads() {
 
 void MapView::drawNodes() {
     const ts::DirectedGraph& g = service_->graph();
-    const double s = std::max(0.8, metersPerPx_ * 0.95);
-    const QFont labelFont(QStringLiteral("Microsoft YaHei UI"), std::max(7, static_cast<int>(7.5 * s)), QFont::DemiBold);
+    const double s = std::max(0.75, metersPerPx_ * 0.9);
+    const QFont labelFont(QStringLiteral("Microsoft YaHei UI"), std::max(7, static_cast<int>(7.2 * s)), QFont::DemiBold);
     const QFontMetricsF fm(labelFont);
 
     for (int i = 0; i < g.nodeCount(); ++i) {
         const auto& n = g.node(i);
+        // 真实折线拐点与普通路口不画杂乱灰点，保持商业地图级干净画面（仍可通过点击吸附选中！）
+        if (n.kind == ts::NodeKind::Intersection) continue;
+        if (n.kind == ts::NodeKind::Facility && !showFacilityLabels_) continue;
+
         const QPointF p = mapPoint(n.x, n.y);
-        QColor fill(148, 163, 184);
-        double radius = 2.0 * s;
+        QColor fill(249, 115, 22);
+        double radius = 5.6 * s;
         switch (n.kind) {
-            case ts::NodeKind::Attraction: fill = QColor(249, 115, 22); radius = 6.2 * s; break;
-            case ts::NodeKind::Teaching: fill = QColor(37, 99, 235); radius = 6.0 * s; break;
-            case ts::NodeKind::Dormitory: fill = QColor(139, 92, 246); radius = 5.2 * s; break;
-            case ts::NodeKind::Office: fill = QColor(14, 165, 233); radius = 5.2 * s; break;
-            case ts::NodeKind::Library: fill = QColor(29, 78, 216); radius = 6.0 * s; break;
+            case ts::NodeKind::Attraction: fill = QColor(249, 115, 22); radius = 5.8 * s; break;
+            case ts::NodeKind::Teaching: fill = QColor(37, 99, 235); radius = 5.6 * s; break;
+            case ts::NodeKind::Library: fill = QColor(29, 78, 216); radius = 5.8 * s; break;
             case ts::NodeKind::Facility: fill = QColor(234, 179, 8); radius = 4.2 * s; break;
-            default: fill = QColor(180, 188, 200, 150); radius = 2.0 * s; break;
+            default: fill = QColor(14, 165, 233); radius = 5.0 * s; break;
         }
 
-        if (n.kind != ts::NodeKind::Intersection && n.kind != ts::NodeKind::Facility) {
-            auto* pad = scene_->addEllipse(p.x() - radius - 2.5 * s, p.y() - radius - 2.5 * s,
-                                           (radius + 2.5 * s) * 2, (radius + 2.5 * s) * 2,
-                                           Qt::NoPen, QBrush(QColor(fill.red(), fill.green(), fill.blue(), 65)));
-            pad->setZValue(1);
-            nodeItems_.append(pad);
-        }
+        auto* pad = scene_->addEllipse(p.x() - radius - 2.2 * s, p.y() - radius - 2.2 * s,
+                                       (radius + 2.2 * s) * 2, (radius + 2.2 * s) * 2,
+                                       Qt::NoPen, QBrush(QColor(fill.red(), fill.green(), fill.blue(), 70)));
+        pad->setZValue(1);
+        nodeItems_.append(pad);
 
         auto* dot = scene_->addEllipse(p.x() - radius, p.y() - radius, radius * 2, radius * 2,
                                        QPen(QColor(255, 255, 255), 1.6 * s), QBrush(fill));
@@ -482,30 +499,25 @@ void MapView::drawNodes() {
         dot->setToolTip(QString::fromStdString(n.name));
         nodeItems_.append(dot);
 
-        const bool wantLabel =
-            (n.kind != ts::NodeKind::Intersection) &&
-            (n.kind != ts::NodeKind::Facility || showFacilityLabels_);
-        if (wantLabel) {
-            const QString text = QString::fromStdString(n.name);
-            const QRectF tr = fm.boundingRect(text);
-            const QPointF pos(p.x() + radius + 4.0 * s, p.y() - tr.height() * 0.55);
+        const QString text = QString::fromStdString(n.name);
+        const QRectF tr = fm.boundingRect(text);
+        const QPointF pos(p.x() + radius + 3.5 * s, p.y() - tr.height() * 0.55);
 
-            QPainterPath pill;
-            pill.addRoundedRect(pos.x() - 4.0 * s, pos.y() - 1.5 * s,
-                                tr.width() + 8.0 * s, tr.height() + 3.0 * s, 4.5 * s, 4.5 * s);
-            auto* bg = scene_->addPath(pill, QPen(QColor(15, 23, 42, 90), 0.8 * s),
-                                       QBrush(QColor(255, 255, 255, 240)));
-            bg->setZValue(3);
-            bg->setData(kNodeRole, i);
-            nodeItems_.append(bg);
+        QPainterPath pill;
+        pill.addRoundedRect(pos.x() - 3.5 * s, pos.y() - 1.5 * s,
+                            tr.width() + 7.0 * s, tr.height() + 3.0 * s, 4.0 * s, 4.0 * s);
+        auto* bg = scene_->addPath(pill, QPen(QColor(15, 23, 42, 85), 0.7 * s),
+                                   QBrush(QColor(255, 255, 255, 236)));
+        bg->setZValue(3);
+        bg->setData(kNodeRole, i);
+        nodeItems_.append(bg);
 
-            auto* label = scene_->addSimpleText(text, labelFont);
-            label->setBrush(QColor(15, 23, 42));
-            label->setPos(pos);
-            label->setZValue(3.5);
-            label->setData(kNodeRole, i);
-            nodeItems_.append(label);
-        }
+        auto* label = scene_->addSimpleText(text, labelFont);
+        label->setBrush(QColor(15, 23, 42));
+        label->setPos(pos);
+        label->setZValue(3.5);
+        label->setData(kNodeRole, i);
+        nodeItems_.append(label);
     }
 }
 
@@ -517,7 +529,7 @@ void MapView::drawSelection() {
     selectionItems_.clear();
     if (service_ == nullptr) return;
     const ts::DirectedGraph& g = service_->graph();
-    const double s = std::max(0.85, metersPerPx_ * 0.95);
+    const double s = std::max(0.8, metersPerPx_ * 0.9);
 
     auto addPin = [&](const QPointF& p, const QColor& color, const QString& badgeText) {
         auto* shadow = scene_->addEllipse(p.x() - 7 * s, p.y() - 3 * s, 14 * s, 6 * s, Qt::NoPen,
@@ -567,7 +579,7 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
     clearOverlay();
     if (path.size() < 2 || service_ == nullptr) return;
     const ts::DirectedGraph& g = service_->graph();
-    const double s = std::max(0.85, metersPerPx_ * 0.95);
+    const double s = std::max(0.8, metersPerPx_ * 0.9);
 
     QPainterPath pp;
     const auto& first = g.node(path[0]);
@@ -577,28 +589,33 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
         pp.lineTo(mapPoint(n.x, n.y));
     }
 
-    auto* halo = scene_->addPath(pp, QPen(haloColor, 14.0 * s, Qt::SolidLine,
+    auto* halo = scene_->addPath(pp, QPen(haloColor, 13.0 * s, Qt::SolidLine,
                                           Qt::RoundCap, Qt::RoundJoin));
     halo->setZValue(4.5);
     pathItems_.append(halo);
 
-    auto* border = scene_->addPath(pp, QPen(QColor(255, 255, 255, 245), 8.6 * s, Qt::SolidLine,
+    auto* border = scene_->addPath(pp, QPen(QColor(255, 255, 255, 245), 8.2 * s, Qt::SolidLine,
                                             Qt::RoundCap, Qt::RoundJoin));
     border->setZValue(4.8);
     pathItems_.append(border);
 
-    auto* core = scene_->addPath(pp, QPen(coreColor, 5.6 * s, Qt::SolidLine,
+    auto* core = scene_->addPath(pp, QPen(coreColor, 5.2 * s, Qt::SolidLine,
                                           Qt::RoundCap, Qt::RoundJoin));
     core->setZValue(5.0);
     pathItems_.append(core);
 
+    // 沿真实弯曲道路每隔一定距离绘制方向箭头
+    double accDist = 0.0;
+    const double arrowStep = 45.0 * s;
     for (int i = 0; i + 1 < path.size(); ++i) {
         const QPointF a = mapPoint(g.node(path[i]).x, g.node(path[i]).y);
         const QPointF b = mapPoint(g.node(path[i + 1]).x, g.node(path[i + 1]).y);
         const double dx = b.x() - a.x();
         const double dy = b.y() - a.y();
         const double len = std::hypot(dx, dy);
-        if (len < 18.0 * s) continue;
+        accDist += len;
+        if (len < 8.0 * s || accDist < arrowStep) continue;
+        accDist = 0.0;
 
         const QPointF mid((a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5);
         const double ux = dx / len;
@@ -607,9 +624,9 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
         const double py = ux;
 
         QPainterPath chevron;
-        chevron.moveTo(mid.x() - ux * 3.2 * s + px * 2.8 * s, mid.y() - uy * 3.2 * s + py * 2.8 * s);
-        chevron.lineTo(mid.x() + ux * 2.6 * s, mid.y() + uy * 2.6 * s);
-        chevron.lineTo(mid.x() - ux * 3.2 * s - px * 2.8 * s, mid.y() - uy * 3.2 * s - py * 2.8 * s);
+        chevron.moveTo(mid.x() - ux * 3.0 * s + px * 2.6 * s, mid.y() - uy * 3.0 * s + py * 2.6 * s);
+        chevron.lineTo(mid.x() + ux * 2.5 * s, mid.y() + uy * 2.5 * s);
+        chevron.lineTo(mid.x() - ux * 3.0 * s - px * 2.6 * s, mid.y() - uy * 3.0 * s - py * 2.6 * s);
 
         auto* arrow = scene_->addPath(chevron, QPen(QColor(255, 255, 255, 240), 1.8 * s,
                                                     Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -656,53 +673,71 @@ void MapView::setFacilityLabelsVisible(bool visible) {
 }
 
 void MapView::fitAll() {
-    if (scene_ == nullptr || scene_->items().isEmpty()) return;
+    if (scene_ == nullptr || mapBounds_.isEmpty()) return;
     if (viewport()->width() < 50 || viewport()->height() < 50) return;
+    resetTransform();
+    // 铺满整个右侧地图视口，杜绝两侧灰边/黑边，让真实道路与地标最大最清晰
     fitInView(mapBounds_, Qt::KeepAspectRatioByExpanding);
     centerOn(mapBounds_.center());
-    needsFit_ = false;
+    userZoomed_ = false;
 }
 
 void MapView::zoomIn() {
-    needsFit_ = false;
+    userZoomed_ = true;
     scale(1.22, 1.22);
 }
 
 void MapView::zoomOut() {
-    needsFit_ = false;
+    userZoomed_ = true;
     scale(1.0 / 1.22, 1.0 / 1.22);
 }
 
 void MapView::resizeEvent(QResizeEvent* event) {
     QGraphicsView::resizeEvent(event);
-    if (needsFit_) fitAll();
+    if (!userZoomed_) fitAll();
 }
 
 void MapView::showEvent(QShowEvent* event) {
     QGraphicsView::showEvent(event);
-    if (needsFit_) fitAll();
+    if (!userZoomed_) fitAll();
 }
 
 void MapView::wheelEvent(QWheelEvent* event) {
     const double factor = event->angleDelta().y() > 0 ? 1.18 : 1.0 / 1.18;
-    needsFit_ = false;
+    userZoomed_ = true;
     scale(factor, factor);
     event->accept();
 }
 
 void MapView::mousePressEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && service_ != nullptr) {
+    if (event->button() == Qt::LeftButton && service_ != nullptr && !(event->modifiers() & Qt::ShiftModifier)) {
         const QPointF scenePos = mapToScene(event->pos());
+        // 1. 优先命中地标圆点或标签
         const QList<QGraphicsItem*> hits = scene_->items(scenePos);
         for (QGraphicsItem* item : hits) {
             const QVariant v = item->data(kNodeRole);
             if (v.isValid()) {
                 emit nodeClicked(v.toInt());
-                if (!(event->modifiers() & Qt::ShiftModifier)) {
-                    event->accept();
-                    return;
-                }
+                event->accept();
+                return;
             }
+        }
+        // 2. 点击地图上任意真实道路附近时，自动吸附到最近真实道路节点（高德式交互）
+        const ts::DirectedGraph& g = service_->graph();
+        double bestDist = 28.0 * metersPerPx_;
+        int bestNode = -1;
+        for (int i = 0; i < g.nodeCount(); ++i) {
+            const QPointF np = mapPoint(g.node(i).x, g.node(i).y);
+            const double d = std::hypot(np.x() - scenePos.x(), np.y() - scenePos.y());
+            if (d < bestDist) {
+                bestDist = d;
+                bestNode = i;
+            }
+        }
+        if (bestNode >= 0) {
+            emit nodeClicked(bestNode);
+            event->accept();
+            return;
         }
     }
     QGraphicsView::mousePressEvent(event);

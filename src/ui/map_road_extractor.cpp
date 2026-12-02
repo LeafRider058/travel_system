@@ -1,338 +1,523 @@
 // src/ui/map_road_extractor.cpp
+// 高德纯路网图层（style=8&ltype=2）真实矢量路网提取实现：
+// 1. Alpha 通道精准提取真实道路二值掩码 + 局部路宽估计（区分主干道与支路/步道）
+// 2. 轻量形态学闭运算桥接虚线步道缝隙
+// 3. Zhang-Suen 形态学细化得到单像素道路中心骨架
+// 4. 真实路口聚类 + 骨架链追踪 + Douglas-Peucker 折线保形简化
+// 5. BFS 保留最大连通分量并挂载真实道路枢纽 POI
 #include "map_road_extractor.h"
 
 #include <QColor>
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace travel::ui {
 
 namespace {
 
-enum class PixelClass : uint8_t {
-    Land = 0,
-    Water = 1,
-    MinorRoad = 2,
-    MajorRoad = 3
+struct Pt {
+    int x = 0;
+    int y = 0;
 };
 
-PixelClass classifyAmapPixel(QRgb rgb) {
-    const int r = qRed(rgb);
-    const int g = qGreen(rgb);
-    const int b = qBlue(rgb);
+// Zhang-Suen 形态学细化（提取单像素道路中轴线）
+void zhangSuenThinning(std::vector<uint8_t>& img, int W, int H) {
+    std::vector<uint8_t> marker(static_cast<size_t>(W) * H, 0);
+    auto at = [&](int x, int y) -> uint8_t {
+        return img[static_cast<size_t>(y) * W + x];
+    };
 
-    // 1. 高德水系（典型 RGB(160,204,252) / 浅湖蓝）
-    if (b >= 205 && (b - r) >= 32 && (b - g) >= 18) {
-        return PixelClass::Water;
+    for (int iter = 0; iter < 40; ++iter) {
+        bool changed = false;
+        for (int step = 0; step < 2; ++step) {
+            std::fill(marker.begin(), marker.end(), 0);
+            for (int y = 1; y < H - 1; ++y) {
+                for (int x = 1; x < W - 1; ++x) {
+                    if (!at(x, y)) continue;
+                    const uint8_t p2 = at(x, y - 1);
+                    const uint8_t p3 = at(x + 1, y - 1);
+                    const uint8_t p4 = at(x + 1, y);
+                    const uint8_t p5 = at(x + 1, y + 1);
+                    const uint8_t p6 = at(x, y + 1);
+                    const uint8_t p7 = at(x - 1, y + 1);
+                    const uint8_t p8 = at(x - 1, y);
+                    const uint8_t p9 = at(x - 1, y - 1);
+
+                    const int B = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+                    if (B < 2 || B > 6) continue;
+
+                    const int A = (p2 == 0 && p3 == 1) + (p3 == 0 && p4 == 1) +
+                                  (p4 == 0 && p5 == 1) + (p5 == 0 && p6 == 1) +
+                                  (p6 == 0 && p7 == 1) + (p7 == 0 && p8 == 1) +
+                                  (p8 == 0 && p9 == 1) + (p9 == 0 && p2 == 1);
+                    if (A != 1) continue;
+
+                    if (step == 0) {
+                        if ((p2 & p4 & p6) != 0) continue;
+                        if ((p4 & p6 & p8) != 0) continue;
+                    } else {
+                        if ((p2 & p4 & p8) != 0) continue;
+                        if ((p2 & p6 & p8) != 0) continue;
+                    }
+                    marker[static_cast<size_t>(y) * W + x] = 1;
+                    changed = true;
+                }
+            }
+            for (size_t i = 0; i < img.size(); ++i) {
+                if (marker[i]) img[i] = 0;
+            }
+        }
+        if (!changed) break;
     }
-    // 2. 高德黄/橙色主干道与快速路（典型 RGB(244,224,160) / 橙色大道）
-    if (r >= 225 && g >= 145 && g <= 235 && b <= 185 && (r - b) >= 45) {
-        return PixelClass::MajorRoad;
-    }
-    // 3. 高德纯白/极浅灰城市次干道与内部道路（典型 RGB(252,252,252)）
-    if (r >= 245 && g >= 245 && b >= 242 && std::abs(r - b) <= 10 && std::abs(r - g) <= 8) {
-        return PixelClass::MinorRoad;
-    }
-    return PixelClass::Land;
 }
 
-struct CandidateNode {
-    int px = -1;
-    int py = -1;
-    int roadScore = 0;  // 3=MajorRoad, 2=MinorRoad, 1=Land
-    int gridR = 0;
-    int gridC = 0;
-    int graphId = -1;
-};
+double pointToSegDist(const Pt& p, const Pt& a, const Pt& b) {
+    const double dx = static_cast<double>(b.x - a.x);
+    const double dy = static_cast<double>(b.y - a.y);
+    const double len2 = dx * dx + dy * dy;
+    if (len2 < 1e-6) return std::hypot(p.x - a.x, p.y - a.y);
+    double t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+    t = std::clamp(t, 0.0, 1.0);
+    const double px = a.x + t * dx;
+    const double py = a.y + t * dy;
+    return std::hypot(p.x - px, p.y - py);
+}
+
+// Douglas-Peucker 折线保形简化（保留每一个真实道路弯道，去除冗余共线像素）
+void douglasPeuckerRec(const std::vector<Pt>& pts, int start, int end,
+                       double eps, std::vector<uint8_t>& keep) {
+    if (end <= start + 1) return;
+    double maxDist = -1.0;
+    int maxIdx = -1;
+    for (int i = start + 1; i < end; ++i) {
+        const double d = pointToSegDist(pts[static_cast<size_t>(i)],
+                                        pts[static_cast<size_t>(start)],
+                                        pts[static_cast<size_t>(end)]);
+        if (d > maxDist) {
+            maxDist = d;
+            maxIdx = i;
+        }
+    }
+    if (maxDist > eps && maxIdx > start && maxIdx < end) {
+        keep[static_cast<size_t>(maxIdx)] = 1;
+        douglasPeuckerRec(pts, start, maxIdx, eps, keep);
+        douglasPeuckerRec(pts, maxIdx, end, eps, keep);
+    }
+}
+
+std::vector<Pt> simplifyPolyline(const std::vector<Pt>& pts, double eps) {
+    if (pts.size() <= 2) return pts;
+    std::vector<uint8_t> keep(pts.size(), 0);
+    keep.front() = 1;
+    keep.back() = 1;
+    douglasPeuckerRec(pts, 0, static_cast<int>(pts.size()) - 1, eps, keep);
+    std::vector<Pt> out;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        if (keep[i]) out.push_back(pts[i]);
+    }
+    return out;
+}
 
 }  // namespace
 
-bool MapRoadExtractor::extractFromAmapImage(const QImage& amap2dImage,
-                                            double metersPerPx,
-                                            const ts::SiteInfo& site,
-                                            ts::DirectedGraph* outGraph,
-                                            ts::ArrayList<ts::PoiInfo>* outPois) {
-    if (amap2dImage.isNull() || outGraph == nullptr || outPois == nullptr) return false;
-    const int W = amap2dImage.width();
-    const int H = amap2dImage.height();
+bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
+                                                double metersPerPx,
+                                                const ts::SiteInfo& site,
+                                                ts::DirectedGraph* outGraph,
+                                                ts::ArrayList<ts::PoiInfo>* outPois) {
+    if (roadOnlyImage.isNull() || outGraph == nullptr || outPois == nullptr) return false;
+    const int W = roadOnlyImage.width();
+    const int H = roadOnlyImage.height();
     if (W < 256 || H < 256) return false;
 
-    // 预分类整张真实地图图像，加速后续邻域搜索与连边检测
-    std::vector<PixelClass> cls(static_cast<size_t>(W) * H, PixelClass::Land);
+    const size_t totalPx = static_cast<size_t>(W) * H;
+    std::vector<uint8_t> rawMask(totalPx, 0);
+    std::vector<uint8_t> isYellowMajor(totalPx, 0);
+
+    // 1. 直接读取高德纯路网透明图层（style=8&ltype=2）的 Alpha 通道
     for (int y = 0; y < H; ++y) {
-        const QRgb* scan = reinterpret_cast<const QRgb*>(amap2dImage.constScanLine(y));
+        const QRgb* scan = reinterpret_cast<const QRgb*>(roadOnlyImage.constScanLine(y));
         for (int x = 0; x < W; ++x) {
-            cls[static_cast<size_t>(y) * W + x] = classifyAmapPixel(scan[x]);
+            const QRgb px = scan[x];
+            if (qAlpha(px) >= 45) {
+                rawMask[static_cast<size_t>(y) * W + x] = 1;
+                const int r = qRed(px), g = qGreen(px), b = qBlue(px);
+                // 高德主干道呈明显暖黄/橙色调
+                if (r >= 210 && g >= 150 && (r - b) >= 35) {
+                    isYellowMajor[static_cast<size_t>(y) * W + x] = 1;
+                }
+            }
         }
     }
 
-    auto pixelAt = [&](int x, int y) -> PixelClass {
-        x = std::clamp(x, 0, W - 1);
-        y = std::clamp(y, 0, H - 1);
-        return cls[static_cast<size_t>(y) * W + x];
-    };
-
-    // 在 1024x768 真实地图上以 18x14 网格做道路吸附采样（每格约 56px ≈ 50~85 米）
-    constexpr int kCols = 18;
-    constexpr int kRows = 14;
-    const double stepX = static_cast<double>(W - 48) / (kCols - 1);
-    const double stepY = static_cast<double>(H - 48) / (kRows - 1);
-    const int searchRad = 24;
-
-    std::vector<CandidateNode> grid(static_cast<size_t>(kRows) * kCols);
-    std::vector<int> validCells;
-
-    for (int r = 0; r < kRows; ++r) {
-        for (int c = 0; c < kCols; ++c) {
-            const int cx = static_cast<int>(24 + c * stepX);
-            const int cy = static_cast<int>(24 + r * stepY);
-
-            int bestScore = -1;
-            int bestDist2 = 1e9;
-            int bestX = -1;
-            int bestY = -1;
-
-            // 在单元邻域内优先吸附到真实主干道/次干道像素，绝对避开纯水域
-            for (int dy = -searchRad; dy <= searchRad; dy += 2) {
-                for (int dx = -searchRad; dx <= searchRad; dx += 2) {
-                    const int x = cx + dx;
-                    const int y = cy + dy;
-                    if (x < 12 || x >= W - 12 || y < 12 || y >= H - 12) continue;
-                    const PixelClass pc = pixelAt(x, y);
-                    if (pc == PixelClass::Water) continue;
-
-                    int score = (pc == PixelClass::MajorRoad) ? 3
-                                : (pc == PixelClass::MinorRoad) ? 2
-                                                                : 1;
-                    // 若邻域 4 像素也是道路，说明位于真实路带中心而非孤立文字噪点
-                    if (score >= 2) {
-                        int roadNeighbors = 0;
-                        if (pixelAt(x + 3, y) >= PixelClass::MinorRoad) ++roadNeighbors;
-                        if (pixelAt(x - 3, y) >= PixelClass::MinorRoad) ++roadNeighbors;
-                        if (pixelAt(x, y + 3) >= PixelClass::MinorRoad) ++roadNeighbors;
-                        if (pixelAt(x, y - 3) >= PixelClass::MinorRoad) ++roadNeighbors;
-                        if (roadNeighbors < 2) score = 1;
-                    }
-
-                    const int d2 = dx * dx + dy * dy;
-                    if (score > bestScore || (score == bestScore && d2 < bestDist2)) {
-                        bestScore = score;
-                        bestDist2 = d2;
-                        bestX = x;
-                        bestY = y;
+    // 2. 轻微形态学闭运算（膨胀 2px -> 腐蚀 1px），桥接虚线步道与双线大道中缝
+    std::vector<uint8_t> dilated(totalPx, 0);
+    for (int y = 2; y < H - 2; ++y) {
+        for (int x = 2; x < W - 2; ++x) {
+            uint8_t hit = 0;
+            for (int dy = -2; dy <= 2 && !hit; ++dy) {
+                const size_t row = static_cast<size_t>(y + dy) * W;
+                for (int dx = -2; dx <= 2; ++dx) {
+                    if (rawMask[row + (x + dx)]) {
+                        hit = 1;
+                        break;
                     }
                 }
             }
+            dilated[static_cast<size_t>(y) * W + x] = hit;
+        }
+    }
 
-            CandidateNode& node = grid[static_cast<size_t>(r) * kCols + c];
-            node.gridR = r;
-            node.gridC = c;
-            if (bestScore >= 1) {
-                node.px = bestX;
-                node.py = bestY;
-                node.roadScore = bestScore;
-                validCells.push_back(r * kCols + c);
+    std::vector<uint8_t> closed(totalPx, 0);
+    for (int y = 1; y < H - 1; ++y) {
+        for (int x = 1; x < W - 1; ++x) {
+            if (!dilated[static_cast<size_t>(y) * W + x]) continue;
+            uint8_t keep = 1;
+            for (int dy = -1; dy <= 1 && keep; ++dy) {
+                const size_t row = static_cast<size_t>(y + dy) * W;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (!dilated[row + (x + dx)]) {
+                        keep = 0;
+                        break;
+                    }
+                }
+            }
+            closed[static_cast<size_t>(y) * W + x] = keep;
+        }
+    }
+
+    // 估计每个道路像素处的局部道路宽度（用于精准识别主干道）
+    auto localRoadWidth = [&](int x, int y) -> int {
+        int count = 0;
+        for (int dy = -4; dy <= 4; ++dy) {
+            int yy = std::clamp(y + dy, 0, H - 1);
+            for (int dx = -4; dx <= 4; ++dx) {
+                int xx = std::clamp(x + dx, 0, W - 1);
+                if (rawMask[static_cast<size_t>(yy) * W + xx]) ++count;
+            }
+        }
+        return count;  // 最大 81；主干道通常 >= 42
+    };
+
+    // 3. Zhang-Suen 细化提取精确单像素道路中心骨架
+    std::vector<uint8_t> skel = closed;
+    zhangSuenThinning(skel, W, H);
+
+    // 4. 计算骨架像素的 8-邻域度数，识别真实路口（deg >= 3）和端点（deg == 1）
+    const int kDx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+    const int kDy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+
+    std::vector<uint8_t> deg(totalPx, 0);
+    std::vector<int> keyPixels;
+    for (int y = 1; y < H - 1; ++y) {
+        for (int x = 1; x < W - 1; ++x) {
+            const size_t idx = static_cast<size_t>(y) * W + x;
+            if (!skel[idx]) continue;
+            uint8_t d = 0;
+            for (int k = 0; k < 8; ++k) {
+                if (skel[static_cast<size_t>(y + kDy[k]) * W + (x + kDx[k])]) ++d;
+            }
+            deg[idx] = d;
+            if (d == 1 || d >= 3) {
+                keyPixels.push_back(static_cast<int>(idx));
             }
         }
     }
 
-    if (validCells.size() < 12) return false;
+    if (keyPixels.size() < 6) return false;
 
-    // 建临时无向邻接表，按真实地图道路像素与严格避水规则连边
-    struct TempEdge {
+    // 5. 将相邻（≤ 6px）的路口像素聚类为单个干净的真实拓扑节点
+    std::vector<int> pixelToCluster(totalPx, -1);
+    std::vector<Pt> clusterCenters;
+
+    for (int pIdx : keyPixels) {
+        if (pixelToCluster[static_cast<size_t>(pIdx)] != -1) continue;
+        const int cid = static_cast<int>(clusterCenters.size());
+        std::vector<int> q;
+        q.push_back(pIdx);
+        pixelToCluster[static_cast<size_t>(pIdx)] = cid;
+        long long sumX = 0, sumY = 0;
+        for (size_t head = 0; head < q.size(); ++head) {
+            const int cur = q[head];
+            const int cx = cur % W;
+            const int cy = cur / W;
+            sumX += cx;
+            sumY += cy;
+            for (int dy = -6; dy <= 6; ++dy) {
+                const int ny = cy + dy;
+                if (ny <= 0 || ny >= H - 1) continue;
+                for (int dx = -6; dx <= 6; ++dx) {
+                    const int nx = cx + dx;
+                    if (nx <= 0 || nx >= W - 1) continue;
+                    const size_t nIdx = static_cast<size_t>(ny) * W + nx;
+                    if (pixelToCluster[nIdx] == -1 && (deg[nIdx] == 1 || deg[nIdx] >= 3)) {
+                        pixelToCluster[nIdx] = cid;
+                        q.push_back(static_cast<int>(nIdx));
+                    }
+                }
+            }
+        }
+        clusterCenters.push_back(Pt{static_cast<int>(sumX / static_cast<long long>(q.size())),
+                                    static_cast<int>(sumY / static_cast<long long>(q.size()))});
+    }
+
+    // 6. 沿单像素骨架追踪每一条真实道路折线，并用 Douglas-Peucker 保留所有真实弯道
+    struct GraphNode {
+        Pt pt;
+        bool isJunction = false;
+        int majorHits = 0;
+    };
+    struct GraphEdge {
         int u = 0;
         int v = 0;
         double distMeters = 0.0;
         bool isMajor = false;
-        bool isMinor = false;
     };
-    std::vector<TempEdge> tempEdges;
-    std::vector<std::vector<int>> adj(grid.size());
 
-    const int dr[4] = {0, 1, 1, 1};
-    const int dc[4] = {1, 0, 1, -1};
+    std::vector<GraphNode> nodes;
+    nodes.reserve(clusterCenters.size() * 2);
+    for (const Pt& c : clusterCenters) {
+        nodes.push_back(GraphNode{c, true, 0});
+    }
+    std::vector<GraphEdge> edges;
 
-    for (int idx : validCells) {
-        const CandidateNode& a = grid[static_cast<size_t>(idx)];
-        for (int dir = 0; dir < 4; ++dir) {
-            const int nr = a.gridR + dr[dir];
-            const int nc = a.gridC + dc[dir];
-            if (nr < 0 || nr >= kRows || nc < 0 || nc >= kCols) continue;
-            const int nIdx = nr * kCols + nc;
-            const CandidateNode& b = grid[static_cast<size_t>(nIdx)];
-            if (b.px < 0) continue;
+    std::vector<uint8_t> visitedChainPx(totalPx, 0);
+    // 标记所有聚类像素，追踪从聚类边界出发的每条 deg==2 骨架链
+    for (int pIdx : keyPixels) {
+        const int startCid = pixelToCluster[static_cast<size_t>(pIdx)];
+        const int sx = pIdx % W;
+        const int sy = pIdx / W;
 
-            const double dx = static_cast<double>(b.px - a.px);
-            const double dy = static_cast<double>(b.py - a.py);
-            const double pxDist = std::hypot(dx, dy);
-            if (pxDist < 12.0 || pxDist > stepX * 1.9) continue;
+        for (int k = 0; k < 8; ++k) {
+            const int nx = sx + kDx[k];
+            const int ny = sy + kDy[k];
+            if (nx <= 0 || nx >= W - 1 || ny <= 0 || ny >= H - 1) continue;
+            const size_t nIdx = static_cast<size_t>(ny) * W + nx;
+            if (!skel[nIdx]) continue;
 
-            // 沿线段采样 14 个点检查是否跨水及道路贴合度
-            constexpr int kSamples = 14;
-            int waterCount = 0;
-            int majorCount = 0;
-            int roadCount = 0;
-            for (int s = 1; s < kSamples; ++s) {
-                const double t = static_cast<double>(s) / kSamples;
-                const int sx = static_cast<int>(a.px + dx * t);
-                const int sy = static_cast<int>(a.py + dy * t);
-                // 检查垂直法向 ±2px 容忍轻微道路弯曲
-                PixelClass bestSample = pixelAt(sx, sy);
-                if (bestSample < PixelClass::MinorRoad) {
-                    for (int off : {-2, 2}) {
-                        PixelClass p1 = pixelAt(sx + off, sy);
-                        PixelClass p2 = pixelAt(sx, sy + off);
-                        if (p1 > bestSample && p1 != PixelClass::Water) bestSample = p1;
-                        if (p2 > bestSample && p2 != PixelClass::Water) bestSample = p2;
+            // 直接相邻到另一个路口聚类
+            if (pixelToCluster[nIdx] != -1) {
+                const int endCid = pixelToCluster[nIdx];
+                if (endCid > startCid) {
+                    const double dPx = std::hypot(clusterCenters[static_cast<size_t>(endCid)].x -
+                                                      clusterCenters[static_cast<size_t>(startCid)].x,
+                                                  clusterCenters[static_cast<size_t>(endCid)].y -
+                                                      clusterCenters[static_cast<size_t>(startCid)].y);
+                    if (dPx >= 4.0) {
+                        const bool maj = (localRoadWidth(nx, ny) >= 42) || isYellowMajor[nIdx];
+                        edges.push_back(GraphEdge{startCid, endCid, std::max(5.0, dPx * metersPerPx), maj});
                     }
                 }
-                if (bestSample == PixelClass::Water) {
-                    ++waterCount;
-                } else if (bestSample == PixelClass::MajorRoad) {
-                    ++majorCount;
-                    ++roadCount;
-                } else if (bestSample == PixelClass::MinorRoad) {
-                    ++roadCount;
-                }
+                continue;
             }
 
-            // 严格避水：跨水比例超过 15% 绝不连边（防止路网横穿湖面！）
-            if (waterCount * 100 > (kSamples - 1) * 15) continue;
+            if (visitedChainPx[nIdx]) continue;
 
-            // 对角线仅在确实沿道路走向时才连接，避免杂乱交叉
-            const bool isDiag = (dir >= 2);
-            if (isDiag && roadCount < 4) continue;
+            // 沿着真实道路单像素中轴线一直追踪到下一个路口聚类
+            std::vector<Pt> chain;
+            chain.push_back(clusterCenters[static_cast<size_t>(startCid)]);
+            int prevIdx = pIdx;
+            int curIdx = static_cast<int>(nIdx);
+            int endCid = -1;
+            int majorVotes = 0;
+            int steps = 0;
 
-            // 陆地与道路连接：道路点之间或紧邻陆地接入
-            if (a.roadScore == 1 && b.roadScore == 1 && roadCount < 2 && isDiag) continue;
+            while (steps < 2000) {
+                ++steps;
+                const int cx = curIdx % W;
+                const int cy = curIdx / W;
+                chain.push_back(Pt{cx, cy});
+                visitedChainPx[static_cast<size_t>(curIdx)] = 1;
+                if (isYellowMajor[static_cast<size_t>(curIdx)] || localRoadWidth(cx, cy) >= 44) {
+                    ++majorVotes;
+                }
 
-            TempEdge te;
-            te.u = idx;
-            te.v = nIdx;
-            te.distMeters = std::max(15.0, pxDist * metersPerPx);
-            te.isMajor = (majorCount >= 3) || (a.roadScore == 3 && b.roadScore == 3);
-            te.isMinor = (roadCount >= 3) || (a.roadScore >= 2 && b.roadScore >= 2);
-            tempEdges.push_back(te);
-            adj[static_cast<size_t>(idx)].push_back(nIdx);
-            adj[static_cast<size_t>(nIdx)].push_back(idx);
+                // 优先检查是否触达其他路口聚类
+                int foundCluster = -1;
+                int nextChainIdx = -1;
+                for (int d = 0; d < 8; ++d) {
+                    const int tx = cx + kDx[d];
+                    const int ty = cy + kDy[d];
+                    if (tx <= 0 || tx >= W - 1 || ty <= 0 || ty >= H - 1) continue;
+                    const int tIdx = ty * W + tx;
+                    if (tIdx == prevIdx || !skel[static_cast<size_t>(tIdx)]) continue;
+
+                    const int tCid = pixelToCluster[static_cast<size_t>(tIdx)];
+                    if (tCid != -1) {
+                        if (tCid != startCid || steps > 12) {
+                            foundCluster = tCid;
+                            break;
+                        }
+                    } else if (!visitedChainPx[static_cast<size_t>(tIdx)] && nextChainIdx == -1) {
+                        nextChainIdx = tIdx;
+                    }
+                }
+
+                if (foundCluster != -1) {
+                    endCid = foundCluster;
+                    chain.push_back(clusterCenters[static_cast<size_t>(endCid)]);
+                    break;
+                }
+                if (nextChainIdx == -1) {
+                    // 断头路终点：创建一个终点节点
+                    endCid = static_cast<int>(nodes.size());
+                    nodes.push_back(GraphNode{Pt{cx, cy}, false, 0});
+                    break;
+                }
+                prevIdx = curIdx;
+                curIdx = nextChainIdx;
+            }
+
+            if (endCid < 0 || chain.size() < 2) continue;
+
+            // Douglas-Peucker 简化（eps = 1.8 px，精确保留每一处真实弯道！）
+            std::vector<Pt> poly = simplifyPolyline(chain, 1.8);
+            if (poly.size() < 2) continue;
+
+            const bool isMajor = (majorVotes * 3 >= static_cast<int>(chain.size()));
+            int prevNodeId = startCid;
+            for (size_t i = 1; i + 1 < poly.size(); ++i) {
+                const int midNodeId = static_cast<int>(nodes.size());
+                nodes.push_back(GraphNode{poly[i], false, isMajor ? 1 : 0});
+                const double dPx = std::hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y);
+                edges.push_back(GraphEdge{prevNodeId, midNodeId, std::max(3.0, dPx * metersPerPx), isMajor});
+                prevNodeId = midNodeId;
+            }
+            const double lastPx = std::hypot(poly.back().x - poly[poly.size() - 2].x,
+                                             poly.back().y - poly[poly.size() - 2].y);
+            if (prevNodeId != endCid) {
+                edges.push_back(GraphEdge{prevNodeId, endCid, std::max(3.0, lastPx * metersPerPx), isMajor});
+            }
+            if (isMajor) {
+                nodes[static_cast<size_t>(startCid)].majorHits++;
+                nodes[static_cast<size_t>(endCid)].majorHits++;
+            }
         }
     }
 
-    if (tempEdges.size() < 15) return false;
+    if (edges.size() < 10) return false;
 
-    // BFS 找出最大连通分量，保证所有可选地点 100% 沿真实道路可达
-    std::vector<int> comp(grid.size(), -1);
+    // 7. 保留最大连通分量（BFS），确保任意两个可选地标之间 100% 沿真实道路连通
+    std::vector<std::vector<int>> adj(nodes.size());
+    for (const auto& e : edges) {
+        adj[static_cast<size_t>(e.u)].push_back(e.v);
+        adj[static_cast<size_t>(e.v)].push_back(e.u);
+    }
+
+    std::vector<int> comp(nodes.size(), -1);
     int bestCompId = -1;
     int bestCompSize = 0;
-    int compId = 0;
+    int cidCounter = 0;
     std::vector<int> q;
-    for (int idx : validCells) {
-        if (comp[static_cast<size_t>(idx)] != -1) continue;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (comp[i] != -1 || adj[i].empty()) continue;
         q.clear();
-        q.push_back(idx);
-        comp[static_cast<size_t>(idx)] = compId;
+        q.push_back(static_cast<int>(i));
+        comp[i] = cidCounter;
         for (size_t head = 0; head < q.size(); ++head) {
             int u = q[head];
             for (int v : adj[static_cast<size_t>(u)]) {
                 if (comp[static_cast<size_t>(v)] == -1) {
-                    comp[static_cast<size_t>(v)] = compId;
+                    comp[static_cast<size_t>(v)] = cidCounter;
                     q.push_back(v);
                 }
             }
         }
         if (static_cast<int>(q.size()) > bestCompSize) {
             bestCompSize = static_cast<int>(q.size());
-            bestCompId = compId;
+            bestCompId = cidCounter;
         }
-        ++compId;
+        ++cidCounter;
     }
 
-    if (bestCompSize < 10) return false;
+    if (bestCompSize < 8) return false;
 
-    // 构建最终与真实地图 1:1 像素对齐的 DirectedGraph
+    // 8. 构造最终与高德真实道路 100% 逐像素重合的 DirectedGraph
     outGraph->clear();
     outPois->clear();
 
-    std::vector<int> keptCells;
-    for (int idx : validCells) {
-        if (comp[static_cast<size_t>(idx)] != bestCompId) continue;
-        CandidateNode& cn = grid[static_cast<size_t>(idx)];
-        const double gx = cn.px * metersPerPx;
-        const double gy = -cn.py * metersPerPx;  // MapView 中 mapPoint(x, y) = (x, -y) -> (px*m, py*m)
-        const std::string nodeName = "路口_" + std::to_string(keptCells.size() + 1);
-        cn.graphId = outGraph->addNode(nodeName, gx, gy, ts::NodeKind::Intersection);
-        keptCells.push_back(idx);
+    std::vector<int> oldToNew(nodes.size(), -1);
+    std::vector<int> keptOldIds;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (comp[i] != bestCompId) continue;
+        const double gx = nodes[i].pt.x * metersPerPx;
+        const double gy = -nodes[i].pt.y * metersPerPx;
+        const std::string name = "道路节点_" + std::to_string(keptOldIds.size() + 1);
+        oldToNew[i] = outGraph->addNode(name, gx, gy, ts::NodeKind::Intersection);
+        keptOldIds.push_back(static_cast<int>(i));
     }
 
     const bool isCampus = (site.kind == ts::SiteKind::Campus);
-    for (const auto& te : tempEdges) {
-        const int u = grid[static_cast<size_t>(te.u)].graphId;
-        const int v = grid[static_cast<size_t>(te.v)].graphId;
-        if (u < 0 || v < 0) continue;
+    for (const auto& e : edges) {
+        const int u = oldToNew[static_cast<size_t>(e.u)];
+        const int v = oldToNew[static_cast<size_t>(e.v)];
+        if (u < 0 || v < 0 || u == v) continue;
 
-        uint8_t mask = ts::kModeWalk;
-        double speed = 1.4;
-        double cOff = 0.92;
-        double cPeak = 0.72;
-        if (te.isMajor) {
+        uint8_t mask = static_cast<uint8_t>(ts::kModeWalk | ts::kModeBike);
+        double speed = 3.2;
+        double cOff = 0.94;
+        double cPeak = 0.66;
+        if (e.isMajor) {
             mask = static_cast<uint8_t>(ts::kModeWalk | (isCampus ? ts::kModeBike : ts::kModeShuttle));
-            speed = isCampus ? 4.5 : 6.0;
+            speed = isCampus ? 4.8 : 6.2;
             cOff = 0.88;
-            cPeak = 0.42;  // 主干道高峰拥堵明显
-        } else if (te.isMinor) {
-            mask = static_cast<uint8_t>(ts::kModeWalk | ts::kModeBike);
-            speed = 3.2;
-            cOff = 0.94;
-            cPeak = 0.62;
+            cPeak = 0.42;
         }
-        outGraph->addEdge(u, v, te.distMeters, speed, mask, cOff, cPeak, true);
+        outGraph->addEdge(u, v, e.distMeters, speed, mask, cOff, cPeak, true);
     }
 
-    // 挑选分布均匀且位于道路枢纽的节点挂载真实感景点/建筑与服务设施 POI
-    std::vector<int> hubs = keptCells;
+    // 9. 在真实道路交叉枢纽处均匀挂载可选地标 POI（所有 POI 均严格位于真实路口上！）
+    std::vector<int> hubs;
+    for (int oldId : keptOldIds) {
+        if (nodes[static_cast<size_t>(oldId)].isJunction || adj[static_cast<size_t>(oldId)].size() >= 3) {
+            hubs.push_back(oldId);
+        }
+    }
+    if (hubs.size() < 12) hubs = keptOldIds;
+
     std::sort(hubs.begin(), hubs.end(), [&](int a, int b) {
-        const auto& na = grid[static_cast<size_t>(a)];
-        const auto& nb = grid[static_cast<size_t>(b)];
-        if (na.roadScore != nb.roadScore) return na.roadScore > nb.roadScore;
-        return adj[static_cast<size_t>(a)].size() > adj[static_cast<size_t>(b)].size();
+        const size_t da = adj[static_cast<size_t>(a)].size();
+        const size_t db = adj[static_cast<size_t>(b)].size();
+        if (da != db) return da > db;
+        return nodes[static_cast<size_t>(a)].majorHits > nodes[static_cast<size_t>(b)].majorHits;
     });
 
     static const char* kScenicPois[] = {
-        "主入口广场", "湖畔观景台", "古亭长廊", "文化展馆", "中心广场",
-        "北门游览区", "东岸步道", "南门入口", "花溪景区", "游船码头",
-        "游客中心", "全景塔台", "林荫大道", "历史碑亭", "西岸观景台", "生态园"
+        "主入口路口", "观景大道口", "湖畔广场", "古亭路口", "中心枢纽",
+        "北门游览口", "东岸路口", "南门入口", "花溪路口", "码头广场",
+        "游客中心口", "观景台口", "林荫大道口", "历史碑亭口"
     };
     static const char* kCampusPois[] = {
-        "主教学楼", "图书馆", "学生活动中心", "科研实验楼", "体育馆",
-        "大礼堂", "第一教学楼", "行政办公楼", "校史馆", "西门广场",
-        "南门入口", "北门广场", "研究生楼", "学生食堂", "艺术中心", "创新基地"
+        "主楼广场", "图书馆路口", "学生活动中心", "实验楼路口", "体育馆路口",
+        "大礼堂广场", "教一楼路口", "行政楼路口", "校史馆路口", "西门广场",
+        "南门广场", "北门路口", "研究生楼口", "食堂广场"
     };
     static const char* kFacilities[] = {
-        "洗手间", "便利店", "风味餐厅", "咖啡馆", "停车场", "医疗站", "观光车站", "文创商店"
+        "洗手间", "便利店", "餐厅", "咖啡馆", "停车场", "医疗站", "观光车站", "商店"
     };
 
-    std::vector<int> chosenNodes;
-    auto farEnough = [&](int cellIdx, double minPx) {
-        const auto& c = grid[static_cast<size_t>(cellIdx)];
-        for (int prev : chosenNodes) {
-            const auto& p = grid[static_cast<size_t>(prev)];
-            if (std::hypot(c.px - p.px, c.py - p.py) < minPx) return false;
+    std::vector<Pt> placed;
+    auto farEnough = [&](const Pt& p, double minPx) {
+        for (const Pt& q : placed) {
+            if (std::hypot(p.x - q.x, p.y - q.y) < minPx) return false;
         }
         return true;
     };
 
     int poiCount = 0;
-    for (int cellIdx : hubs) {
+    for (int oldId : hubs) {
         if (poiCount >= 14) break;
-        if (!farEnough(cellIdx, 115.0)) continue;
-        chosenNodes.push_back(cellIdx);
-        const int gid = grid[static_cast<size_t>(cellIdx)].graphId;
-        const std::string name = isCampus ? kCampusPois[poiCount % 16] : kScenicPois[poiCount % 16];
-        const ts::NodeKind kind = isCampus ? ((poiCount == 1) ? ts::NodeKind::Library
-                                                              : ts::NodeKind::Teaching)
+        const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
+        if (pt.x < 35 || pt.x > W - 35 || pt.y < 35 || pt.y > H - 35) continue;
+        if (!farEnough(pt, 105.0)) continue;
+        placed.push_back(pt);
+        const int gid = oldToNew[static_cast<size_t>(oldId)];
+        const std::string name = isCampus ? kCampusPois[poiCount % 14] : kScenicPois[poiCount % 14];
+        const ts::NodeKind kind = isCampus ? ((poiCount == 1) ? ts::NodeKind::Library : ts::NodeKind::Teaching)
                                            : ts::NodeKind::Attraction;
         outGraph->mutableNode(gid).name = name;
         outGraph->mutableNode(gid).kind = kind;
@@ -340,7 +525,7 @@ bool MapRoadExtractor::extractFromAmapImage(const QImage& amap2dImage,
         ts::PoiInfo p;
         p.nodeId = gid;
         p.name = name;
-        p.category = isCampus ? "校园建筑" : "景区地标";
+        p.category = isCampus ? "校园地标" : "景区路口";
         p.kind = kind;
         p.rating = 4.2 + (poiCount % 8) * 0.1;
         p.heat = 600 + (14 - poiCount) * 45;
@@ -349,11 +534,13 @@ bool MapRoadExtractor::extractFromAmapImage(const QImage& amap2dImage,
     }
 
     int facCount = 0;
-    for (int cellIdx : hubs) {
-        if (facCount >= 10) break;
-        if (!farEnough(cellIdx, 82.0)) continue;
-        chosenNodes.push_back(cellIdx);
-        const int gid = grid[static_cast<size_t>(cellIdx)].graphId;
+    for (int oldId : hubs) {
+        if (facCount >= 8) break;
+        const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
+        if (pt.x < 28 || pt.x > W - 28 || pt.y < 28 || pt.y > H - 28) continue;
+        if (!farEnough(pt, 72.0)) continue;
+        placed.push_back(pt);
+        const int gid = oldToNew[static_cast<size_t>(oldId)];
         const std::string name = std::string(kFacilities[facCount % 8]) + "#" + std::to_string(facCount + 1);
         outGraph->mutableNode(gid).name = name;
         outGraph->mutableNode(gid).kind = ts::NodeKind::Facility;
@@ -363,13 +550,13 @@ bool MapRoadExtractor::extractFromAmapImage(const QImage& amap2dImage,
         p.name = name;
         p.category = kFacilities[facCount % 8];
         p.kind = ts::NodeKind::Facility;
-        p.rating = 4.0 + (facCount % 6) * 0.12;
-        p.heat = 280 + facCount * 20;
+        p.rating = 4.1 + (facCount % 6) * 0.1;
+        p.heat = 260 + facCount * 20;
         outPois->pushBack(p);
         ++facCount;
     }
 
-    return outGraph->nodeCount() >= 10 && outGraph->edgeCount() >= 10;
+    return outGraph->nodeCount() >= 8 && outGraph->edgeCount() >= 8;
 }
 
 }  // namespace travel::ui

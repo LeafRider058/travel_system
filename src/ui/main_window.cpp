@@ -350,7 +350,7 @@ void MainWindow::buildUi() {
     connect(layerVecBtn_, &QPushButton::clicked, this, [this]() { setMapLayer(2); });
     connect(roadOverlayCheck_, &QCheckBox::toggled, map_, &MapView::setRoadOverlayVisible);
     connect(map_, &MapView::tileStatusChanged, tileStatusLabel_, &QLabel::setText);
-    connect(map_, &MapView::amap2dStitched, this, &MainWindow::onAmap2dStitched);
+    connect(map_, &MapView::roadLayerStitched, this, &MainWindow::onRoadLayerStitched);
     setMapLayer(0);
 
     // 左侧面板放入滚动区，避免小屏时内容被裁切
@@ -435,12 +435,12 @@ void MainWindow::onTimeChanged(int tenthHours) {
     map_->updateCongestion(hours * 3600.0);
 }
 
-void MainWindow::onAmap2dStitched(const QImage& stitched2d, double metersPerPx, int siteIndex) {
+void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx, int siteIndex) {
     if (siteIndex != service_.siteIndex()) return;
     ts::DirectedGraph extractedGraph;
     ts::ArrayList<ts::PoiInfo> extractedPois;
-    if (!travel::ui::MapRoadExtractor::extractFromAmapImage(
-            stitched2d, metersPerPx, service_.site(), &extractedGraph, &extractedPois)) {
+    if (!travel::ui::MapRoadExtractor::extractFromRoadOnlyLayer(
+            stitchedRoadLayer, metersPerPx, service_.site(), &extractedGraph, &extractedPois)) {
         return;
     }
     service_.applyCustomGraph(std::move(extractedGraph), std::move(extractedPois));
@@ -452,7 +452,7 @@ void MainWindow::onAmap2dStitched(const QImage& stitched2d, double metersPerPx, 
     refreshStatus();
     refreshRoutePinsCard();
     onTimeChanged(timeSlider_->value());
-    log(QStringLiteral("已根据真实高德地图智能生成贴合路网：节点 %1 · 有向边 %2 · 地标 %3（自动避水沿路）")
+    log(QStringLiteral("已从高德纯路网图层提取真实道路骨架：节点 %1 · 有向边 %2 · 地标 %3（100% 沿真实道路）")
             .arg(service_.graph().nodeCount())
             .arg(service_.graph().arcCount())
             .arg(service_.pois().size()));

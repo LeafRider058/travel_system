@@ -49,7 +49,7 @@ public:
 signals:
     void nodeClicked(int nodeId);
     void tileStatusChanged(const QString& status);
-    void amap2dStitched(const QImage& stitched2d, double metersPerPx, int siteIndex);
+    void roadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx, int siteIndex);
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -93,11 +93,11 @@ private:
     double clock_ = 8 * 3600.0;
     double metersPerPx_ = 2.0;
     QRectF mapBounds_;
-    QImage stitched2dImage_;
-    int stitched2dDone_ = 0;
-    int stitched2dTotal_ = 0;
+    QImage stitchedRoadImage_;
+    int stitchedRoadDone_ = 0;
+    int stitchedRoadTotal_ = 0;
     int extractedSiteIndex_ = -1;
-    bool needsFit_ = true;
+    bool userZoomed_ = false;
     bool showFacilityLabels_ = false;
     bool showRoadOverlay_ = true;
     MapLayerMode layerMode_ = MapLayerMode::Amap2D;

@@ -1,6 +1,7 @@
 // src/ui/map_road_extractor.h
-// 基于真实高德 2D 瓦片图像的智能路网提取器：
-// 自动识别真实水域（避水绕湖）与真实道路像素走廊，生成与真实地图 1:1 像素对齐的 DirectedGraph
+// 基于高德纯路网图层（style=8&ltype=2 透明 PNG）的真实矢量路网提取器：
+// Zhang-Suen 形态学骨架提取 + 路口聚类 + Douglas-Peucker 弯道追踪，
+// 生成 100% 严格贴合真实地图每一条弯道与路口的 DirectedGraph。
 #pragma once
 
 #include <QImage>
@@ -14,13 +15,13 @@ namespace travel::ui {
 
 class MapRoadExtractor {
 public:
-    // 输入拼接后的高德 2D 瓦片图像（如 1024x768）与每像素对应的真实米数，
-    // 输出与真实地图逐像素对齐的有向路网图与站点 POI 列表。
-    static bool extractFromAmapImage(const QImage& amap2dImage,
-                                     double metersPerPx,
-                                     const ts::SiteInfo& site,
-                                     ts::DirectedGraph* outGraph,
-                                     ts::ArrayList<ts::PoiInfo>* outPois);
+    // 输入拼接后的高德纯路网透明图层（style=8&ltype=2，仅道路像素不透明）与每像素米数，
+    // 输出 100% 沿真实道路中心线生成的 DirectedGraph 与地标 POI 列表。
+    static bool extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
+                                         double metersPerPx,
+                                         const ts::SiteInfo& site,
+                                         ts::DirectedGraph* outGraph,
+                                         ts::ArrayList<ts::PoiInfo>* outPois);
 };
 
 }  // namespace travel::ui

@@ -24,7 +24,7 @@ public:
 
 private slots:
     void onSiteChanged(int index);
-    void onAmap2dStitched(const QImage& stitched2d, double metersPerPx, int siteIndex);
+    void onRoadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx, int siteIndex);
     void onTimeChanged(int tenthHours);
     void onMapClicked(int nodeId);
     void planSingleRoute();
