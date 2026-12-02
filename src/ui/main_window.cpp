@@ -20,6 +20,7 @@
 #include <QSlider>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTextStream>
 #include <QVBoxLayout>
 #include <chrono>
@@ -289,18 +290,27 @@ void MainWindow::buildUi() {
     mapCardLayout->setSpacing(8);
 
     auto* legendBar = new QHBoxLayout();
-    auto* legendLabel = new QLabel(
-        QStringLiteral("实时路况：  "
-                       "<span style='color:#22c55e;font-weight:800;'>━━</span> 畅通   "
-                       "<span style='color:#f59e0b;font-weight:800;'>━━</span> 缓行   "
-                       "<span style='color:#ef4444;font-weight:800;'>━━</span> 拥堵   |   "
-                       "<span style='color:#f97316;font-weight:800;'>●</span> 景点   "
-                       "<span style='color:#2563eb;font-weight:800;'>●</span> 教学楼   "
-                       "<span style='color:#eab308;font-weight:800;'>●</span> 服务设施"),
-        mapCard);
-    legendLabel->setTextFormat(Qt::RichText);
-    legendLabel->setStyleSheet(QStringLiteral("font-size:12px; color:#475569;"));
-    legendBar->addWidget(legendLabel);
+    legendBar->setSpacing(6);
+
+    // 真实地图图层切换（高德平面图 / 高德真实卫星图 / 纯路网）
+    layer2dBtn_ = new QPushButton(QStringLiteral("高德平面图"), mapCard);
+    layerSatBtn_ = new QPushButton(QStringLiteral("高德卫星图"), mapCard);
+    layerVecBtn_ = new QPushButton(QStringLiteral("纯路网"), mapCard);
+    for (QPushButton* b : {layer2dBtn_, layerSatBtn_, layerVecBtn_}) {
+        b->setCursor(Qt::PointingHandCursor);
+        b->setFixedHeight(28);
+    }
+    legendBar->addWidget(layer2dBtn_);
+    legendBar->addWidget(layerSatBtn_);
+    legendBar->addWidget(layerVecBtn_);
+
+    roadOverlayCheck_ = new QCheckBox(QStringLiteral("叠加路网"), mapCard);
+    roadOverlayCheck_->setChecked(true);
+    legendBar->addWidget(roadOverlayCheck_);
+
+    tileStatusLabel_ = new QLabel(QStringLiteral("正在加载高德地图..."), mapCard);
+    tileStatusLabel_->setStyleSheet(QStringLiteral("font-size:11px; color:#64748b; margin-left:4px;"));
+    legendBar->addWidget(tileStatusLabel_);
     legendBar->addStretch(1);
 
     auto* zoomInBtn = new QPushButton(QStringLiteral("＋ 放大"), mapCard);
@@ -313,6 +323,19 @@ void MainWindow::buildUi() {
     legendBar->addWidget(zoomOutBtn);
     mapCardLayout->addLayout(legendBar);
 
+    auto* legendLabel = new QLabel(
+        QStringLiteral("实时路况：  "
+                       "<span style='color:#22c55e;font-weight:800;'>━━</span> 畅通   "
+                       "<span style='color:#f59e0b;font-weight:800;'>━━</span> 缓行   "
+                       "<span style='color:#ef4444;font-weight:800;'>━━</span> 拥堵   |   "
+                       "<span style='color:#f97316;font-weight:800;'>●</span> 景点   "
+                       "<span style='color:#2563eb;font-weight:800;'>●</span> 教学楼   "
+                       "<span style='color:#eab308;font-weight:800;'>●</span> 服务设施"),
+        mapCard);
+    legendLabel->setTextFormat(Qt::RichText);
+    legendLabel->setStyleSheet(QStringLiteral("font-size:11px; color:#475569;"));
+    mapCardLayout->addWidget(legendLabel);
+
     map_ = new MapView(mapCard);
     map_->setStyleSheet(QStringLiteral("QGraphicsView { border:1px solid #e2e8f0; border-radius:8px; }"));
     map_->setService(&service_);
@@ -321,6 +344,12 @@ void MainWindow::buildUi() {
     connect(fitBtn, &QPushButton::clicked, map_, &MapView::fitAll);
     connect(zoomInBtn, &QPushButton::clicked, map_, &MapView::zoomIn);
     connect(zoomOutBtn, &QPushButton::clicked, map_, &MapView::zoomOut);
+    connect(layer2dBtn_, &QPushButton::clicked, this, [this]() { setMapLayer(0); });
+    connect(layerSatBtn_, &QPushButton::clicked, this, [this]() { setMapLayer(1); });
+    connect(layerVecBtn_, &QPushButton::clicked, this, [this]() { setMapLayer(2); });
+    connect(roadOverlayCheck_, &QCheckBox::toggled, map_, &MapView::setRoadOverlayVisible);
+    connect(map_, &MapView::tileStatusChanged, tileStatusLabel_, &QLabel::setText);
+    setMapLayer(0);
 
     // 左侧面板放入滚动区，避免小屏时内容被裁切
     auto* scroll = new QScrollArea(central);
@@ -353,6 +382,25 @@ void MainWindow::buildUi() {
 
     onTimeChanged(timeSlider_->value());
     log(QStringLiteral("就绪：点击地图上的任意节点设置起点，或点击右上角「一键体验示例路线」。"));
+}
+
+void MainWindow::setMapLayer(int modeIndex) {
+    MapLayerMode mode = MapLayerMode::Amap2D;
+    if (modeIndex == 1) mode = MapLayerMode::AmapSatellite;
+    else if (modeIndex == 2) mode = MapLayerMode::Schematic;
+
+    if (layer2dBtn_ && layerSatBtn_ && layerVecBtn_) {
+        layer2dBtn_->setProperty("role", modeIndex == 0 ? QStringLiteral("primary") : QStringLiteral("secondary"));
+        layerSatBtn_->setProperty("role", modeIndex == 1 ? QStringLiteral("accent") : QStringLiteral("secondary"));
+        layerVecBtn_->setProperty("role", modeIndex == 2 ? QStringLiteral("purple") : QStringLiteral("secondary"));
+        for (QPushButton* b : {layer2dBtn_, layerSatBtn_, layerVecBtn_}) {
+            b->style()->unpolish(b);
+            b->style()->polish(b);
+        }
+    }
+    if (map_) {
+        map_->setLayerMode(mode);
+    }
 }
 
 double MainWindow::clockSeconds() const {

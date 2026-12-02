@@ -20,6 +20,7 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr);
     void runDemo();  // 自动选点并规划，用于演示与截图自检
+    void setMapLayer(int modeIndex);  // 0=高德平面图, 1=高德卫星图, 2=纯路网
 
 private slots:
     void onSiteChanged(int index);
@@ -65,5 +66,10 @@ private:
     QLabel* etaDistLabel_ = nullptr;
     QLabel* etaMetaLabel_ = nullptr;
     QLabel* etaSeqLabel_ = nullptr;
+    QLabel* tileStatusLabel_ = nullptr;
+    class QPushButton* layer2dBtn_ = nullptr;
+    class QPushButton* layerSatBtn_ = nullptr;
+    class QPushButton* layerVecBtn_ = nullptr;
     class QCheckBox* labelCheck_ = nullptr;
+    class QCheckBox* roadOverlayCheck_ = nullptr;
 };

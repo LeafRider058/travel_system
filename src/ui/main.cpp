@@ -60,10 +60,14 @@ int main(int argc, char** argv) {
     QCommandLineOption shotDirOption(QStringLiteral("shot-dir"),
                                      QStringLiteral("memberb --demo 的截图输出目录"),
                                      QStringLiteral("dir"));
+    QCommandLineOption layerOption(QStringLiteral("layer"),
+                                   QStringLiteral("route 模块地图图层：2d / sat / vec"),
+                                   QStringLiteral("mode"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
     parser.addOption(shotDirOption);
+    parser.addOption(layerOption);
     parser.process(app);
 
     const QString module = parser.value(moduleOption).trimmed().toLower();
@@ -96,12 +100,18 @@ int main(int argc, char** argv) {
     // ---- 单模块模式：路网导航 ----
     if (module == QStringLiteral("route")) {
         MainWindow window;
+        const QString layer = parser.value(layerOption).trimmed().toLower();
+        if (layer == QStringLiteral("sat")) {
+            window.setMapLayer(1);
+        } else if (layer == QStringLiteral("vec")) {
+            window.setMapLayer(2);
+        }
         window.show();
         if (parser.isSet(demoOption)) {
-            QTimer::singleShot(200, &window, &MainWindow::runDemo);
+            QTimer::singleShot(300, &window, &MainWindow::runDemo);
         }
         if (parser.isSet(shotOption)) {
-            scheduleScreenshot(&window, parser.value(shotOption), 900);
+            scheduleScreenshot(&window, parser.value(shotOption), 2800);
         }
         return app.exec();
     }
