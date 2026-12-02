@@ -1,37 +1,265 @@
-# travel_system
+# 基于大模型的个性化旅游系统 · travel_system
 
-#### 介绍
-数据结构大作业
+> 北京邮电大学 计算机学院《数据结构》课程大作业
+> 课程周期：2026.9 —— 2027.1
 
-#### 软件架构
-软件架构说明
+![C++](https://img.shields.io/badge/C%2B%2B-17-blue)
+![Qt](https://img.shields.io/badge/Qt-6-green)
+![CMake](https://img.shields.io/badge/CMake-3.20%2B-lightgrey)
+![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-orange)
 
+---
 
-#### 安装教程
+## 一、项目简介
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+**travel_system** 是一个面向景区与校园场景的**个性化旅游系统**。系统覆盖「旅游前 — 旅游中 — 旅游后」的完整链路：
 
-#### 使用说明
+- **旅游前**：按热度、评价与个人兴趣推荐目的地，支持名称 / 类别 / 多关键字联合检索；
+- **旅游中**：在景区或校园内部基于真实路网进行单点导航与多点途经路线规划，并支持最短距离、最短时间、多交通工具混合最短时间三种策略；选中地点后可查询周边服务设施；
+- **旅游后**：撰写与浏览旅游日记，支持精确查找、全文检索、无损压缩存储，并可基于照片与文字描述通过 AIGC 生成旅游动画。
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+本项目的考核重点不是「把功能做出来」，而是**自行设计数据结构、自行实现核心算法，并对多种算法做性能与效果对比**。因此仓库中所有核心查询、排序、图算法、文本检索与压缩算法均为手写实现，**不使用 STL 现成容器/算法在核心路径上替代**（详见 [docs/AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md) 中的「自研红线」）。
 
-#### 参与贡献
+> 当前状态：**需求分析与协作规划已完成，核心代码处于开发阶段**。各模块进度见第七节「开发进度」。
 
-1.  Fork 本仓库
-2.  新建 Feat_xxx 分支
-3.  提交代码
-4.  新建 Pull Request
+---
 
+## 二、功能概览
 
-#### 特技
+| 模块 | 功能点 | 核心算法（自研） |
+| :--- | :--- | :--- |
+| **旅游推荐** | 按热度 / 评价 / 个人兴趣推荐目的地；不完整排序取 Top-10 且支持数据动态更新 | 手写**最小堆** Top-K、手写快排 / 归并 |
+| | 名称、类别、关键字多条件查询，结果可按热度与评价二次排序 | 手写 **Trie 树** + **倒排索引 / 动态哈希表** |
+| **路线规划** | 单点最优路径（最短距离 / 最短时间） | 手写二叉堆优化的 **Dijkstra**、**A\*** |
+| | 多交通工具混合最短时间（校园：步行 + 自行车；景区：步行 + 电瓶车） | **分层图 / 状态扩展最短路** |
+| | 多点途经回路（起点 → 多目标 → 起点） | **回溯 / 分支限界**、**状压 DP（Held-Karp）**、**最近邻 + 2-opt** 三算法对比 |
+| **场所查询** | 指定范围内设施按**真实路网距离**排序（禁止直线距离）、类别过滤、按类别名查找 | **带半径剪枝的 Early-Exit Dijkstra** + 手写堆排序 |
+| **旅游日记** | 发布图文 / 视频日记，浏览量计热度，支持评分与推荐 | 手写**动态扩容哈希表**、手写红黑树 / 跳表对比 |
+| | 按目的地查询、按标题精确查找、按正文全文检索 | **KMP / BM / AC 自动机** + 分词倒排索引 |
+| | 日记文本压缩存储 | **Huffman** 与 **LZ77 / LZW** 压缩率与编解码耗时对比 |
+| **AIGC 动画** | 由景点照片 + 文字描述生成分镜文案、风格化图像与短视频 | 大模型 API + FFmpeg 合成 |
 
-1.  使用 Readme\_XXX.md 来支持不同的语言，例如 Readme\_en.md, Readme\_zh.md
-2.  Gitee 官方博客 [blog.gitee.com](https://blog.gitee.com)
-3.  你可以 [https://gitee.com/explore](https://gitee.com/explore) 这个地址来了解 Gitee 上的优秀开源项目
-4.  [GVP](https://gitee.com/gvp) 全称是 Gitee 最有价值开源项目，是综合评定出的优秀开源项目
-5.  Gitee 官方提供的使用手册 [https://gitee.com/help](https://gitee.com/help)
-6.  Gitee 封面人物是一档用来展示 Gitee 会员风采的栏目 [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+---
+
+## 三、数据规模要求
+
+课程对数据量有硬性下限，系统的初始数据集需满足：
+
+| 数据维度 | 最低要求 | 本项目实现方案 |
+| :--- | :--- | :--- |
+| 景区 / 校园总数 | ≥ 200 个 | 整理真实 OSM 与高校 / 景区 POI 数据，内部拓扑可复用模板 |
+| 单个景区 / 校园建筑物 | ≥ 20 个 | 景点、教学楼、办公楼、宿舍楼等 |
+| 服务设施 | ≥ 10 种、≥ 50 个 | 商店、饭店、洗手间、图书馆、食堂、超市、咖啡馆、医务室、快递站、停车场等 |
+| 内部道路有向图边数 | ≥ 200 条 | 交叉口与建筑物为顶点，边含长度、理想速度、拥挤度、通行方式掩码 |
+| 系统用户数 | ≥ 10 人 | 多用户注册登录、权限与个人兴趣标签持久化 |
+
+**道路模型**：拥挤度 `c ∈ (0, 1]`，真实速度 `v = c × v₀`；拥挤度可随时间变化，用于模拟高峰 / 平峰时段的通行差异。
+
+---
+
+## 四、技术栈
+
+| 层次 | 技术选型 |
+| :--- | :--- |
+| 语言与标准 | C++17 |
+| 构建系统 | CMake ≥ 3.20 |
+| 图形界面 | Qt 6（Widgets + QGraphicsView 矢量地图绘制） |
+| 网络请求 | Qt Network / libcurl |
+| JSON 解析 | nlohmann/json |
+| 多媒体合成 | FFmpeg（命令行调用） |
+| 持久化 | SQLite 或自定义二进制 / 压缩文件格式 |
+| 版本管理 | Git + Gitee |
+
+**架构分层**：
+
+```text
++-----------------------------------------------------------------------+
+|                     表现层 (Qt 6 UI / QGraphicsView)                   |
+|   登录与个人中心 | 旅游推荐检索页 | 矢量地图导航与动画 | 周边查询 | 日记与 AIGC  |
++-----------------------------------------------------------------------+
+|                     业务服务层 (C++ Service Layer)                     |
+|  UserService | RecommendService | RouteService | FacilityService | DiaryService |
++-----------------------------------------------------------------------+
+|              自研核心算法与数据结构层 (Core DS & Algorithms)            |
+|  MinHeap(Top-K) | HashTable | Trie | DirectedGraph | Dijkstra/A*      |
+|  TSP(Branch&Bound / DP / 2-opt) | KMP/AC | Huffman/LZ77               |
++-----------------------------------------------------------------------+
+|                    数据持久化与外部接口层 (Data & AIGC)                 |
+|    批量数据导入(CSV/JSON) | 二进制/压缩存储 | 大模型 HTTP API (AIGC动画)  |
++-----------------------------------------------------------------------+
+```
+
+---
+
+## 五、仓库目录结构
+
+```text
+travel_system/
+├── CMakeLists.txt                # 顶层构建脚本
+├── AGENTS.md                     # 给 AI 助手阅读的全局编码规范与红线约束
+├── docs/                         # 过程文档与 8 大交付文档草稿
+│   ├── AI_COLLABORATION_PLAN.md  # 三人协作开发规划（当前已交付）
+│   ├── 01_requirements.md        # 需求分析与用例图
+│   ├── 02_architecture.md        # 总体架构与模块接口契约
+│   ├── 03_data_dictionary.md     # 数据结构说明与数据字典
+│   ├── 04_detailed_design.md     # 详细设计与算法对比实验报告
+│   ├── 05_llm_evaluation.md      # 不同大模型能力对比与开发能力总结
+│   └── 06_test_and_manual.md     # 测试报告与用户使用说明
+├── data/                         # 初始测试数据集（≥200 景区/校园、路网、用户、日记）
+├── include/                      # 公共头文件（契约层，修改需三人同步）
+│   ├── common/                   # 公共模型定义（User, Spot, Node, Edge, Diary）
+│   ├── ds/                       # 自研基础数据结构（Heap, HashMap, Trie, Graph）
+│   └── services/                 # 各业务模块纯虚接口 / 头文件
+├── src/
+│   ├── ds/                       # 自研数据结构实现
+│   ├── core/                     # 核心算法实现（多策略版本便于对比）
+│   ├── services/                 # 业务逻辑实现
+│   ├── storage/                  # 持久化与批量数据导入
+│   ├── aigc/                     # 大模型 API 客户端与旅游动画生成
+│   └── ui/                       # Qt 6 图形界面与地图导航视图
+└── tests/                        # 单元测试与算法性能基准测试 (Benchmark)
+```
+
+---
+
+## 六、构建与运行
+
+> 说明：核心代码尚未合入主干，以下为规划中的构建流程，代码就绪后按此执行。
+
+### 6.1 环境依赖
+
+| 依赖 | 版本要求 |
+| :--- | :--- |
+| 编译器 | MSVC 2022 / GCC 11+ / Clang 14+（需支持 C++17） |
+| CMake | ≥ 3.20 |
+| Qt | 6.5+（Widgets、Network 模块） |
+| FFmpeg | 6.0+（仅 AIGC 动画合成需要） |
+
+### 6.2 编译
+
+```bash
+git clone https://gitee.com/chen-yexiang/travel_system.git
+cd travel_system
+
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release -j
+```
+
+Windows + MSVC 下若 Qt 未加入 PATH，请显式指定：
+
+```bash
+cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.5.0/msvc2019_64"
+```
+
+### 6.3 运行
+
+```bash
+./build/bin/travel_system        # Linux
+build\bin\Release\travel_system.exe   # Windows
+```
+
+首次启动会自动导入 `data/` 下的初始数据集；也可通过界面「数据管理」重新导入。
+
+### 6.4 大模型 API 配置
+
+AIGC 模块需要大模型 API Key。**严禁将密钥硬编码进源码或提交到仓库**，请通过环境变量注入：
+
+```bash
+export TRAVEL_LLM_API_KEY="your-api-key"
+export TRAVEL_LLM_BASE_URL="https://api.example.com/v1"
+```
+
+也可使用被 `.gitignore` 忽略的 `config/secrets.local.json`。
+
+---
+
+## 七、开发进度
+
+| 阶段 | 时间 | 目标 | 状态 |
+| :--- | :--- | :--- | :---: |
+| 一、需求与契约冻结 | 2026.9 | 需求分析、架构设计、`include/` 接口冻结、数据采集 | 🟡 规划完成，接口待冻结 |
+| 二、核心数据结构与算法库 | 2026.10 | MinHeap、Trie、HashTable、有向图、Dijkstra/A\*、TSP、KMP/AC、Huffman/LZ77 | ⬜ 待启动 |
+| 三、业务联调与 Qt 界面 | 2026.11 | 多用户、推荐检索、地图导航、周边查询、日记社区 | ⬜ 待启动 |
+| 四、AIGC 集成与对比实验 | 2026.12 | AIGC 动画生成、多算法基准对比、大模型横向评测 | ⬜ 待启动 |
+| 五、文档定稿与打包验收 | 2027.1 前 | 8 项文档、`report.doc`、`run.exe` 打包 | ⬜ 待启动 |
+
+---
+
+## 八、团队分工
+
+| 成员 | 主要职责 | 核心模块 | 文档主笔 |
+| :---: | :--- | :--- | :--- |
+| **成员 A（组长）** | 架构统筹、接口契约、主干合并、打包 `run.exe` | 有向图、Dijkstra/A\*、分层图多交通方式、多点 TSP（分支限界 / 状压 DP / 2-opt）、`QGraphicsView` 地图 | 总体方案设计、路网导航详细设计、`report.doc` |
+| **成员 B** | 数据工程、多用户管理、推荐与查询 | Top-K 最小堆、Trie、倒排索引 / 哈希表、Early-Exit Dijkstra 周边查询 | 需求分析与用例图、数据字典、推荐查询详细设计 |
+| **成员 C** | 日记社区、全文检索与压缩、AIGC 与测试 | 动态哈希表、红黑树 / 跳表、KMP/BM/AC、Huffman/LZ77、AIGC 接入 | 日记 / 压缩 / AIGC 详细设计、大模型评测报告、测试与用户手册 |
+
+详细分工与接口边界见 [docs/AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md)。
+
+---
+
+## 九、协作规范
+
+### 9.1 分支策略
+
+| 分支 | 用途 |
+| :--- | :--- |
+| `master` | 仅存放可编译、可演示的稳定版本，禁止 force push |
+| `dev` | 日常开发集成分支，每周至少一次全员联调 |
+| `feat/a-routing`、`feat/b-recommend`、`feat/c-diary-aigc` | 个人特性分支 |
+| `fix/<issue-desc>` | 缺陷修复分支 |
+
+### 9.2 提交信息
+
+采用 Conventional Commits 前缀：
+
+```text
+feat(routing): 实现分层图步行+电瓶车混合最短时间策略
+perf(recommend): 将 Top-10 推荐改为最小堆部分排序并补充基准测试
+fix(diary): 修复 Huffman 解码空文件时的越界崩溃
+docs(plan): 更新三人 AI 协作分工与接口契约
+test(facility): 新增 200 边路网下周边设施查询正确性测试
+```
+
+### 9.3 编码约束（红线）
+
+1. **禁止核心查询退化为 O(n)**：景点、设施、日记查询均须走索引，不得线性遍历。
+2. **核心数据结构必须手写**：排序、查找、图论、文本检索、无损压缩不得直接调用 `std::sort`、`std::priority_queue`、`std::unordered_map`、`std::string::find` 替代。
+3. **每类核心功能保留 ≥ 2 种算法**：统一接口下的多实现，用于复杂度分析与实测耗时对比。
+4. **契约先行**：跨模块交互先在 `include/` 定义结构体与接口签名，评审合并后再实现 `.cpp`。
+5. **内存安全**：业务对象统一使用智能指针；自研数据结构明确 RAII 析构与 Rule of Five。
+
+---
+
+## 十、文档
+
+| 文档 | 说明 | 状态 |
+| :--- | :--- | :---: |
+| [AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md) | 三人 AI 协作开发规划：目标、架构、分工、里程碑、8 项交付文档矩阵 | ✅ |
+| 01 需求分析与用例图 | 功能需求、用例图、数据规模指标 | ⬜ |
+| 02 总体方案设计 | 开发环境、分层架构、模块划分与接口规范 | ⬜ |
+| 03 数据结构说明与数据字典 | 自研结构定义、内存布局、持久化格式 | ⬜ |
+| 04 详细设计与算法对比 | 流程图、伪码、多算法复杂度对比实验 | ⬜ |
+| 05 大模型能力评测 | 不同大模型横向对比与开发能力总结 | ⬜ |
+| 06 测试报告与用户手册 | 功能测试、性能压测、安装与操作指南 | ⬜ |
+
+课程要求最终交付目录命名为 `姓名1-姓名2-姓名3`，包含 `report.doc`、`run.exe`、`source_code/`、`document/` 四部分。
+
+---
+
+## 十一、参与贡献
+
+1. Fork 本仓库并切换到 `dev` 分支；
+2. 新建 `feat/<模块>-<简述>` 分支；
+3. 遵循第 9.3 节「编码约束（红线）」，补充对应单元测试与基准测试；
+4. 提交 Pull Request 至 `dev`，至少一名组员 Review 通过后合入。
+
+**安全提醒**：大模型 API Key、`config/secrets*.json`、`build/`、`*.exe`、AIGC 临时视频均已被 `.gitignore` 拦截，请勿强制添加。
+
+---
+
+## 十二、致谢
+
+- 课程指导教师：张海旸（计算机学院）
+- 参考产品：高德地图、马蜂窝、携程（差异化定位：**景区/校园内部路网级**的个性化导航与社区）
+
+本项目为北京邮电大学《数据结构》课程作业，版权归作者所有。
