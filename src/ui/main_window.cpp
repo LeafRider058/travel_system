@@ -386,6 +386,19 @@ void MainWindow::buildUi() {
     log(QStringLiteral("就绪：点击地图上的任意节点设置起点，或点击右上角「一键体验示例路线」。"));
 }
 
+bool MainWindow::selectSiteByKeyword(const QString& keyword) {
+    const QString k = keyword.trimmed();
+    if (k.isEmpty() || !siteCombo_) return false;
+    for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
+        const QString name = QString::fromStdString(ts::Dataset::siteInfo(i).name);
+        if (name.contains(k, Qt::CaseInsensitive) || k.contains(name, Qt::CaseInsensitive)) {
+            siteCombo_->setCurrentIndex(i);
+            return true;
+        }
+    }
+    return false;
+}
+
 void MainWindow::setMapLayer(int modeIndex) {
     MapLayerMode mode = MapLayerMode::Amap2D;
     if (modeIndex == 1) mode = MapLayerMode::AmapSatellite;

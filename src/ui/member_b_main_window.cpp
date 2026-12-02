@@ -26,6 +26,8 @@
 #include <QDir>
 #include <QFileInfo>
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "common/poi_types.h"
@@ -72,13 +74,19 @@ void put(QTableWidget* table, int row, int col, const QString& text) {
 
 MemberBMainWindow::MemberBMainWindow(QWidget* parent) : QMainWindow(parent) {
     loadBackendData();
+    // 启动时默认登录第一个演示账号（如 xiaoyu），让收藏、足迹与个性化推荐开箱即用
+    if (users_.userCount() > 0) {
+        currentUserId_ = users_.users()[0].uid;
+    }
     setupUi();
     refreshUserTable();
     refreshUserBadge();
     refreshNearbyPoiList();
     if (catalogReady_) {
         onRecommend();
+        onQuery();
     }
+    onNearbyQuery();
 }
 
 // ---------------------------------------------------------------------------
@@ -133,6 +141,17 @@ void MemberBMainWindow::setupUi() {
         "background:#dbeafe; color:#1d4ed8; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;"));
     topBar->addWidget(catalogLabel);
 
+    auto* switchLbl = new QLabel(QStringLiteral("快捷账号:"));
+    switchLbl->setStyleSheet(QStringLiteral("color:#475569; font-weight:600; margin-left:6px;"));
+    topBar->addWidget(switchLbl);
+
+    quickUserCombo_ = new QComboBox();
+    quickUserCombo_->setMinimumWidth(140);
+    quickUserCombo_->setToolTip(QStringLiteral("一键切换登录用户，自动同步个人兴趣画像与收藏"));
+    connect(quickUserCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &MemberBMainWindow::onQuickUserSwitch);
+    topBar->addWidget(quickUserCombo_);
+
     userBadge_ = new QLabel();
     topBar->addWidget(userBadge_);
     root->addLayout(topBar);
@@ -179,7 +198,7 @@ QWidget* MemberBMainWindow::createRecommendTab() {
                                  static_cast<int>(ts::RecommendAlgo::QuickSortAll));
     recommendAlgoCombo_->addItem(QStringLiteral("归并排序全排序 O(N log N)"),
                                  static_cast<int>(ts::RecommendAlgo::MergeSortAll));
-    form->addRow(QStringLiteral("取 Top-K 算法"), recommendAlgoCombo_);
+    form->addRow(QStringLiteral("排序算法"), recommendAlgoCombo_);
 
     auto* buttons = new QHBoxLayout();
     auto* recBtn = new QPushButton(QStringLiteral("生成推荐"));
@@ -253,17 +272,34 @@ QWidget* MemberBMainWindow::createRecommendTab() {
 
     spotCardRating_ = new QLabel(QStringLiteral("★ --"), spotCard);
     spotCardRating_->setStyleSheet(QStringLiteral(
-        "background:rgba(255,255,255,0.18); color:#fef08a; padding:6px 14px;"
-        "border-radius:10px; font-size:16px; font-weight:800; border:none;"));
+        "background:rgba(255,255,255,0.18); color:#fef08a; padding:6px 12px;"
+        "border-radius:10px; font-size:15px; font-weight:800; border:none;"));
     spotCardHeat_ = new QLabel(QStringLiteral("热度 --"), spotCard);
     spotCardHeat_->setStyleSheet(QStringLiteral(
-        "background:rgba(255,255,255,0.18); color:#ffffff; padding:6px 14px;"
-        "border-radius:10px; font-size:14px; font-weight:700; border:none;"));
+        "background:rgba(255,255,255,0.18); color:#ffffff; padding:6px 12px;"
+        "border-radius:10px; font-size:13px; font-weight:700; border:none;"));
+
+    spotFavBtn_ = new QPushButton(QStringLiteral("收藏景点"), spotCard);
+    spotFavBtn_->setCursor(Qt::PointingHandCursor);
+    spotFavBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:rgba(255,255,255,0.2); color:#ffffff; border:1px solid rgba(255,255,255,0.4);"
+        "border-radius:8px; padding:6px 12px; font-weight:700; }"
+        "QPushButton:hover { background:rgba(255,255,255,0.32); }"));
+
+    spotNavBtn_ = new QPushButton(QStringLiteral("去地图导航 →"), spotCard);
+    spotNavBtn_->setCursor(Qt::PointingHandCursor);
+    spotNavBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:#ffffff; color:#1d4ed8; border:none;"
+        "border-radius:8px; padding:6px 14px; font-weight:700; }"
+        "QPushButton:hover { background:#eff6ff; }"));
+
     spotLayout->addWidget(spotCardRating_);
     spotLayout->addWidget(spotCardHeat_);
+    spotLayout->addWidget(spotFavBtn_);
+    spotLayout->addWidget(spotNavBtn_);
     rightVBox->addWidget(spotCard);
 
-    auto* right = new QGroupBox(QStringLiteral("个性化推荐排行榜"));
+    auto* right = new QGroupBox(QStringLiteral("个性化推荐排行榜（点击任意行查看详情，双击去地图导航）"));
     auto* rightLayout = new QVBoxLayout(right);
     recommendTable_ = new QTableWidget(0, 7);
     setReadOnlyTable(recommendTable_,
@@ -277,14 +313,27 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     connect(recBtn, &QPushButton::clicked, this, &MemberBMainWindow::onRecommend);
     connect(heatBtn, &QPushButton::clicked, this, &MemberBMainWindow::onBumpHeat);
     connect(favBtn, &QPushButton::clicked, this, &MemberBMainWindow::onToggleFavorite);
+    connect(spotFavBtn_, &QPushButton::clicked, this, &MemberBMainWindow::onToggleFavorite);
+    connect(spotNavBtn_, &QPushButton::clicked, this, [this]() {
+        if (!currentSpotName_.isEmpty()) emit navigateToSiteRequested(currentSpotName_);
+    });
+    connect(recommendInterestInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onRecommend);
+    connect(recommendKSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { onRecommend(); });
+    connect(recommendAlgoCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { onRecommend(); });
     connect(recommendTable_, &QTableWidget::cellClicked, this,
             &MemberBMainWindow::onRecommendRowClicked);
+    connect(recommendTable_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        updateSpotlightCard(row);
+        if (!currentSpotName_.isEmpty()) emit navigateToSiteRequested(currentSpotName_);
+    });
 
     return page;
 }
 
 ts::UserInterest MemberBMainWindow::currentInterest() const {
     ts::UserInterest interest;
+    // 始终优先响应输入框中的实时兴趣标签（登录/切换用户时会自动同步用户画像到输入框）
     QString raw = recommendInterestInput_ != nullptr ? recommendInterestInput_->text()
                                                      : QString();
     raw.replace(QStringLiteral("，"), QStringLiteral(","));
@@ -292,15 +341,6 @@ ts::UserInterest MemberBMainWindow::currentInterest() const {
     for (const QString& part : raw.split(QChar::fromLatin1(','), Qt::SkipEmptyParts)) {
         const QString trimmed = part.trimmed();
         if (!trimmed.isEmpty()) interest.tags.pushBack(trimmed.toStdString());
-    }
-    // 未登录时用输入框；登录后以用户画像为准（输入框内容会同步到画像）
-    if (currentUserId_ > 0) {
-        const ts::UserRecord* record = users_.findByUid(currentUserId_);
-        if (record != nullptr && !record->interestTags.empty()) {
-            ts::UserInterest saved;
-            saved.tags = record->interestTags;
-            return saved;
-        }
     }
     return interest;
 }
@@ -336,10 +376,15 @@ void MemberBMainWindow::updateSpotlightCard(int row) {
     const QString rating = recommendTable_->item(row, 5)->text();
     const QString heat = recommendTable_->item(row, 6)->text();
 
+    currentSpotName_ = name;
     spotCardTitle_->setText(QStringLiteral("#%1  %2").arg(row + 1).arg(name));
     spotCardMeta_->setText(QStringLiteral("类别：%1   ·   地区：%2   ·   综合推荐分：%3").arg(cat, region, score));
     spotCardRating_->setText(QStringLiteral("★ %1").arg(rating));
     spotCardHeat_->setText(QStringLiteral("热度 %1").arg(heat));
+    if (spotFavBtn_ && row < recommendUids_.size()) {
+        const bool fav = (currentUserId_ > 0) && users_.isFavorite(currentUserId_, recommendUids_[row]);
+        spotFavBtn_->setText(fav ? QStringLiteral("♥ 已收藏") : QStringLiteral("♡ 收藏景点"));
+    }
 }
 
 void MemberBMainWindow::onRecommend() {
@@ -422,11 +467,12 @@ void MemberBMainWindow::onToggleFavorite() {
     const int uid = recommendUids_[row];
     if (users_.isFavorite(currentUserId_, uid)) {
         users_.removeFavorite(currentUserId_, uid);
-        setRecommendStatus(QStringLiteral("已取消收藏 uid=%1").arg(uid));
+        setRecommendStatus(QStringLiteral("已取消收藏：%1").arg(currentSpotName_));
     } else {
         users_.addFavorite(currentUserId_, uid);
-        setRecommendStatus(QStringLiteral("已收藏 uid=%1").arg(uid));
+        setRecommendStatus(QStringLiteral("已收藏景点：%1").arg(currentSpotName_));
     }
+    updateSpotlightCard(row);
     refreshUserTable();
 }
 
@@ -509,40 +555,114 @@ QWidget* MemberBMainWindow::createQueryTab() {
                              static_cast<int>(ts::QueryMode::LinearScan));
     form->addRow(QStringLiteral("查询模式"), queryModeCombo_);
 
-    auto* queryBtn = new QPushButton(QStringLiteral("执行查询"));
-    form->addRow(queryBtn);
+    auto* queryBtnRow = new QHBoxLayout();
+    auto* queryBtn = new QPushButton(QStringLiteral("立即查询"));
+    auto* resetBtn = new QPushButton(QStringLiteral("重置筛选"));
+    resetBtn->setProperty("role", QStringLiteral("secondary"));
+    queryBtnRow->addWidget(queryBtn, 2);
+    queryBtnRow->addWidget(resetBtn, 1);
+    form->addRow(queryBtnRow);
 
     queryStatsLabel_ = new QLabel(QStringLiteral("等待查询"));
     queryStatsLabel_->setWordWrap(true);
-    queryStatsLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:11px;"));
+    queryStatsLabel_->setStyleSheet(QStringLiteral(
+        "background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:6px;"
+        "color:#334155; font-size:11px;"));
     form->addRow(queryStatsLabel_);
 
-    auto* autoBox = new QGroupBox(QStringLiteral("名称前缀联想（Trie）"));
+    auto* autoBox = new QGroupBox(QStringLiteral("名称前缀联想（点击直接查询）"));
     auto* autoLayout = new QVBoxLayout(autoBox);
     autocompleteInput_ = new QLineEdit();
-    autocompleteInput_->setPlaceholderText(QStringLiteral("输入前缀，如「故」"));
+    autocompleteInput_->setPlaceholderText(QStringLiteral("输入前缀实时联想，如「西」「故」「黄」"));
     autoLayout->addWidget(autocompleteInput_);
     autocompleteList_ = new QListWidget();
-    autocompleteList_->setMaximumHeight(150);
+    autocompleteList_->setMaximumHeight(130);
     autoLayout->addWidget(autocompleteList_);
     form->addRow(autoBox);
 
     layout->addWidget(left);
 
-    auto* right = new QGroupBox(QStringLiteral("查询结果"));
+    auto* rightPanel = new QWidget();
+    auto* rightVBox = new QVBoxLayout(rightPanel);
+    rightVBox->setContentsMargins(0, 0, 0, 0);
+    rightVBox->setSpacing(10);
+
+    // 选中景点完整信息详情卡（含门票、开放时间、标签与一键导航）
+    auto* detailCard = new QFrame(rightPanel);
+    detailCard->setObjectName(QStringLiteral("QueryDetailCard"));
+    detailCard->setStyleSheet(QStringLiteral(
+        "QFrame#QueryDetailCard { background:#ffffff; border:1px solid #bfdbfe; border-radius:12px; }"));
+    auto* dcLayout = new QHBoxLayout(detailCard);
+    dcLayout->setContentsMargins(16, 12, 16, 12);
+    dcLayout->setSpacing(12);
+
+    auto* dcTextCol = new QVBoxLayout();
+    dcTextCol->setSpacing(4);
+    queryDetailTitle_ = new QLabel(QStringLiteral("点击下方景点查看完整票价与开放时间"), detailCard);
+    queryDetailTitle_->setStyleSheet(QStringLiteral("font-size:16px; font-weight:800; color:#0f172a; border:none;"));
+    queryDetailInfo_ = new QLabel(QStringLiteral("支持回车即时搜索、Trie 前缀点击直达与多条件联合筛选"), detailCard);
+    queryDetailInfo_->setWordWrap(true);
+    queryDetailInfo_->setStyleSheet(QStringLiteral("font-size:12px; color:#475569; border:none;"));
+    dcTextCol->addWidget(queryDetailTitle_);
+    dcTextCol->addWidget(queryDetailInfo_);
+    dcLayout->addLayout(dcTextCol, 1);
+
+    auto* qFavBtn = new QPushButton(QStringLiteral("♡ 收藏"), detailCard);
+    qFavBtn->setProperty("role", QStringLiteral("secondary"));
+    auto* qNavBtn = new QPushButton(QStringLiteral("去地图导航 →"), detailCard);
+    dcLayout->addWidget(qFavBtn);
+    dcLayout->addWidget(qNavBtn);
+    rightVBox->addWidget(detailCard);
+
+    auto* right = new QGroupBox(QStringLiteral("检索结果（支持双击直接去地图导航）"));
     auto* rightLayout = new QVBoxLayout(right);
     queryTable_ = new QTableWidget(0, 6);
     setReadOnlyTable(queryTable_,
                      {QStringLiteral("#"), QStringLiteral("名称"), QStringLiteral("类别"),
                       QStringLiteral("地区"), QStringLiteral("评分"), QStringLiteral("标签")});
     rightLayout->addWidget(queryTable_);
-    layout->addWidget(right, 1);
+    rightVBox->addWidget(right, 1);
+    layout->addWidget(rightPanel, 1);
 
     connect(queryBtn, &QPushButton::clicked, this, &MemberBMainWindow::onQuery);
+    connect(resetBtn, &QPushButton::clicked, this, &MemberBMainWindow::onResetQueryFilters);
+    connect(queryKeywordInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onQuery);
+    connect(queryRegionInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onQuery);
+    connect(queryTagInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onQuery);
+    connect(queryModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { onQuery(); });
     connect(autocompleteInput_, &QLineEdit::textEdited, this,
             &MemberBMainWindow::onAutoComplete);
+    connect(autocompleteList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (!item) return;
+        queryKeywordInput_->setText(item->text());
+        queryCategoryCombo_->setCurrentIndex(0);
+        queryRegionInput_->clear();
+        queryTagInput_->clear();
+        onQuery();
+    });
     connect(queryTable_, &QTableWidget::cellClicked, this,
             &MemberBMainWindow::onQueryRowClicked);
+    connect(queryTable_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        updateQueryDetailCard(row);
+        if (!currentQuerySpotName_.isEmpty()) emit navigateToSiteRequested(currentQuerySpotName_);
+    });
+    connect(qNavBtn, &QPushButton::clicked, this, [this]() {
+        if (!currentQuerySpotName_.isEmpty()) emit navigateToSiteRequested(currentQuerySpotName_);
+    });
+    connect(qFavBtn, &QPushButton::clicked, this, [this]() {
+        const int row = queryTable_->currentRow();
+        if (currentUserId_ <= 0 || row < 0 || row >= queryUids_.size()) return;
+        const int uid = queryUids_[row];
+        if (users_.isFavorite(currentUserId_, uid)) {
+            users_.removeFavorite(currentUserId_, uid);
+            setQueryStatus(QStringLiteral("已取消收藏：%1").arg(currentQuerySpotName_));
+        } else {
+            users_.addFavorite(currentUserId_, uid);
+            setQueryStatus(QStringLiteral("已收藏：%1").arg(currentQuerySpotName_));
+        }
+        refreshUserTable();
+    });
 
     return page;
 }
@@ -589,6 +709,15 @@ void MemberBMainWindow::onQuery() {
         queryUids_.append(poi.uid);
     }
 
+    if (queryTable_->rowCount() > 0) {
+        queryTable_->selectRow(0);
+        updateQueryDetailCard(0);
+    } else if (queryDetailTitle_) {
+        currentQuerySpotName_.clear();
+        queryDetailTitle_->setText(QStringLiteral("未找到匹配的景点"));
+        queryDetailInfo_->setText(QStringLiteral("尝试放宽筛选条件，或点击「重置筛选」查看全部景点"));
+    }
+
     setQueryStatus(QStringLiteral("%1\n候选 %2 条 -> 返回 %3 条，扫描全表次数 %4，耗时 %5 μs\n"
                                   "索引规模：Trie %6 节点 / 倒排 %7 词条 / %8 倒排项")
                        .arg(QString::fromUtf8(ts::queryModeName(mode)))
@@ -599,6 +728,40 @@ void MemberBMainWindow::onQuery() {
                        .arg(queryEngine_.trieNodeCount())
                        .arg(queryEngine_.tokenCount())
                        .arg(queryEngine_.postingCount()));
+}
+
+void MemberBMainWindow::onResetQueryFilters() {
+    queryKeywordInput_->clear();
+    queryCategoryCombo_->setCurrentIndex(0);
+    queryRegionInput_->clear();
+    queryTagInput_->clear();
+    queryMinRatingSpin_->setValue(0.0);
+    queryMaxTicketSpin_->setValue(-1.0);
+    queryRequireHoursCheck_->setChecked(false);
+    queryLimitSpin_->setValue(30);
+    onQuery();
+}
+
+void MemberBMainWindow::updateQueryDetailCard(int row) {
+    if (!queryDetailTitle_ || row < 0 || row >= queryUids_.size()) return;
+    const ts::PoiCandidate* poi = catalog_.byUid(queryUids_[row]);
+    if (poi == nullptr) return;
+    currentQuerySpotName_ = toQt(poi->name);
+    queryDetailTitle_->setText(QStringLiteral("%1   ★ %2")
+                                   .arg(toQt(poi->name))
+                                   .arg(poi->rating, 0, 'f', 2));
+    const QString ticketText = poi->ticket.empty() ? QStringLiteral("详见景区公告") : toQt(poi->ticket);
+    const QString hoursText = poi->hours.empty() ? QStringLiteral("全天 / 详见公告") : toQt(poi->hours);
+    QString info = QStringLiteral("类别：%1  ·  地区：%2  ·  热度：%3  ·  门票：%4  ·  开放：%5")
+                       .arg(toQt(poi->category), toQt(poi->region))
+                       .arg(poi->heat, 0, 'f', 0)
+                       .arg(ticketText, hoursText);
+    if (!poi->summary.empty()) {
+        info += QStringLiteral("\n简介：%1").arg(toQt(poi->summary));
+    } else if (!poi->tags.empty()) {
+        info += QStringLiteral("\n标签：%1").arg(toQt(poi->tags));
+    }
+    queryDetailInfo_->setText(info);
 }
 
 void MemberBMainWindow::onAutoComplete() {
@@ -615,6 +778,7 @@ void MemberBMainWindow::onAutoComplete() {
 
 void MemberBMainWindow::onQueryRowClicked(int row, int col) {
     Q_UNUSED(col);
+    updateQueryDetailCard(row);
     if (row < 0 || row >= queryUids_.size()) return;
     if (currentUserId_ <= 0) return;
     users_.recordVisit(currentUserId_, queryUids_[row]);
@@ -690,32 +854,86 @@ QWidget* MemberBMainWindow::createNearbyTab() {
     auto* queryBtn = new QPushButton(QStringLiteral("查询周边设施"));
     form->addRow(queryBtn);
 
+    // 高德「搜周边」快捷分类胶囊
+    auto* quickFacLbl = new QLabel(QStringLiteral("一键找周边："));
+    quickFacLbl->setStyleSheet(QStringLiteral("color:#334155; font-weight:700; margin-top:4px;"));
+    form->addRow(quickFacLbl);
+
+    auto* fRow1 = new QHBoxLayout();
+    auto* fRow2 = new QHBoxLayout();
+    auto addFacPill = [&](QHBoxLayout* row, const QString& label, const QString& cat) {
+        auto* btn = new QPushButton(label);
+        btn->setProperty("role", QStringLiteral("secondary"));
+        btn->setCursor(Qt::PointingHandCursor);
+        connect(btn, &QPushButton::clicked, this, [this, cat]() {
+            nearbyCategoryCombo_->setCurrentText(cat);
+            onNearbyQuery();
+        });
+        row->addWidget(btn);
+    };
+    addFacPill(fRow1, QStringLiteral("全部"), QStringLiteral(""));
+    addFacPill(fRow1, QStringLiteral("洗手间"), QStringLiteral("洗手间"));
+    addFacPill(fRow1, QStringLiteral("饭店"), QStringLiteral("饭店"));
+    addFacPill(fRow1, QStringLiteral("超市"), QStringLiteral("超市"));
+    addFacPill(fRow2, QStringLiteral("咖啡馆"), QStringLiteral("咖啡馆"));
+    addFacPill(fRow2, QStringLiteral("图书馆"), QStringLiteral("图书馆"));
+    addFacPill(fRow2, QStringLiteral("停车场"), QStringLiteral("停车场"));
+    addFacPill(fRow2, QStringLiteral("医务室"), QStringLiteral("医务室"));
+    form->addRow(fRow1);
+    form->addRow(fRow2);
+
     nearbyStatsLabel_ = new QLabel(QStringLiteral("等待查询"));
     nearbyStatsLabel_->setWordWrap(true);
-    nearbyStatsLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:11px;"));
+    nearbyStatsLabel_->setStyleSheet(QStringLiteral(
+        "background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:6px;"
+        "color:#334155; font-size:11px;"));
     form->addRow(nearbyStatsLabel_);
-
-    auto* hint = new QLabel(QStringLiteral(
-        "排序依据：Early-Exit Dijkstra 得到的真实路网距离，"
-        "直线距离仅作参考列展示，不参与排序。"));
-    hint->setWordWrap(true);
-    hint->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
-    form->addRow(hint);
 
     layout->addWidget(left);
 
-    auto* right = new QGroupBox(QStringLiteral("周边设施（按真实路网距离升序）"));
+    auto* rightPanel = new QWidget();
+    auto* rightVBox = new QVBoxLayout(rightPanel);
+    rightVBox->setContentsMargins(0, 0, 0, 0);
+    rightVBox->setSpacing(10);
+
+    // 顶部「最近设施速览卡」
+    auto* nearCard = new QFrame(rightPanel);
+    nearCard->setObjectName(QStringLiteral("NearestCard"));
+    nearCard->setStyleSheet(QStringLiteral(
+        "QFrame#NearestCard { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #065f46, stop:1 #059669);"
+        "border-radius:12px; border:none; }"));
+    auto* ncLayout = new QVBoxLayout(nearCard);
+    ncLayout->setContentsMargins(18, 12, 18, 12);
+    ncLayout->setSpacing(4);
+    nearestCardTitle_ = new QLabel(QStringLiteral("最近推荐设施"), nearCard);
+    nearestCardTitle_->setStyleSheet(QStringLiteral("color:#ffffff; font-size:17px; font-weight:800; border:none; background:transparent;"));
+    nearestCardMeta_ = new QLabel(QStringLiteral("按真实路网距离升序排序（非直线距离）"), nearCard);
+    nearestCardMeta_->setStyleSheet(QStringLiteral("color:#d1fae5; font-size:12px; border:none; background:transparent;"));
+    ncLayout->addWidget(nearestCardTitle_);
+    ncLayout->addWidget(nearestCardMeta_);
+    rightVBox->addWidget(nearCard);
+
+    auto* right = new QGroupBox(QStringLiteral("周边设施（按真实路网距离升序，实时联动刷新）"));
     auto* rightLayout = new QVBoxLayout(right);
-    nearbyTable_ = new QTableWidget(0, 6);
+    nearbyTable_ = new QTableWidget(0, 7);
     setReadOnlyTable(nearbyTable_,
                      {QStringLiteral("排名"), QStringLiteral("名称"), QStringLiteral("类别"),
-                      QStringLiteral("路网距离(m)"), QStringLiteral("直线(m)"),
-                      QStringLiteral("评分")});
+                      QStringLiteral("路网距离(m)"), QStringLiteral("预计耗时"),
+                      QStringLiteral("直线(m)"), QStringLiteral("评分")});
     rightLayout->addWidget(nearbyTable_);
-    layout->addWidget(right, 1);
+    rightVBox->addWidget(right, 1);
+    layout->addWidget(rightPanel, 1);
 
     connect(siteCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &MemberBMainWindow::onSiteChanged);
+    connect(nearbyPoiCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { onNearbyQuery(); });
+    connect(nearbyRadiusSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this](double) { onNearbyQuery(); });
+    connect(nearbyModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { onNearbyQuery(); });
+    connect(nearbyLimitSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { onNearbyQuery(); });
     connect(queryBtn, &QPushButton::clicked, this, &MemberBMainWindow::onNearbyQuery);
 
     return page;
@@ -735,14 +953,12 @@ void MemberBMainWindow::onSiteChanged(int index) {
     Q_UNUSED(index);
     route_.selectSite(siteCombo_->currentData().toInt());
     refreshNearbyPoiList();
-    setNearbyStatus(QStringLiteral("已切换到 %1（%2 节点 / %3 条道路）")
-                        .arg(toQt(route_.site().name))
-                        .arg(route_.graph().nodeCount())
-                        .arg(route_.graph().edgeCount()));
+    onNearbyQuery();
 }
 
 void MemberBMainWindow::onNearbyQuery() {
-    if (static_cast<int>(nearbyTable_->rowCount()) >= 0) nearbyTable_->setRowCount(0);
+    if (nearbyTable_ == nullptr) return;
+    nearbyTable_->setRowCount(0);
     nearbyNodeIds_.clear();
 
     const ts::ArrayList<ts::PoiInfo>& pois = route_.pois();
@@ -764,19 +980,28 @@ void MemberBMainWindow::onNearbyQuery() {
     const ts::ArrayList<ts::NearbyItem> items =
         nearby_.query(route_.graph(), pois, query, route_.profile(), &stats);
 
+    const double estSpeedMps = (query.modeMask & ts::kModeShuttle) ? 4.5
+                               : ((query.modeMask & ts::kModeBike) ? 3.2 : 1.3);
+    const QString modePrefix = (query.modeMask & ts::kModeShuttle) ? QStringLiteral("电瓶车/步行约 ")
+                               : ((query.modeMask & ts::kModeBike) ? QStringLiteral("骑行约 ")
+                                                                   : QStringLiteral("步行约 "));
+
     for (int i = 0; i < items.size(); ++i) {
         const ts::NearbyItem& item = items[i];
         const int row = nearbyTable_->rowCount();
         nearbyTable_->insertRow(row);
+        const int mins = std::max(1, static_cast<int>(std::round(item.roadDistance / estSpeedMps / 60.0)));
         put(nearbyTable_, row, 0, QString::number(item.rank));
         put(nearbyTable_, row, 1, toQt(item.name));
         put(nearbyTable_, row, 2, toQt(item.category));
         put(nearbyTable_, row, 3, QString::number(item.roadDistance, 'f', 1));
-        put(nearbyTable_, row, 4, QString::number(item.straightDistance, 'f', 1));
-        put(nearbyTable_, row, 5, QString::number(item.rating, 'f', 2));
+        put(nearbyTable_, row, 4, modePrefix + QStringLiteral("%1 分钟").arg(mins));
+        put(nearbyTable_, row, 5, QString::number(item.straightDistance, 'f', 1));
+        put(nearbyTable_, row, 6, QString::number(item.rating, 'f', 2));
         nearbyNodeIds_.append(item.nodeId);
     }
 
+    updateNearestNearbyCard();
     setNearbyStatus(QStringLiteral("半径内可达 %1 个节点，类别命中 %2 个，Dijkstra 出堆 %3 次，"
                                    "耗时 %4 μs，返回 %5 条")
                         .arg(stats.considered)
@@ -784,6 +1009,31 @@ void MemberBMainWindow::onNearbyQuery() {
                         .arg(stats.settled)
                         .arg(stats.micros, 0, 'f', 1)
                         .arg(items.size()));
+}
+
+void MemberBMainWindow::updateNearestNearbyCard() {
+    if (!nearestCardTitle_) return;
+    if (nearbyTable_->rowCount() == 0) {
+        nearestCardTitle_->setText(QStringLiteral("当前半径内暂无该类别设施"));
+        nearestCardMeta_->setText(QStringLiteral("可尝试调大搜索半径，或点击上方「全部」查看周边所有设施"));
+        return;
+    }
+    int bestRow = 0;
+    for (int r = 0; r < nearbyTable_->rowCount(); ++r) {
+        if (nearbyTable_->item(r, 3)->text().toDouble() > 0.1) {
+            bestRow = r;
+            break;
+        }
+    }
+    const QString name = nearbyTable_->item(bestRow, 1)->text();
+    const QString cat = nearbyTable_->item(bestRow, 2)->text();
+    const QString dist = nearbyTable_->item(bestRow, 3)->text();
+    const QString eta = nearbyTable_->item(bestRow, 4)->text();
+    const QString rating = nearbyTable_->item(bestRow, 6)->text();
+    nearestCardTitle_->setText(QStringLiteral("距离最近：%1（%2）").arg(name, cat));
+    nearestCardMeta_->setText(QStringLiteral("真实路网距离 %1 米  ·  %2  ·  评分 ★%3  ·  共找到 %4 处设施")
+                                  .arg(dist, eta, rating)
+                                  .arg(nearbyTable_->rowCount()));
 }
 
 void MemberBMainWindow::setNearbyStatus(const QString& text) {
@@ -861,19 +1111,19 @@ QWidget* MemberBMainWindow::createUserTab() {
 
     auto* lists = new QHBoxLayout();
     auto* interestCol = new QVBoxLayout();
-    interestCol->addWidget(new QLabel(QStringLiteral("兴趣标签")));
+    interestCol->addWidget(new QLabel(QStringLiteral("兴趣标签（双击可删除）")));
     interestList_ = new QListWidget();
     interestCol->addWidget(interestList_);
     lists->addLayout(interestCol);
 
     auto* favCol = new QVBoxLayout();
-    favCol->addWidget(new QLabel(QStringLiteral("收藏")));
+    favCol->addWidget(new QLabel(QStringLiteral("收藏景点（双击查看详情）")));
     favoriteList_ = new QListWidget();
     favCol->addWidget(favoriteList_);
     lists->addLayout(favCol);
 
     auto* histCol = new QVBoxLayout();
-    histCol->addWidget(new QLabel(QStringLiteral("浏览历史（最近在前）")));
+    histCol->addWidget(new QLabel(QStringLiteral("浏览历史（双击查看详情）")));
     historyList_ = new QListWidget();
     histCol->addWidget(historyList_);
     lists->addLayout(histCol);
@@ -884,16 +1134,48 @@ QWidget* MemberBMainWindow::createUserTab() {
     layout->addWidget(right, 3);
 
     connect(registerBtn, &QPushButton::clicked, this, &MemberBMainWindow::onRegister);
+    connect(registerPasswordInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onRegister);
     connect(loginBtn, &QPushButton::clicked, this, &MemberBMainWindow::onLogin);
+    connect(loginPasswordInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onLogin);
     connect(logoutBtn, &QPushButton::clicked, this, &MemberBMainWindow::onLogout);
-    connect(addTagBtn, &QPushButton::clicked, this, [this]() {
-        if (currentUserId_ <= 0) return;
+
+    auto addInterestTag = [this]() {
+        if (currentUserId_ <= 0) {
+            userStatusLabel_->setText(QStringLiteral("请先登录或点击左侧账号行切换用户"));
+            return;
+        }
         const QString tag = interestTagInput_->text().trimmed();
         if (tag.isEmpty()) return;
         users_.addInterest(currentUserId_, tag.toStdString());
         interestTagInput_->clear();
         refreshUserTable();
+        onSaveInterests();
+    };
+    connect(addTagBtn, &QPushButton::clicked, this, addInterestTag);
+    connect(interestTagInput_, &QLineEdit::returnPressed, this, addInterestTag);
+
+    // 双击删除兴趣标签并立即同步到推荐页
+    connect(interestList_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        if (!item || currentUserId_ <= 0) return;
+        const QString removed = item->text();
+        delete interestList_->takeItem(interestList_->row(item));
+        onSaveInterests();
+        userStatusLabel_->setText(QStringLiteral("已移除兴趣标签「%1」并同步推荐页").arg(removed));
     });
+
+    // 双击收藏或浏览历史中的景点，直接跳到查询页展示完整信息
+    auto jumpToSpot = [this](QListWidgetItem* item) {
+        if (!item) return;
+        queryKeywordInput_->setText(item->text());
+        queryCategoryCombo_->setCurrentIndex(0);
+        queryRegionInput_->clear();
+        queryTagInput_->clear();
+        tabs_->setCurrentIndex(1);
+        onQuery();
+    };
+    connect(favoriteList_, &QListWidget::itemDoubleClicked, this, jumpToSpot);
+    connect(historyList_, &QListWidget::itemDoubleClicked, this, jumpToSpot);
+
     connect(saveTagsBtn, &QPushButton::clicked, this, &MemberBMainWindow::onSaveInterests);
     connect(saveBtn, &QPushButton::clicked, this, &MemberBMainWindow::onSaveUsersToDisk);
     connect(userTable_, &QTableWidget::cellClicked, this, &MemberBMainWindow::onUserRowClicked);
@@ -946,19 +1228,47 @@ void MemberBMainWindow::refreshUserTable() {
     }
 }
 
+void MemberBMainWindow::onQuickUserSwitch(int index) {
+    if (syncingUserCombo_ || quickUserCombo_ == nullptr || index < 0) return;
+    currentUserId_ = quickUserCombo_->itemData(index).toInt();
+    const ts::UserRecord* me = currentUserId_ > 0 ? users_.findByUid(currentUserId_) : nullptr;
+    if (me != nullptr && recommendInterestInput_ != nullptr) {
+        QString tags;
+        for (int i = 0; i < me->interestTags.size(); ++i) {
+            if (i > 0) tags += QStringLiteral(",");
+            tags += toQt(me->interestTags[i]);
+        }
+        if (!tags.isEmpty()) recommendInterestInput_->setText(tags);
+    }
+    refreshUserTable();
+    if (catalogReady_) onRecommend();
+}
+
 void MemberBMainWindow::refreshUserBadge() {
+    if (quickUserCombo_ != nullptr) {
+        syncingUserCombo_ = true;
+        quickUserCombo_->clear();
+        quickUserCombo_->addItem(QStringLiteral("游客（未登录）"), -1);
+        int activeIdx = 0;
+        for (int i = 0; i < users_.userCount(); ++i) {
+            const auto& u = users_.users()[i];
+            quickUserCombo_->addItem(QStringLiteral("%1 (uid=%2)").arg(toQt(u.name)).arg(u.uid), u.uid);
+            if (u.uid == currentUserId_) activeIdx = i + 1;
+        }
+        quickUserCombo_->setCurrentIndex(activeIdx);
+        syncingUserCombo_ = false;
+    }
     if (userBadge_ == nullptr) return;
     if (currentUserId_ > 0) {
         const ts::UserRecord* me = users_.findByUid(currentUserId_);
-        userBadge_->setText(QStringLiteral("当前用户：%1 (uid=%2)")
-                                .arg(me != nullptr ? toQt(me->name) : QStringLiteral("?"))
-                                .arg(currentUserId_));
+        userBadge_->setText(QStringLiteral("已登录：%1")
+                                .arg(me != nullptr ? toQt(me->name) : QStringLiteral("?")));
         userBadge_->setStyleSheet(QStringLiteral(
-            "background:#dcfce7; color:#166534; padding:4px 10px; border-radius:10px; font-weight:600;"));
+            "background:#dcfce7; color:#166534; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;"));
     } else {
-        userBadge_->setText(QStringLiteral("当前用户：未登录"));
+        userBadge_->setText(QStringLiteral("未登录"));
         userBadge_->setStyleSheet(QStringLiteral(
-            "background:#fee2e2; color:#991b1b; padding:4px 10px; border-radius:10px; font-weight:600;"));
+            "background:#fee2e2; color:#991b1b; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;"));
     }
 }
 
@@ -1030,17 +1340,29 @@ void MemberBMainWindow::onSaveInterests() {
         return;
     }
     ts::ArrayList<std::string> tags;
-    QString raw = recommendInterestInput_->text();
-    raw.replace(QStringLiteral("，"), QStringLiteral(","));
-    raw.replace(QStringLiteral(" "), QStringLiteral(","));
-    for (const QString& part : raw.split(QChar::fromLatin1(','), Qt::SkipEmptyParts)) {
-        const QString trimmed = part.trimmed();
-        if (!trimmed.isEmpty()) tags.pushBack(trimmed.toStdString());
+    QString joined;
+    if (interestList_ != nullptr) {
+        for (int i = 0; i < interestList_->count(); ++i) {
+            const QString t = interestList_->item(i)->text().trimmed();
+            if (!t.isEmpty()) {
+                tags.pushBack(t.toStdString());
+                if (!joined.isEmpty()) joined += QStringLiteral(",");
+                joined += t;
+            }
+        }
     }
     users_.setInterests(currentUserId_, tags);
-    userStatusLabel_->setText(QStringLiteral("兴趣画像已更新（%1 个标签），可回到推荐页重新生成")
+    if (recommendInterestInput_ != nullptr && !joined.isEmpty()) {
+        recommendInterestInput_->setText(joined);
+    }
+    if (!usersPath_.isEmpty()) {
+        std::string err;
+        ts::saveUsers(users_, usersPath_.toStdString(), &err);
+    }
+    userStatusLabel_->setText(QStringLiteral("兴趣画像已保存并自动同步推荐页（共 %1 个标签）")
                                   .arg(tags.size()));
     refreshUserTable();
+    if (catalogReady_) onRecommend();
 }
 
 void MemberBMainWindow::onSaveUsersToDisk() {

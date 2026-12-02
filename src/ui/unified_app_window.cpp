@@ -54,6 +54,15 @@ void UnifiedAppWindow::setupUi() {
     diaryPage_->setWindowFlags(Qt::Widget);
     stack_->addWidget(diaryPage_);
 
+    // 跨模块丝滑联动：在「景点推荐与查询」点击「去地图导航」自动切到真实高德地图并定位
+    connect(recommendPage_, &MemberBMainWindow::navigateToSiteRequested, this,
+            [this](const QString& siteName) {
+                switchToPage(2);
+                if (routePage_) {
+                    routePage_->selectSiteByKeyword(siteName);
+                }
+            });
+
     layout->addWidget(stack_, 1);
     setCentralWidget(root);
 }

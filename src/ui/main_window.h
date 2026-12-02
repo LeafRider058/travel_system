@@ -21,6 +21,7 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     void runDemo();  // 自动选点并规划，用于演示与截图自检
     void setMapLayer(int modeIndex);  // 0=高德平面图, 1=高德卫星图, 2=纯路网
+    bool selectSiteByKeyword(const QString& keyword);  // 跨模块联动：按名称关键字定位景区/校园
 
 private slots:
     void onSiteChanged(int index);

@@ -29,6 +29,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QPushButton;
 class QSpinBox;
 class QTableWidget;
 
@@ -43,6 +44,9 @@ public:
     // 自检/演示：依次驱动四个 Tab 的关键动作并把每页截图存到 outDir。
     // 仅用于报告配图与自动化验收，不参与正常交互路径。
     void runDemo(const QString& outDir);
+
+signals:
+    void navigateToSiteRequested(const QString& siteName);
 
 private slots:
     // Tab 1：推荐
@@ -85,6 +89,10 @@ private:
     void refreshNearbyPoiList();
     void fillRecommendTable(const ts::ArrayList<ts::RecommendItem>& items);
     void updateSpotlightCard(int row);
+    void updateQueryDetailCard(int row);
+    void updateNearestNearbyCard();
+    void onResetQueryFilters();
+    void onQuickUserSwitch(int index);
     void setRecommendStatus(const QString& text);
     void setQueryStatus(const QString& text);
     void setNearbyStatus(const QString& text);
@@ -107,7 +115,9 @@ private:
 
     // ---- 顶部栏 ----
     QTabWidget* tabs_ = nullptr;
+    QComboBox* quickUserCombo_ = nullptr;
     QLabel* userBadge_ = nullptr;
+    bool syncingUserCombo_ = false;
 
     // ---- Tab 1：推荐 ----
     QComboBox* recommendAlgoCombo_ = nullptr;
@@ -119,6 +129,9 @@ private:
     QLabel* spotCardMeta_ = nullptr;
     QLabel* spotCardRating_ = nullptr;
     QLabel* spotCardHeat_ = nullptr;
+    QPushButton* spotFavBtn_ = nullptr;
+    QPushButton* spotNavBtn_ = nullptr;
+    QString currentSpotName_;
 
     // ---- Tab 2：查询 ----
     QLineEdit* queryKeywordInput_ = nullptr;
@@ -132,6 +145,9 @@ private:
     QComboBox* queryModeCombo_ = nullptr;
     QTableWidget* queryTable_ = nullptr;
     QLabel* queryStatsLabel_ = nullptr;
+    QLabel* queryDetailTitle_ = nullptr;
+    QLabel* queryDetailInfo_ = nullptr;
+    QString currentQuerySpotName_;
     QLineEdit* autocompleteInput_ = nullptr;
     QListWidget* autocompleteList_ = nullptr;
 
@@ -145,6 +161,8 @@ private:
     QSpinBox* nearbyLimitSpin_ = nullptr;
     QTableWidget* nearbyTable_ = nullptr;
     QLabel* nearbyStatsLabel_ = nullptr;
+    QLabel* nearestCardTitle_ = nullptr;
+    QLabel* nearestCardMeta_ = nullptr;
 
     // ---- Tab 4：多用户 ----
     QTableWidget* userTable_ = nullptr;
