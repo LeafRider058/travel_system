@@ -48,16 +48,45 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 void MainWindow::buildUi() {
-    setWindowTitle(QStringLiteral("个性化旅游系统 · 景区/校园路网导航（成员 A 模块）"));
-    setMinimumSize(1024, 640);
+    setWindowTitle(QStringLiteral("个性化旅游系统 · 智能路网导航"));
+    setMinimumSize(960, 640);
     resize(1280, 800);
 
-    auto* central = new QSplitter(Qt::Horizontal, this);
+    auto* wrapper = new QWidget(this);
+    auto* wrapperLayout = new QVBoxLayout(wrapper);
+    wrapperLayout->setContentsMargins(14, 12, 14, 12);
+    wrapperLayout->setSpacing(10);
+
+    // 顶部精简标题与快捷体验条
+    auto* topBar = new QHBoxLayout();
+    auto* headerTitle = new QLabel(QStringLiteral("景区 / 校园智能路网导航"), wrapper);
+    headerTitle->setStyleSheet(QStringLiteral("font-size:18px; font-weight:800; color:#0f172a;"));
+    topBar->addWidget(headerTitle);
+
+    auto* headerHint = new QLabel(
+        QStringLiteral("点击地图设置起点与途经点 · 滚轮缩放 · 拖动平移"), wrapper);
+    headerHint->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px; margin-left:8px;"));
+    topBar->addWidget(headerHint);
+    topBar->addStretch(1);
+
+    auto* demoBtn = new QPushButton(QStringLiteral("一键体验示例路线"), wrapper);
+    demoBtn->setProperty("role", QStringLiteral("accent"));
+    demoBtn->setCursor(Qt::PointingHandCursor);
+    connect(demoBtn, &QPushButton::clicked, this, &MainWindow::runDemo);
+    topBar->addWidget(demoBtn);
+
+    auto* fitBtn = new QPushButton(QStringLiteral("重置视角"), wrapper);
+    fitBtn->setProperty("role", QStringLiteral("secondary"));
+    fitBtn->setCursor(Qt::PointingHandCursor);
+    topBar->addWidget(fitBtn);
+    wrapperLayout->addLayout(topBar);
+
+    auto* central = new QSplitter(Qt::Horizontal, wrapper);
 
     // ---------------- 左侧控制面板 ----------------
     auto* panel = new QWidget(central);
     auto* panelLayout = new QVBoxLayout(panel);
-    panelLayout->setContentsMargins(12, 12, 12, 12);
+    panelLayout->setContentsMargins(2, 2, 8, 2);
     panelLayout->setSpacing(10);
 
     // 站点
@@ -76,9 +105,10 @@ void MainWindow::buildUi() {
     panelLayout->addWidget(siteBox);
 
     // 出行条件
-    auto* condBox = new QGroupBox(QStringLiteral("② 出行条件"), panel);
+    auto* condBox = new QGroupBox(QStringLiteral("② 出行条件与策略"), panel);
     auto* condLayout = new QVBoxLayout(condBox);
     timeLabel_ = new QLabel(condBox);
+    timeLabel_->setStyleSheet(QStringLiteral("font-weight:600; color:#1e3a8a;"));
     timeSlider_ = new QSlider(Qt::Horizontal, condBox);
     timeSlider_->setRange(0, 239);  // 0.0h ~ 23.9h
     timeSlider_->setValue(80);      // 08:00
@@ -113,16 +143,18 @@ void MainWindow::buildUi() {
     panelLayout->addWidget(condBox);
 
     // 选点
-    auto* pickBox = new QGroupBox(QStringLiteral("③ 选点（地图点击 = 起点/途经点）"), panel);
+    auto* pickBox = new QGroupBox(QStringLiteral("③ 选点（点击地图或双击下方 POI）"), panel);
     auto* pickLayout = new QVBoxLayout(pickBox);
     auto* pickBtns = new QHBoxLayout();
     auto* clearBtn = new QPushButton(QStringLiteral("清空选点"), pickBox);
-    auto* poiBtn = new QPushButton(QStringLiteral("把选中 POI 设为途经点"), pickBox);
+    clearBtn->setProperty("role", QStringLiteral("secondary"));
+    auto* poiBtn = new QPushButton(QStringLiteral("设为途经点"), pickBox);
+    poiBtn->setProperty("role", QStringLiteral("secondary"));
     pickBtns->addWidget(clearBtn);
     pickBtns->addWidget(poiBtn);
     pickLayout->addLayout(pickBtns);
     poiList_ = new QListWidget(pickBox);
-    poiList_->setMaximumHeight(150);
+    poiList_->setMaximumHeight(138);
     pickLayout->addWidget(poiList_);
     panelLayout->addWidget(pickBox);
 
@@ -132,52 +164,85 @@ void MainWindow::buildUi() {
     auto* planBtns = new QHBoxLayout();
     auto* singleBtn = new QPushButton(QStringLiteral("单点导航"), runBox);
     auto* tripBtn = new QPushButton(QStringLiteral("多点回路规划"), runBox);
+    tripBtn->setProperty("role", QStringLiteral("purple"));
     planBtns->addWidget(singleBtn);
     planBtns->addWidget(tripBtn);
     runLayout->addLayout(planBtns);
 
     auto* cmpBtns = new QHBoxLayout();
     auto* cmpBtn = new QPushButton(QStringLiteral("对比 Dijkstra / A*"), runBox);
+    cmpBtn->setProperty("role", QStringLiteral("secondary"));
     auto* benchBtn = new QPushButton(QStringLiteral("批量基准（200 次）"), runBox);
+    benchBtn->setProperty("role", QStringLiteral("secondary"));
     cmpBtns->addWidget(cmpBtn);
     cmpBtns->addWidget(benchBtn);
     runLayout->addLayout(cmpBtns);
     panelLayout->addWidget(runBox);
 
-    labelCheck_ = new QCheckBox(QStringLiteral("显示服务设施名称"), panel);
+    labelCheck_ = new QCheckBox(QStringLiteral("在地图上显示服务设施名称"), panel);
     labelCheck_->setChecked(false);
     panelLayout->addWidget(labelCheck_);
     connect(labelCheck_, &QCheckBox::toggled, this,
             [this](bool on) { map_->setFacilityLabelsVisible(on); });
 
     statusLabel_ = new QLabel(panel);
+    statusLabel_->setStyleSheet(QStringLiteral(
+        "background:#eff6ff; color:#1e40af; padding:6px 10px; border-radius:6px; font-weight:600;"));
     panelLayout->addWidget(statusLabel_);
 
     log_ = new QPlainTextEdit(panel);
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(2000);
-    log_->setMinimumHeight(160);
+    log_->setMinimumHeight(130);
     panelLayout->addWidget(log_, 1);
 
-    panel->setMinimumWidth(400);
+    panel->setMinimumWidth(370);
 
-    // ---------------- 右侧地图 ----------------
-    map_ = new MapView(central);
+    // ---------------- 右侧地图卡片（含图例栏） ----------------
+    auto* mapCard = new QFrame(central);
+    mapCard->setStyleSheet(QStringLiteral(
+        "QFrame { background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; }"));
+    auto* mapCardLayout = new QVBoxLayout(mapCard);
+    mapCardLayout->setContentsMargins(10, 8, 10, 10);
+    mapCardLayout->setSpacing(6);
+
+    auto* legendBar = new QHBoxLayout();
+    auto* legendLabel = new QLabel(
+        QStringLiteral("图例：  "
+                       "<span style='color:#16a34a;font-weight:700;'>━━</span> 畅通   "
+                       "<span style='color:#d97706;font-weight:700;'>━━</span> 缓行   "
+                       "<span style='color:#dc2626;font-weight:700;'>━━</span> 拥堵   |   "
+                       "<span style='color:#ee843c;font-weight:700;'>●</span> 景点   "
+                       "<span style='color:#4682dc;font-weight:700;'>●</span> 教学楼   "
+                       "<span style='color:#ebbd46;font-weight:700;'>●</span> 设施"),
+        mapCard);
+    legendLabel->setTextFormat(Qt::RichText);
+    legendLabel->setStyleSheet(QStringLiteral("font-size:12px; color:#475569; border:none;"));
+    legendBar->addWidget(legendLabel);
+    legendBar->addStretch(1);
+    mapCardLayout->addLayout(legendBar);
+
+    map_ = new MapView(mapCard);
+    map_->setStyleSheet(QStringLiteral("QGraphicsView { border:1px solid #e2e8f0; border-radius:8px; }"));
     map_->setService(&service_);
+    mapCardLayout->addWidget(map_, 1);
+
+    connect(fitBtn, &QPushButton::clicked, map_, &MapView::fitAll);
 
     // 左侧面板放入滚动区，避免小屏时内容被裁切
     auto* scroll = new QScrollArea(central);
     scroll->setWidgetResizable(true);
     scroll->setWidget(panel);
     scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setMinimumWidth(420);
-    scroll->setMaximumWidth(470);
+    scroll->setMinimumWidth(390);
+    scroll->setMaximumWidth(440);
 
     central->addWidget(scroll);
-    central->addWidget(map_);
+    central->addWidget(mapCard);
     central->setStretchFactor(0, 0);
     central->setStretchFactor(1, 1);
-    setCentralWidget(central);
+    wrapperLayout->addWidget(central, 1);
+    setCentralWidget(wrapper);
 
     // ---------------- 信号 ----------------
     connect(siteCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -194,7 +259,7 @@ void MainWindow::buildUi() {
             [this](QListWidgetItem* item) { (void)item; useSelectedPoiAsTarget(); });
 
     onTimeChanged(timeSlider_->value());
-    log(QStringLiteral("就绪：点击地图上的任意节点设置起点，再次点击添加途经点。"));
+    log(QStringLiteral("就绪：点击地图上的任意节点设置起点，或点击右上角「一键体验示例路线」。"));
 }
 
 double MainWindow::clockSeconds() const {

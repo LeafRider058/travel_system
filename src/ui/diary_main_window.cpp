@@ -55,72 +55,18 @@ void DiaryMainWindow::saveRepository() {
 }
 
 void DiaryMainWindow::setupUi() {
-    setWindowTitle("个性化旅游系统 · 旅游日记社区 / 无损压缩 / AIGC 动画 (Qt 6 + C++17)");
+    setWindowTitle("个性化旅游系统 · 旅游日记社区与 AIGC 动画");
     resize(1220, 780);
-
-    setStyleSheet(R"(
-        QMainWindow { background-color: #f4f7fb; }
-        QGroupBox {
-            font-weight: bold;
-            border: 1px solid #d5deea;
-            border-radius: 8px;
-            margin-top: 10px;
-            padding-top: 10px;
-            background: #ffffff;
-        }
-        QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #1e3a5f; }
-        QPushButton {
-            background-color: #2563eb;
-            color: white;
-            border: none;
-            border-radius: 6px;
-            padding: 6px 14px;
-            font-weight: 600;
-        }
-        QPushButton:hover { background-color: #1d4ed8; }
-        QPushButton:pressed { background-color: #1e40af; }
-        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {
-            border: 1px solid #cbd5e1;
-            border-radius: 5px;
-            padding: 4px 8px;
-            background: #ffffff;
-        }
-        QTableWidget {
-            border: 1px solid #d5deea;
-            border-radius: 6px;
-            background: #ffffff;
-            gridline-color: #e2e8f0;
-        }
-        QHeaderView::section {
-            background-color: #eef3fa;
-            color: #1e293b;
-            font-weight: bold;
-            padding: 6px;
-            border: none;
-            border-bottom: 1px solid #cbd5e1;
-        }
-        QTabWidget::pane { border: 1px solid #d5deea; background: #f8fafc; border-radius: 6px; }
-        QTabBar::tab {
-            background: #e2e8f0;
-            color: #334155;
-            padding: 8px 18px;
-            margin-right: 4px;
-            border-top-left-radius: 6px;
-            border-top-right-radius: 6px;
-            font-weight: 600;
-        }
-        QTabBar::tab:selected { background: #2563eb; color: #ffffff; }
-    )");
 
     auto* central = new QWidget(this);
     auto* rootLayout = new QVBoxLayout(central);
-    rootLayout->setContentsMargins(12, 10, 12, 10);
-    rootLayout->setSpacing(8);
+    rootLayout->setContentsMargins(16, 12, 16, 12);
+    rootLayout->setSpacing(10);
 
     // 顶部多用户状态栏
     auto* topBar = new QHBoxLayout();
-    auto* titleLabel = new QLabel("个性化旅游系统 · 成员C模块（日记社区 / 全文检索 / 无损压缩 / AIGC 动画）");
-    titleLabel->setStyleSheet("font-size: 16px; font-weight: bold; color: #0f172a;");
+    auto* titleLabel = new QLabel("旅游日记社区 · 无损压缩 · AIGC 旅游动画");
+    titleLabel->setStyleSheet("font-size: 18px; font-weight: 800; color: #0f172a;");
     topBar->addWidget(titleLabel);
     topBar->addStretch();
 
@@ -135,15 +81,15 @@ void DiaryMainWindow::setupUi() {
     topBar->addWidget(interestInput_);
 
     statusBadge_ = new QLabel(QString("已加载 %1 篇压缩日记").arg(diaryService_.count()));
-    statusBadge_->setStyleSheet("background:#dbeafe; color:#1e40af; padding:4px 10px; border-radius:10px; font-weight:600;");
+    statusBadge_->setStyleSheet("background:#ede9fe; color:#6d28d9; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;");
     topBar->addWidget(statusBadge_);
     rootLayout->addLayout(topBar);
 
     auto* tabs = new QTabWidget();
-    tabs->addTab(createCommunityTab(), "1. 日记推荐与多算法检索");
-    tabs->addTab(createWriteTab(), "2. 撰写日记与无损压缩");
-    tabs->addTab(createAigcTab(), "3. AIGC 旅游动画工作室");
-    tabs->addTab(createBenchmarkTab(), "4. 算法性能对比实验台");
+    tabs->addTab(createCommunityTab(), "① 日记推荐与多算法检索");
+    tabs->addTab(createWriteTab(), "② 撰写日记与无损压缩");
+    tabs->addTab(createAigcTab(), "③ AIGC 旅游动画工作室");
+    tabs->addTab(createBenchmarkTab(), "④ 算法性能对比实验台");
     rootLayout->addWidget(tabs, 1);
 
     setCentralWidget(central);
@@ -222,6 +168,9 @@ QWidget* DiaryMainWindow::createCommunityTab() {
     diaryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     diaryTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     diaryTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    diaryTable_->setAlternatingRowColors(true);
+    diaryTable_->verticalHeader()->setVisible(false);
+    diaryTable_->verticalHeader()->setDefaultSectionSize(32);
     connect(diaryTable_, &QTableWidget::cellClicked, this, &DiaryMainWindow::onDiarySelected);
     splitter->addWidget(diaryTable_);
 
@@ -337,6 +286,7 @@ QWidget* DiaryMainWindow::createAigcTab() {
     ctrlRow->addWidget(aigcApiKeyInput_, 1);
 
     auto* genBtn = new QPushButton("生成旅游动画");
+    genBtn->setProperty("role", "purple");
     connect(genBtn, &QPushButton::clicked, this, &DiaryMainWindow::onGenerateAigc);
     ctrlRow->addWidget(genBtn);
     layout->addLayout(ctrlRow);

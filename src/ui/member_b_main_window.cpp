@@ -58,7 +58,9 @@ void setReadOnlyTable(QTableWidget* table, const QStringList& headers) {
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setAlternatingRowColors(true);
     table->verticalHeader()->setVisible(false);
+    table->verticalHeader()->setDefaultSectionSize(32);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
 }
 
@@ -106,76 +108,26 @@ void MemberBMainWindow::loadBackendData() {
 // 总体布局
 // ---------------------------------------------------------------------------
 void MemberBMainWindow::setupUi() {
-    setWindowTitle(QStringLiteral(
-        "个性化旅游系统 · 成员B模块（Top-K 推荐 / 多关键字查询 / 周边设施 / 多用户）"));
+    setWindowTitle(QStringLiteral("个性化旅游系统 · 景点推荐与周边服务"));
     resize(1280, 820);
-
-    setStyleSheet(QStringLiteral(R"(
-        QMainWindow { background-color: #f4f7fb; }
-        QLabel { color: #1e293b; background: transparent; }
-        QGroupBox {
-            font-weight: bold; border: 1px solid #d5deea; border-radius: 8px;
-            margin-top: 10px; padding-top: 10px; background: #ffffff;
-        }
-        QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #1e3a5f; }
-        QPushButton {
-            background-color: #2563eb; color: white; border: none;
-            border-radius: 6px; padding: 6px 14px; font-weight: 600;
-        }
-        QPushButton:hover { background-color: #1d4ed8; }
-        QPushButton:pressed { background-color: #1e40af; }
-        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit, QListWidget, QTableWidget {
-            border: 1px solid #cbd5e1; border-radius: 5px; padding: 4px 8px;
-            background: #ffffff; color: #1e293b;
-            selection-background-color: #bfdbfe; selection-color: #0f172a;
-        }
-        QComboBox QAbstractItemView {
-            background: #ffffff; color: #1e293b;
-            selection-background-color: #bfdbfe; selection-color: #0f172a;
-        }
-        QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
-            background: #eef2f7; border: none; width: 16px;
-        }
-        QTableWidget {
-            border: 1px solid #d5deea; border-radius: 6px;
-            background: #ffffff; color: #1e293b; gridline-color: #e2e8f0;
-            alternate-background-color: #f8fafc;
-        }
-        QTableWidget::item { color: #1e293b; }
-        QTableWidget::item:selected { background: #bfdbfe; color: #0f172a; }
-        QCheckBox, QRadioButton, QLabel { color: #1e293b; }
-        QStatusBar { color: #334155; }
-        QHeaderView::section {
-            background-color: #eef3fa; color: #1e293b; font-weight: bold;
-            padding: 6px; border: none; border-bottom: 1px solid #cbd5e1;
-        }
-        QTabWidget::pane { border: 1px solid #d5deea; background: #f8fafc; border-radius: 6px; }
-        QTabBar::tab {
-            background: #e2e8f0; color: #334155; padding: 8px 18px;
-            margin-right: 4px; border-top-left-radius: 6px;
-            border-top-right-radius: 6px; font-weight: 600;
-        }
-        QTabBar::tab:selected { background: #2563eb; color: #ffffff; }
-    )"));
 
     auto* central = new QWidget(this);
     auto* root = new QVBoxLayout(central);
-    root->setContentsMargins(12, 10, 12, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(16, 12, 16, 12);
+    root->setSpacing(10);
 
     auto* topBar = new QHBoxLayout();
-    auto* title = new QLabel(QStringLiteral(
-        "个性化旅游系统 · 成员B模块（推荐 / 查询 / 周边 / 多用户）"));
-    title->setStyleSheet(QStringLiteral("font-size:16px; font-weight:bold; color:#0f172a;"));
+    auto* title = new QLabel(QStringLiteral("景点推荐、多关键字检索与周边服务"));
+    title->setStyleSheet(QStringLiteral("font-size:18px; font-weight:800; color:#0f172a;"));
     topBar->addWidget(title);
     topBar->addStretch();
 
     const QString catalogText = catalogReady_
-        ? QStringLiteral("景点目录 %1 条（真实采集）").arg(catalog_.size())
+        ? QStringLiteral("真实景点库 · %1 条").arg(catalog_.size())
         : QStringLiteral("景点目录未载入");
     auto* catalogLabel = new QLabel(catalogText);
     catalogLabel->setStyleSheet(QStringLiteral(
-        "background:#e0f2fe; color:#075985; padding:4px 10px; border-radius:10px; font-weight:600;"));
+        "background:#dbeafe; color:#1d4ed8; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;"));
     topBar->addWidget(catalogLabel);
 
     userBadge_ = new QLabel();

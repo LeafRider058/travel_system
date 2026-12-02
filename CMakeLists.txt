@@ -128,6 +128,9 @@ if(TS_BUILD_GUI)
         # 也可通过 --module=route|diary 直接进入。
         add_executable(travel_system WIN32
             src/ui/main.cpp
+            src/ui/app_theme.h
+            src/ui/unified_app_window.cpp
+            src/ui/unified_app_window.h
             src/ui/main_window.cpp
             src/ui/main_window.h
             src/ui/map_view.cpp
