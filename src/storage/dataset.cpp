@@ -32,6 +32,13 @@ const char* kScenicNames[] = {
     "泸沽湖",   "玉龙雪山",   "香格里拉", "神农架",   "雁荡山",   "天山天池", "青海湖",
     "黄果树",   "桂林漓江",
 };
+const char* kScenicRegions[] = {
+    "杭州",     "黄山",       "北京",     "泰安",     "张家界",   "阿坝",     "丽江",
+    "厦门",     "延边",       "上饶",     "乐山",     "渭南",     "杭州",     "南平",
+    "舟山",     "焦作",       "阿勒泰",   "敦煌",     "晋中",     "嘉兴",     "苏州",
+    "丽江",     "丽江",       "迪庆",     "神农架",   "温州",     "昌吉",     "海北",
+    "安顺",     "桂林",
+};
 const int kScenicNameCount = static_cast<int>(sizeof(kScenicNames) / sizeof(kScenicNames[0]));
 
 const char* kCampusNames[] = {
@@ -41,15 +48,17 @@ const char* kCampusNames[] = {
     "吉林大学",   "湖南大学",   "重庆大学",     "兰州大学",   "郑州大学",     "苏州大学",
     "深圳大学",   "北京航空航天大学", "北京理工大学", "中国人民大学", "中国科学技术大学", "东南大学",
 };
+const char* kCampusRegions[] = {
+    "北京",       "北京",       "北京",         "上海",       "上海",         "杭州",
+    "南京",       "武汉",       "广州",         "厦门",       "成都",         "西安",
+    "哈尔滨",     "武汉",       "上海",         "天津",       "天津",         "济南",
+    "长春",       "长沙",       "重庆",         "兰州",       "郑州",         "苏州",
+    "深圳",       "北京",       "北京",         "北京",       "合肥",         "南京",
+};
 const int kCampusNameCount = static_cast<int>(sizeof(kCampusNames) / sizeof(kCampusNames[0]));
 
 const char* kZones[] = {"主校区", "东区", "西区", "南校区", "北校区", "新校区", "老校区", "研院校区"};
 const int kZoneCount = 8;
-
-const char* kRegions[] = {"北京", "上海", "杭州", "成都", "西安", "武汉", "南京",
-                          "广州", "昆明", "长沙", "重庆", "哈尔滨", "厦门", "苏州",
-                          "郑州", "济南", "天津", "深圳", "合肥", "兰州"};
-const int kRegionCount = 20;
 
 const char* kFacilityCats[] = {
     "商店", "饭店", "洗手间", "图书馆", "食堂", "超市", "咖啡馆", "医务室", "快递站", "停车场",
@@ -93,7 +102,8 @@ SiteInfo Dataset::siteInfo(int index) {
         name += kZones[round % kZoneCount];
     }
     info.name = name;
-    info.region = kRegions[(index * 7 + 3) % kRegionCount];
+    info.region = scenic ? kScenicRegions[local % kScenicNameCount]
+                         : kCampusRegions[local % kCampusNameCount];
     return info;
 }
 
