@@ -65,7 +65,7 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 | :--- | :--- | :--- |
 | Language and standard | C++17 | Whole repository, UTF-8 without BOM, 4-space indentation |
 | Build system | CMake ≥ 3.20 + Ninja | 3 static libraries + 6 executables (5 console + 1 Qt GUI), `enable_testing()` wired into CTest |
-| GUI | Qt 6 (Widgets + QGraphicsView vector drawing) | Three windows share `travel_system.exe`: road-network navigation, recommendation/search (4 tabs) and the diary community, switched with `--module=route\|memberb\|diary` |
+| GUI | Qt 6 (Widgets + QGraphicsView vector drawing) | Three windows share `travel_system.exe`: road-network navigation, recommendation/search (4 tabs) and the diary community, switched with `--module=route` / `memberb` / `diary` |
 | Networking | Qt Network (`QNetworkAccessManager`) | AIGC calls an OpenAI-compatible endpoint; **no libcurl** |
 | JSON | Qt JSON (`QJsonDocument`) | Request and response parsing; **no third-party JSON library** |
 | Media | FFmpeg (CLI, optional) | Composes an MP4 when `ffmpeg` exists, otherwise exports a PNG frame sequence |

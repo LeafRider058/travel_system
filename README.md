@@ -65,7 +65,7 @@
 | :--- | :--- | :--- |
 | 语言与标准 | C++17 | 全仓库统一，UTF-8 无 BOM，4 空格缩进 |
 | 构建系统 | CMake ≥ 3.20 + Ninja | 3 个静态库 + 6 个可执行目标（5 个命令行 + 1 个 Qt GUI），`enable_testing()` 接入 CTest |
-| 图形界面 | Qt 6（Widgets + QGraphicsView 矢量绘制） | 三个窗口共用 `travel_system.exe`：路网导航、景点推荐与查询（4 个 Tab）、日记社区，`--module=route\|memberb\|diary` 切换 |
+| 图形界面 | Qt 6（Widgets + QGraphicsView 矢量绘制） | 三个窗口共用 `travel_system.exe`：路网导航、景点推荐与查询（4 个 Tab）、日记社区，`--module=route` / `memberb` / `diary` 切换 |
 | 网络请求 | Qt Network（`QNetworkAccessManager`） | AIGC 调用 OpenAI 兼容接口，**不依赖 libcurl** |
 | JSON 解析 | Qt JSON（`QJsonDocument`） | 请求体与响应解析，**不引入第三方 JSON 库** |
 | 多媒体合成 | FFmpeg（命令行调用，可选） | 存在 `ffmpeg` 时自动合成 MP4，缺失则导出 PNG 帧序列 |
