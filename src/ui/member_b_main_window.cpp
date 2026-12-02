@@ -76,6 +76,9 @@ MemberBMainWindow::MemberBMainWindow(QWidget* parent) : QMainWindow(parent) {
     refreshUserTable();
     refreshUserBadge();
     refreshNearbyPoiList();
+    if (catalogReady_) {
+        onRecommend();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -180,29 +183,87 @@ QWidget* MemberBMainWindow::createRecommendTab() {
 
     auto* buttons = new QHBoxLayout();
     auto* recBtn = new QPushButton(QStringLiteral("生成推荐"));
-    auto* heatBtn = new QPushButton(QStringLiteral("热度 +100（动态）"));
+    auto* heatBtn = new QPushButton(QStringLiteral("热度 +100"));
+    heatBtn->setProperty("role", QStringLiteral("accent"));
     buttons->addWidget(recBtn);
     buttons->addWidget(heatBtn);
     form->addRow(buttons);
 
-    auto* favBtn = new QPushButton(QStringLiteral("收藏 / 取消收藏选中项"));
+    auto* favBtn = new QPushButton(QStringLiteral("收藏 / 取消收藏选中景点"));
+    favBtn->setProperty("role", QStringLiteral("secondary"));
     form->addRow(favBtn);
+
+    // 快捷场景胶囊（高德“猜你想去”风格）
+    auto* quickLabel = new QLabel(QStringLiteral("快捷兴趣场景："));
+    quickLabel->setStyleSheet(QStringLiteral("color:#334155; font-weight:700; margin-top:4px;"));
+    form->addRow(quickLabel);
+
+    auto* pillRow1 = new QHBoxLayout();
+    auto* pillRow2 = new QHBoxLayout();
+    auto addPill = [&](QHBoxLayout* row, const QString& label, const QString& tags) {
+        auto* p = new QPushButton(label);
+        p->setProperty("role", QStringLiteral("secondary"));
+        p->setCursor(Qt::PointingHandCursor);
+        connect(p, &QPushButton::clicked, this, [this, tags]() {
+            recommendInterestInput_->setText(tags);
+            onRecommend();
+        });
+        row->addWidget(p);
+    };
+    addPill(pillRow1, QStringLiteral("山水风光"), QStringLiteral("山,湖泊"));
+    addPill(pillRow1, QStringLiteral("历史古迹"), QStringLiteral("古迹,历史,博物馆"));
+    addPill(pillRow2, QStringLiteral("公园休闲"), QStringLiteral("公园,植物园"));
+    addPill(pillRow2, QStringLiteral("全网热门"), QStringLiteral(""));
+    form->addRow(pillRow1);
+    form->addRow(pillRow2);
 
     recommendStatsLabel_ = new QLabel(QStringLiteral("等待查询"));
     recommendStatsLabel_->setWordWrap(true);
-    recommendStatsLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:11px;"));
+    recommendStatsLabel_->setStyleSheet(QStringLiteral(
+        "background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px;"
+        "color:#334155; font-size:12px;"));
     form->addRow(recommendStatsLabel_);
-
-    auto* hint = new QLabel(QStringLiteral(
-        "说明：三种算法结果完全一致，只有比较次数与耗时不同；"
-        "「热度 +100」走索引堆 O(log N) 动态更新，不重排全表。"));
-    hint->setWordWrap(true);
-    hint->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
-    form->addRow(hint);
 
     layout->addWidget(left);
 
-    auto* right = new QGroupBox(QStringLiteral("推荐结果"));
+    auto* rightPanel = new QWidget();
+    auto* rightVBox = new QVBoxLayout(rightPanel);
+    rightVBox->setContentsMargins(0, 0, 0, 0);
+    rightVBox->setSpacing(10);
+
+    // 顶部高德风格「选中地点详情卡」
+    auto* spotCard = new QFrame(rightPanel);
+    spotCard->setObjectName(QStringLiteral("SpotDetailCard"));
+    spotCard->setStyleSheet(QStringLiteral(
+        "QFrame#SpotDetailCard { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #1e3a8a, stop:1 #2563eb);"
+        "border-radius:12px; border:none; }"));
+    auto* spotLayout = new QHBoxLayout(spotCard);
+    spotLayout->setContentsMargins(20, 14, 20, 14);
+    spotLayout->setSpacing(16);
+
+    auto* spotInfoCol = new QVBoxLayout();
+    spotInfoCol->setSpacing(4);
+    spotCardTitle_ = new QLabel(QStringLiteral("精选目的地详情"), spotCard);
+    spotCardTitle_->setStyleSheet(QStringLiteral("color:#ffffff; font-size:18px; font-weight:800; border:none; background:transparent;"));
+    spotCardMeta_ = new QLabel(QStringLiteral("点击下方排行榜任意景点，查看评分、热度与归属地区"), spotCard);
+    spotCardMeta_->setStyleSheet(QStringLiteral("color:#dbeafe; font-size:12px; border:none; background:transparent;"));
+    spotInfoCol->addWidget(spotCardTitle_);
+    spotInfoCol->addWidget(spotCardMeta_);
+    spotLayout->addLayout(spotInfoCol, 1);
+
+    spotCardRating_ = new QLabel(QStringLiteral("★ --"), spotCard);
+    spotCardRating_->setStyleSheet(QStringLiteral(
+        "background:rgba(255,255,255,0.18); color:#fef08a; padding:6px 14px;"
+        "border-radius:10px; font-size:16px; font-weight:800; border:none;"));
+    spotCardHeat_ = new QLabel(QStringLiteral("热度 --"), spotCard);
+    spotCardHeat_->setStyleSheet(QStringLiteral(
+        "background:rgba(255,255,255,0.18); color:#ffffff; padding:6px 14px;"
+        "border-radius:10px; font-size:14px; font-weight:700; border:none;"));
+    spotLayout->addWidget(spotCardRating_);
+    spotLayout->addWidget(spotCardHeat_);
+    rightVBox->addWidget(spotCard);
+
+    auto* right = new QGroupBox(QStringLiteral("个性化推荐排行榜"));
     auto* rightLayout = new QVBoxLayout(right);
     recommendTable_ = new QTableWidget(0, 7);
     setReadOnlyTable(recommendTable_,
@@ -210,7 +271,8 @@ QWidget* MemberBMainWindow::createRecommendTab() {
                       QStringLiteral("地区"), QStringLiteral("得分"), QStringLiteral("评分"),
                       QStringLiteral("热度")});
     rightLayout->addWidget(recommendTable_);
-    layout->addWidget(right, 1);
+    rightVBox->addWidget(right, 1);
+    layout->addWidget(rightPanel, 1);
 
     connect(recBtn, &QPushButton::clicked, this, &MemberBMainWindow::onRecommend);
     connect(heatBtn, &QPushButton::clicked, this, &MemberBMainWindow::onBumpHeat);
@@ -259,6 +321,25 @@ void MemberBMainWindow::fillRecommendTable(const ts::ArrayList<ts::RecommendItem
         put(recommendTable_, row, 6, QString::number(item.heat, 'f', 0));
         recommendUids_.append(item.uid);
     }
+    if (recommendTable_->rowCount() > 0) {
+        recommendTable_->selectRow(0);
+        updateSpotlightCard(0);
+    }
+}
+
+void MemberBMainWindow::updateSpotlightCard(int row) {
+    if (!spotCardTitle_ || row < 0 || row >= recommendTable_->rowCount()) return;
+    const QString name = recommendTable_->item(row, 1)->text();
+    const QString cat = recommendTable_->item(row, 2)->text();
+    const QString region = recommendTable_->item(row, 3)->text();
+    const QString score = recommendTable_->item(row, 4)->text();
+    const QString rating = recommendTable_->item(row, 5)->text();
+    const QString heat = recommendTable_->item(row, 6)->text();
+
+    spotCardTitle_->setText(QStringLiteral("#%1  %2").arg(row + 1).arg(name));
+    spotCardMeta_->setText(QStringLiteral("类别：%1   ·   地区：%2   ·   综合推荐分：%3").arg(cat, region, score));
+    spotCardRating_->setText(QStringLiteral("★ %1").arg(rating));
+    spotCardHeat_->setText(QStringLiteral("热度 %1").arg(heat));
 }
 
 void MemberBMainWindow::onRecommend() {
@@ -351,6 +432,7 @@ void MemberBMainWindow::onToggleFavorite() {
 
 void MemberBMainWindow::onRecommendRowClicked(int row, int col) {
     Q_UNUSED(col);
+    updateSpotlightCard(row);
     if (row < 0 || row >= recommendUids_.size() || currentUserId_ <= 0) return;
     users_.recordVisit(currentUserId_, recommendUids_[row]);
     refreshUserTable();

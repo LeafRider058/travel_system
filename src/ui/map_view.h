@@ -28,6 +28,8 @@ public:
     ts::NodeId start() const { return start_; }
     const ts::ArrayList<ts::NodeId>& targets() const { return targets_; }
     void fitAll();
+    void zoomIn();
+    void zoomOut();
     void setFacilityLabelsVisible(bool visible);
 
 signals:
@@ -40,9 +42,13 @@ protected:
     void showEvent(QShowEvent* event) override;
 
 private:
+    void drawBackdrop();
     void drawRoads();
     void drawNodes();
     void drawSelection();
+    void drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
+                         const QColor& coreColor,
+                         const QColor& haloColor);
     QColor roadColor(double congestion) const;
 
     const ts::RouteService* service_ = nullptr;

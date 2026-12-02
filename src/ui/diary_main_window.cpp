@@ -376,35 +376,49 @@ void DiaryMainWindow::populateDiaryTable(const std::vector<DiaryEntry>& entries)
     diaryTable_->resizeColumnToContents(4);
     diaryTable_->resizeColumnToContents(5);
     statusBadge_->setText(QString("已加载 %1 篇压缩日记").arg(diaryService_.count()));
+    if (!entries.empty()) {
+        diaryTable_->selectRow(0);
+        selectedDiaryId_ = entries[0].id;
+        showDiaryDetail(entries[0]);
+    }
 }
 
 void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
     QString tagsHtml;
     for (const auto& t : e.tags) {
-        tagsHtml += QString("<span style='background:#e0f2fe;color:#0369a1;padding:2px 6px;border-radius:4px;'>#%1</span> ")
+        tagsHtml += QString("<span style='background:#e0f2fe;color:#0369a1;padding:3px 9px;border-radius:10px;font-size:12px;font-weight:600;'>#%1</span>&nbsp;")
                         .arg(QString::fromStdString(t));
     }
     QString mediaHtml;
     if (!e.imagePaths.empty() || !e.videoPaths.empty()) {
-        mediaHtml = "<p><b>多媒体附件：</b><br/>";
+        mediaHtml = "<div style='background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-top:12px;'>"
+                    "<b style='color:#0f172a;'>多媒体附件</b><br/>";
         for (const auto& img : e.imagePaths) {
-            mediaHtml += QString("📷 图片：%1<br/>").arg(QString::fromStdString(img));
+            mediaHtml += QString("<span style='color:#334155;'>📷 %1</span><br/>").arg(QString::fromStdString(img));
         }
         for (const auto& vid : e.videoPaths) {
-            mediaHtml += QString("🎬 视频：%1<br/>").arg(QString::fromStdString(vid));
+            mediaHtml += QString("<span style='color:#334155;'>🎬 %1</span><br/>").arg(QString::fromStdString(vid));
         }
-        mediaHtml += "</p>";
+        mediaHtml += "</div>";
     }
 
+    const int pct = std::min(100, std::max(4, static_cast<int>(e.compressionRatio() * 100.0)));
     QString html = QString(
-        "<h2>%1</h2>"
-        "<p style='color:#475569;'>目的地：<b>%2</b> | 作者：<b>%3</b> | 热度(浏览量)：<b>%4</b> | 评分：<b>%5</b> (%6人)</p>"
-        "<p>%7</p>"
-        "<hr/>"
-        "<p style='line-height:1.7;font-size:14px;'>%8</p>"
+        "<table width='100%' cellspacing='0' cellpadding='14' bgcolor='#1e3a8a'>"
+        "<tr><td>"
+        "<span style='font-size:11px;color:#bfdbfe;'>📍 %2 &nbsp;·&nbsp; ✍️ %3</span><br/>"
+        "<span style='font-size:18px;font-weight:bold;color:#ffffff;'>%1</span><br/>"
+        "<span style='font-size:12px;color:#e0f2fe;'>🔥 热度 <b>%4</b> &nbsp;&nbsp;|&nbsp;&nbsp; ⭐ 评分 <b>%5</b>（%6 人）</span>"
+        "</td></tr></table>"
+        "<p style='margin-top:10px;margin-bottom:10px;'>%7</p>"
+        "<table width='100%' cellspacing='0' cellpadding='12' bgcolor='#f8fafc'>"
+        "<tr><td style='line-height:1.8;font-size:14px;color:#1e293b;'>%8</td></tr></table>"
         "%9"
-        "<hr/>"
-        "<p style='color:#64748b;font-size:12px;'>无损压缩存储：%10 | 原文 %11 字节 → 压缩后 %12 字节 (压缩比 %13%)</p>"
+        "<p style='margin-top:12px;font-size:12px;color:#334155;'>"
+        "<b>📦 无损压缩存储：%10</b>（%11 B → %12 B，压缩比 %13%）</p>"
+        "<table width='100%' cellspacing='0' cellpadding='0' bgcolor='#e2e8f0'>"
+        "<tr><td width='%14%' bgcolor='#2563eb' height='8'></td><td height='8'></td></tr>"
+        "</table>"
     )
         .arg(QString::fromStdString(e.title))
         .arg(QString::fromStdString(e.destination))
@@ -418,7 +432,8 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
         .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)))
         .arg(e.originalContentBytes)
         .arg(e.compressedContentBytes)
-        .arg(QString::number(e.compressionRatio() * 100.0, 'f', 1));
+        .arg(QString::number(e.compressionRatio() * 100.0, 'f', 1))
+        .arg(pct);
 
     detailBrowser_->setHtml(html);
 }

@@ -84,6 +84,7 @@ private:
     void refreshUserBadge();
     void refreshNearbyPoiList();
     void fillRecommendTable(const ts::ArrayList<ts::RecommendItem>& items);
+    void updateSpotlightCard(int row);
     void setRecommendStatus(const QString& text);
     void setQueryStatus(const QString& text);
     void setNearbyStatus(const QString& text);
@@ -114,6 +115,10 @@ private:
     QLineEdit* recommendInterestInput_ = nullptr;
     QTableWidget* recommendTable_ = nullptr;
     QLabel* recommendStatsLabel_ = nullptr;
+    QLabel* spotCardTitle_ = nullptr;
+    QLabel* spotCardMeta_ = nullptr;
+    QLabel* spotCardRating_ = nullptr;
+    QLabel* spotCardHeat_ = nullptr;
 
     // ---- Tab 2：查询 ----
     QLineEdit* queryKeywordInput_ = nullptr;

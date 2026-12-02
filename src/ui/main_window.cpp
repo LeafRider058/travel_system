@@ -83,16 +83,26 @@ void MainWindow::buildUi() {
 
     auto* central = new QSplitter(Qt::Horizontal, wrapper);
 
-    // ---------------- 左侧控制面板 ----------------
+    // ---------------- 左侧高德风格路线规划抽屉 ----------------
     auto* panel = new QWidget(central);
     auto* panelLayout = new QVBoxLayout(panel);
     panelLayout->setContentsMargins(2, 2, 8, 2);
     panelLayout->setSpacing(10);
 
-    // 站点
-    auto* siteBox = new QGroupBox(QStringLiteral("① 选择景区 / 校园"), panel);
-    auto* siteLayout = new QVBoxLayout(siteBox);
-    siteCombo_ = new QComboBox(siteBox);
+    // 1. 顶部高德风格「选景区 + 起终点」卡片
+    auto* routeCard = new QFrame(panel);
+    routeCard->setObjectName(QStringLiteral("RouteSearchCard"));
+    routeCard->setStyleSheet(QStringLiteral(
+        "QFrame#RouteSearchCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; }"));
+    auto* rcLayout = new QVBoxLayout(routeCard);
+    rcLayout->setContentsMargins(14, 12, 14, 12);
+    rcLayout->setSpacing(8);
+
+    auto* siteRow = new QHBoxLayout();
+    auto* siteIcon = new QLabel(QStringLiteral("当前园区"), routeCard);
+    siteIcon->setStyleSheet(QStringLiteral(
+        "background:#eff6ff; color:#1d4ed8; padding:3px 8px; border-radius:6px; font-weight:700; font-size:12px;"));
+    siteCombo_ = new QComboBox(routeCard);
     for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
         const ts::SiteInfo info = ts::Dataset::siteInfo(i);
         siteCombo_->addItem(QStringLiteral("%1. %2（%3）")
@@ -101,14 +111,103 @@ void MainWindow::buildUi() {
                                 .arg(info.kind == ts::SiteKind::Campus ? QStringLiteral("校园")
                                                                        : QStringLiteral("景区")));
     }
-    siteLayout->addWidget(siteCombo_);
-    panelLayout->addWidget(siteBox);
+    siteRow->addWidget(siteIcon);
+    siteRow->addWidget(siteCombo_, 1);
+    rcLayout->addLayout(siteRow);
 
-    // 出行条件
-    auto* condBox = new QGroupBox(QStringLiteral("② 出行条件与策略"), panel);
+    // 起终点展示框
+    auto* pinBox = new QFrame(routeCard);
+    pinBox->setObjectName(QStringLiteral("PinBox"));
+    pinBox->setStyleSheet(QStringLiteral(
+        "QFrame#PinBox { background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; }"));
+    auto* pinLayout = new QVBoxLayout(pinBox);
+    pinLayout->setContentsMargins(10, 8, 10, 8);
+    pinLayout->setSpacing(6);
+
+    auto* oRow = new QHBoxLayout();
+    auto* oDot = new QLabel(QStringLiteral("起"), pinBox);
+    oDot->setFixedSize(20, 20);
+    oDot->setAlignment(Qt::AlignCenter);
+    oDot->setStyleSheet(QStringLiteral(
+        "background:#10b981; color:#ffffff; border-radius:10px; font-size:11px; font-weight:800;"));
+    originLabel_ = new QLabel(QStringLiteral("点击地图或下方地点选择起点"), pinBox);
+    originLabel_->setStyleSheet(QStringLiteral("color:#334155; font-weight:600;"));
+    oRow->addWidget(oDot);
+    oRow->addWidget(originLabel_, 1);
+    pinLayout->addLayout(oRow);
+
+    auto* dRow = new QHBoxLayout();
+    auto* dDot = new QLabel(QStringLiteral("终"), pinBox);
+    dDot->setFixedSize(20, 20);
+    dDot->setAlignment(Qt::AlignCenter);
+    dDot->setStyleSheet(QStringLiteral(
+        "background:#ef4444; color:#ffffff; border-radius:10px; font-size:11px; font-weight:800;"));
+    destLabel_ = new QLabel(QStringLiteral("再次点击地图可添加终点 / 多途经点"), pinBox);
+    destLabel_->setStyleSheet(QStringLiteral("color:#64748b;"));
+    auto* clearBtn = new QPushButton(QStringLiteral("清空"), pinBox);
+    clearBtn->setProperty("role", QStringLiteral("secondary"));
+    clearBtn->setFixedHeight(26);
+    dRow->addWidget(dDot);
+    dRow->addWidget(destLabel_, 1);
+    dRow->addWidget(clearBtn);
+    pinLayout->addLayout(dRow);
+    rcLayout->addWidget(pinBox);
+
+    // 主操作按钮行
+    auto* planBtns = new QHBoxLayout();
+    auto* singleBtn = new QPushButton(QStringLiteral("开始单点导航"), routeCard);
+    singleBtn->setMinimumHeight(36);
+    auto* tripBtn = new QPushButton(QStringLiteral("多点回路游览"), routeCard);
+    tripBtn->setProperty("role", QStringLiteral("purple"));
+    tripBtn->setMinimumHeight(36);
+    planBtns->addWidget(singleBtn);
+    planBtns->addWidget(tripBtn);
+    rcLayout->addLayout(planBtns);
+    panelLayout->addWidget(routeCard);
+
+    // 2. 高德风格 ETA 行程预计卡片
+    auto* etaCard = new QFrame(panel);
+    etaCard->setObjectName(QStringLiteral("EtaCard"));
+    etaCard->setStyleSheet(QStringLiteral(
+        "QFrame#EtaCard { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #eff6ff, stop:1 #f0fdf4);"
+        "border: 1px solid #bfdbfe; border-radius: 12px; }"));
+    auto* etaLayout = new QVBoxLayout(etaCard);
+    etaLayout->setContentsMargins(14, 12, 14, 12);
+    etaLayout->setSpacing(4);
+
+    etaTitleLabel_ = new QLabel(QStringLiteral("尚未规划路线"), etaCard);
+    etaTitleLabel_->setStyleSheet(QStringLiteral("font-size:12px; font-weight:700; color:#1d4ed8;"));
+    etaLayout->addWidget(etaTitleLabel_);
+
+    auto* kpiRow = new QHBoxLayout();
+    etaTimeLabel_ = new QLabel(QStringLiteral("-- 分钟"), etaCard);
+    etaTimeLabel_->setStyleSheet(QStringLiteral("font-size:22px; font-weight:800; color:#0f172a;"));
+    etaDistLabel_ = new QLabel(QStringLiteral("-- 米"), etaCard);
+    etaDistLabel_->setStyleSheet(QStringLiteral(
+        "font-size:14px; font-weight:700; color:#047857; background:#d1fae5;"
+        "padding:3px 10px; border-radius:10px;"));
+    kpiRow->addWidget(etaTimeLabel_);
+    kpiRow->addSpacing(8);
+    kpiRow->addWidget(etaDistLabel_);
+    kpiRow->addStretch(1);
+    etaLayout->addLayout(kpiRow);
+
+    etaMetaLabel_ = new QLabel(QStringLiteral("支持最短距离、实时拥挤度最快及混合交通分层寻路"), etaCard);
+    etaMetaLabel_->setStyleSheet(QStringLiteral("font-size:12px; color:#475569;"));
+    etaMetaLabel_->setWordWrap(true);
+    etaLayout->addWidget(etaMetaLabel_);
+
+    etaSeqLabel_ = new QLabel(QStringLiteral("提示：点击地图选点，或点右上角「一键体验示例路线」"), etaCard);
+    etaSeqLabel_->setStyleSheet(QStringLiteral("font-size:12px; color:#334155;"));
+    etaSeqLabel_->setWordWrap(true);
+    etaLayout->addWidget(etaSeqLabel_);
+    panelLayout->addWidget(etaCard);
+
+    // 3. 出行策略与实时路况时间轴
+    auto* condBox = new QGroupBox(QStringLiteral("出行策略与实时路况"), panel);
     auto* condLayout = new QVBoxLayout(condBox);
     timeLabel_ = new QLabel(condBox);
-    timeLabel_->setStyleSheet(QStringLiteral("font-weight:600; color:#1e3a8a;"));
+    timeLabel_->setStyleSheet(QStringLiteral("font-weight:700; color:#1e3a8a;"));
     timeSlider_ = new QSlider(Qt::Horizontal, condBox);
     timeSlider_->setRange(0, 239);  // 0.0h ~ 23.9h
     timeSlider_->setValue(80);      // 08:00
@@ -116,110 +215,102 @@ void MainWindow::buildUi() {
     condLayout->addWidget(timeSlider_);
 
     auto* metricRow = new QHBoxLayout();
-    metricRow->addWidget(new QLabel(QStringLiteral("优化目标："), condBox));
+    metricRow->addWidget(new QLabel(QStringLiteral("偏好策略："), condBox));
     metricCombo_ = new QComboBox(condBox);
     metricCombo_->addItem(QStringLiteral("最短距离"), static_cast<int>(ts::Metric::Distance));
-    metricCombo_->addItem(QStringLiteral("最短时间（实时拥挤度）"), static_cast<int>(ts::Metric::Time));
-    metricCombo_->addItem(QStringLiteral("混合交通最短时间"), static_cast<int>(ts::Metric::MultimodalTime));
+    metricCombo_->addItem(QStringLiteral("实时最快（含拥挤度）"), static_cast<int>(ts::Metric::Time));
+    metricCombo_->addItem(QStringLiteral("混合交通最快"), static_cast<int>(ts::Metric::MultimodalTime));
     metricRow->addWidget(metricCombo_, 1);
     condLayout->addLayout(metricRow);
 
-    auto* routerRow = new QHBoxLayout();
-    routerRow->addWidget(new QLabel(QStringLiteral("单点算法："), condBox));
+    auto* algoRow = new QHBoxLayout();
     routerCombo_ = new QComboBox(condBox);
-    routerCombo_->addItem(QStringLiteral("Dijkstra（二叉堆）"), 0);
-    routerCombo_->addItem(QStringLiteral("A*（欧氏启发）"), 1);
-    routerRow->addWidget(routerCombo_, 1);
-    condLayout->addLayout(routerRow);
-
-    auto* tspRow = new QHBoxLayout();
-    tspRow->addWidget(new QLabel(QStringLiteral("多点算法："), condBox));
+    routerCombo_->addItem(QStringLiteral("Dijkstra (堆)"), 0);
+    routerCombo_->addItem(QStringLiteral("A* 启发式"), 1);
     tspCombo_ = new QComboBox(condBox);
-    tspCombo_->addItem(QStringLiteral("回溯+分支限界"), static_cast<int>(ts::TspAlgorithm::BranchAndBound));
-    tspCombo_->addItem(QStringLiteral("状压DP(Held-Karp)"), static_cast<int>(ts::TspAlgorithm::HeldKarp));
-    tspCombo_->addItem(QStringLiteral("最近邻+2-opt"), static_cast<int>(ts::TspAlgorithm::NearestNeighbor2Opt));
-    tspRow->addWidget(tspCombo_, 1);
-    condLayout->addLayout(tspRow);
-    panelLayout->addWidget(condBox);
-
-    // 选点
-    auto* pickBox = new QGroupBox(QStringLiteral("③ 选点（点击地图或双击下方 POI）"), panel);
-    auto* pickLayout = new QVBoxLayout(pickBox);
-    auto* pickBtns = new QHBoxLayout();
-    auto* clearBtn = new QPushButton(QStringLiteral("清空选点"), pickBox);
-    clearBtn->setProperty("role", QStringLiteral("secondary"));
-    auto* poiBtn = new QPushButton(QStringLiteral("设为途经点"), pickBox);
-    poiBtn->setProperty("role", QStringLiteral("secondary"));
-    pickBtns->addWidget(clearBtn);
-    pickBtns->addWidget(poiBtn);
-    pickLayout->addLayout(pickBtns);
-    poiList_ = new QListWidget(pickBox);
-    poiList_->setMaximumHeight(138);
-    pickLayout->addWidget(poiList_);
-    panelLayout->addWidget(pickBox);
-
-    // 规划
-    auto* runBox = new QGroupBox(QStringLiteral("④ 路径规划与算法对比"), panel);
-    auto* runLayout = new QVBoxLayout(runBox);
-    auto* planBtns = new QHBoxLayout();
-    auto* singleBtn = new QPushButton(QStringLiteral("单点导航"), runBox);
-    auto* tripBtn = new QPushButton(QStringLiteral("多点回路规划"), runBox);
-    tripBtn->setProperty("role", QStringLiteral("purple"));
-    planBtns->addWidget(singleBtn);
-    planBtns->addWidget(tripBtn);
-    runLayout->addLayout(planBtns);
+    tspCombo_->addItem(QStringLiteral("分支限界 TSP"), static_cast<int>(ts::TspAlgorithm::BranchAndBound));
+    tspCombo_->addItem(QStringLiteral("状压 DP TSP"), static_cast<int>(ts::TspAlgorithm::HeldKarp));
+    tspCombo_->addItem(QStringLiteral("2-opt 启发式"), static_cast<int>(ts::TspAlgorithm::NearestNeighbor2Opt));
+    algoRow->addWidget(routerCombo_, 1);
+    algoRow->addWidget(tspCombo_, 1);
+    condLayout->addLayout(algoRow);
 
     auto* cmpBtns = new QHBoxLayout();
-    auto* cmpBtn = new QPushButton(QStringLiteral("对比 Dijkstra / A*"), runBox);
+    auto* cmpBtn = new QPushButton(QStringLiteral("对比 Dijkstra / A*"), condBox);
     cmpBtn->setProperty("role", QStringLiteral("secondary"));
-    auto* benchBtn = new QPushButton(QStringLiteral("批量基准（200 次）"), runBox);
+    auto* benchBtn = new QPushButton(QStringLiteral("200次压测"), condBox);
     benchBtn->setProperty("role", QStringLiteral("secondary"));
     cmpBtns->addWidget(cmpBtn);
     cmpBtns->addWidget(benchBtn);
-    runLayout->addLayout(cmpBtns);
-    panelLayout->addWidget(runBox);
+    condLayout->addLayout(cmpBtns);
+    panelLayout->addWidget(condBox);
 
-    labelCheck_ = new QCheckBox(QStringLiteral("在地图上显示服务设施名称"), panel);
+    // 4. 园区热门地点快捷列表
+    auto* pickBox = new QGroupBox(QStringLiteral("园区热门地点（双击添加为起终点）"), panel);
+    auto* pickLayout = new QVBoxLayout(pickBox);
+    auto* pickTop = new QHBoxLayout();
+    labelCheck_ = new QCheckBox(QStringLiteral("显示设施标签"), pickBox);
     labelCheck_->setChecked(false);
-    panelLayout->addWidget(labelCheck_);
+    auto* poiBtn = new QPushButton(QStringLiteral("+ 设为起终点"), pickBox);
+    poiBtn->setProperty("role", QStringLiteral("secondary"));
+    pickTop->addWidget(labelCheck_);
+    pickTop->addStretch(1);
+    pickTop->addWidget(poiBtn);
+    pickLayout->addLayout(pickTop);
     connect(labelCheck_, &QCheckBox::toggled, this,
             [this](bool on) { map_->setFacilityLabelsVisible(on); });
 
+    poiList_ = new QListWidget(pickBox);
+    poiList_->setMaximumHeight(125);
+    pickLayout->addWidget(poiList_);
+    panelLayout->addWidget(pickBox);
+
     statusLabel_ = new QLabel(panel);
     statusLabel_->setStyleSheet(QStringLiteral(
-        "background:#eff6ff; color:#1e40af; padding:6px 10px; border-radius:6px; font-weight:600;"));
+        "background:#f8fafc; color:#475569; padding:5px 10px; border:1px solid #e2e8f0; border-radius:6px; font-size:12px;"));
     panelLayout->addWidget(statusLabel_);
 
     log_ = new QPlainTextEdit(panel);
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(2000);
-    log_->setMinimumHeight(130);
-    panelLayout->addWidget(log_, 1);
+    log_->setMinimumHeight(96);
+    log_->setMaximumHeight(130);
+    panelLayout->addWidget(log_);
 
-    panel->setMinimumWidth(370);
+    panel->setMinimumWidth(375);
 
-    // ---------------- 右侧地图卡片（含图例栏） ----------------
+    // ---------------- 右侧高德风格地图画布卡片 ----------------
     auto* mapCard = new QFrame(central);
+    mapCard->setObjectName(QStringLiteral("MapCard"));
     mapCard->setStyleSheet(QStringLiteral(
-        "QFrame { background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; }"));
+        "QFrame#MapCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; }"));
     auto* mapCardLayout = new QVBoxLayout(mapCard);
     mapCardLayout->setContentsMargins(10, 8, 10, 10);
-    mapCardLayout->setSpacing(6);
+    mapCardLayout->setSpacing(8);
 
     auto* legendBar = new QHBoxLayout();
     auto* legendLabel = new QLabel(
-        QStringLiteral("图例：  "
-                       "<span style='color:#16a34a;font-weight:700;'>━━</span> 畅通   "
-                       "<span style='color:#d97706;font-weight:700;'>━━</span> 缓行   "
-                       "<span style='color:#dc2626;font-weight:700;'>━━</span> 拥堵   |   "
-                       "<span style='color:#ee843c;font-weight:700;'>●</span> 景点   "
-                       "<span style='color:#4682dc;font-weight:700;'>●</span> 教学楼   "
-                       "<span style='color:#ebbd46;font-weight:700;'>●</span> 设施"),
+        QStringLiteral("实时路况：  "
+                       "<span style='color:#22c55e;font-weight:800;'>━━</span> 畅通   "
+                       "<span style='color:#f59e0b;font-weight:800;'>━━</span> 缓行   "
+                       "<span style='color:#ef4444;font-weight:800;'>━━</span> 拥堵   |   "
+                       "<span style='color:#f97316;font-weight:800;'>●</span> 景点   "
+                       "<span style='color:#2563eb;font-weight:800;'>●</span> 教学楼   "
+                       "<span style='color:#eab308;font-weight:800;'>●</span> 服务设施"),
         mapCard);
     legendLabel->setTextFormat(Qt::RichText);
-    legendLabel->setStyleSheet(QStringLiteral("font-size:12px; color:#475569; border:none;"));
+    legendLabel->setStyleSheet(QStringLiteral("font-size:12px; color:#475569;"));
     legendBar->addWidget(legendLabel);
     legendBar->addStretch(1);
+
+    auto* zoomInBtn = new QPushButton(QStringLiteral("＋ 放大"), mapCard);
+    zoomInBtn->setProperty("role", QStringLiteral("secondary"));
+    zoomInBtn->setFixedHeight(28);
+    auto* zoomOutBtn = new QPushButton(QStringLiteral("－ 缩小"), mapCard);
+    zoomOutBtn->setProperty("role", QStringLiteral("secondary"));
+    zoomOutBtn->setFixedHeight(28);
+    legendBar->addWidget(zoomInBtn);
+    legendBar->addWidget(zoomOutBtn);
     mapCardLayout->addLayout(legendBar);
 
     map_ = new MapView(mapCard);
@@ -228,6 +319,8 @@ void MainWindow::buildUi() {
     mapCardLayout->addWidget(map_, 1);
 
     connect(fitBtn, &QPushButton::clicked, map_, &MapView::fitAll);
+    connect(zoomInBtn, &QPushButton::clicked, map_, &MapView::zoomIn);
+    connect(zoomOutBtn, &QPushButton::clicked, map_, &MapView::zoomOut);
 
     // 左侧面板放入滚动区，避免小屏时内容被裁切
     auto* scroll = new QScrollArea(central);
@@ -300,6 +393,11 @@ void MainWindow::onSiteChanged(int index) {
     map_->setTargets(empty);
     refreshPoiList();
     refreshStatus();
+    refreshRoutePinsCard();
+    updateEtaCard(QStringLiteral("尚未规划路线"), QStringLiteral("-- 分钟"), QStringLiteral("-- 米"),
+                  QStringLiteral("已切换至 %1，点击地图或右侧列表选点即可规划")
+                      .arg(QString::fromStdString(service_.site().name)),
+                  QStringLiteral("支持单点导航与多点回路游览"));
     onTimeChanged(timeSlider_->value());
     log(QStringLiteral("已加载：%1（%2）  节点 %3 · 有向边 %4 · POI %5")
             .arg(QString::fromStdString(service_.site().name))
@@ -330,6 +428,46 @@ void MainWindow::refreshStatus() {
                               .arg(service_.pois().size()));
 }
 
+void MainWindow::refreshRoutePinsCard() {
+    if (!originLabel_ || !destLabel_) return;
+    const ts::DirectedGraph& g = service_.graph();
+    const ts::NodeId s = map_->start();
+    if (s >= 0 && s < g.nodeCount()) {
+        originLabel_->setText(QString::fromStdString(g.node(s).name));
+        originLabel_->setStyleSheet(QStringLiteral("color:#0f172a; font-weight:700;"));
+    } else {
+        originLabel_->setText(QStringLiteral("点击地图或下方地点选择起点"));
+        originLabel_->setStyleSheet(QStringLiteral("color:#64748b;"));
+    }
+
+    const auto& targets = map_->targets();
+    if (targets.empty()) {
+        destLabel_->setText(QStringLiteral("再次点击地图添加终点 / 途经点"));
+        destLabel_->setStyleSheet(QStringLiteral("color:#64748b;"));
+    } else if (targets.size() == 1) {
+        destLabel_->setText(QString::fromStdString(g.node(targets[0]).name));
+        destLabel_->setStyleSheet(QStringLiteral("color:#0f172a; font-weight:700;"));
+    } else {
+        QString summary = QString::fromStdString(g.node(targets[0]).name);
+        summary += QStringLiteral(" 等 %1 个途经点").arg(targets.size());
+        destLabel_->setText(summary);
+        destLabel_->setStyleSheet(QStringLiteral("color:#7c3aed; font-weight:700;"));
+    }
+}
+
+void MainWindow::updateEtaCard(const QString& title,
+                               const QString& timeText,
+                               const QString& distText,
+                               const QString& metaText,
+                               const QString& seqText) {
+    if (!etaTitleLabel_) return;
+    etaTitleLabel_->setText(title);
+    etaTimeLabel_->setText(timeText);
+    etaDistLabel_->setText(distText);
+    etaMetaLabel_->setText(metaText);
+    etaSeqLabel_->setText(seqText);
+}
+
 void MainWindow::log(const QString& text) {
     log_->appendPlainText(text);
 }
@@ -337,6 +475,7 @@ void MainWindow::log(const QString& text) {
 void MainWindow::onMapClicked(int nodeId) {
     if (map_->start() == ts::kInvalidNode) {
         map_->setStart(nodeId);
+        refreshRoutePinsCard();
         log(QStringLiteral("起点：%1")
                 .arg(QString::fromStdString(service_.graph().node(nodeId).name)));
         return;
@@ -348,6 +487,7 @@ void MainWindow::onMapClicked(int nodeId) {
     }
     targets.pushBack(nodeId);
     map_->setTargets(targets);
+    refreshRoutePinsCard();
     log(QStringLiteral("途经点 %1：%2")
             .arg(targets.size())
             .arg(QString::fromStdString(service_.graph().node(nodeId).name)));
@@ -367,6 +507,10 @@ void MainWindow::clearSelection() {
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
     map_->clearOverlay();
+    refreshRoutePinsCard();
+    updateEtaCard(QStringLiteral("尚未规划路线"), QStringLiteral("-- 分钟"), QStringLiteral("-- 米"),
+                  QStringLiteral("已清空选点，请重新点击地图选择起点和终点"),
+                  QStringLiteral("提示：可点击右上角「一键体验示例路线」"));
     log(QStringLiteral("已清空选点。"));
 }
 
@@ -389,6 +533,16 @@ void MainWindow::planSingleRoute() {
         return;
     }
     map_->showSinglePath(r.path);
+    const QString sName = QString::fromStdString(service_.graph().node(s).name);
+    const QString tName = QString::fromStdString(service_.graph().node(t).name);
+    updateEtaCard(
+        QStringLiteral("单点导航 · %1").arg(QString::fromUtf8(ts::metricName(metric))),
+        fmtTime(r.seconds), fmtKm(r.distance),
+        QStringLiteral("%1 · 经停 %2 节点 · 耗时 %3 μs")
+            .arg(useAstar ? QStringLiteral("A* 算法") : QStringLiteral("Dijkstra 算法"))
+            .arg(r.path.size())
+            .arg(r.micros, 0, 'f', 1),
+        QStringLiteral("路线：%1 → %2").arg(sName, tName));
     QString detail = QStringLiteral(
                          "单点导航 · %1 → %2\n"
                          "  优化目标：%3\n"
@@ -432,6 +586,14 @@ void MainWindow::planRoundTrip() {
         if (i > 0) order += QStringLiteral(" → ");
         order += QString::fromStdString(service_.graph().node(plan.waypoints[i]).name);
     }
+    updateEtaCard(
+        QStringLiteral("多点回路 · %1").arg(QString::fromUtf8(ts::metricName(metric))),
+        fmtTime(plan.totalSeconds), fmtKm(plan.totalDistance),
+        QStringLiteral("%1 · 耗时 %2 μs · %3")
+            .arg(QString::fromUtf8(ts::tspAlgorithmName(algo)))
+            .arg(plan.tsp.micros, 0, 'f', 1)
+            .arg(plan.tsp.optimal ? QStringLiteral("全局最优") : QStringLiteral("启发式优化")),
+        QStringLiteral("游览顺序：%1").arg(order));
     log(QStringLiteral(
             "多点回路 · %1\n"
             "  访问顺序：%2\n"
@@ -502,6 +664,7 @@ void MainWindow::runDemo() {
     ts::ArrayList<ts::NodeId> targets;
     if (tIdx >= 0) targets.pushBack(pois[tIdx].nodeId);
     map_->setTargets(targets);
+    refreshRoutePinsCard();
     planSingleRoute();
     planRoundTrip();
 }

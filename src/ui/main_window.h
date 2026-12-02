@@ -36,6 +36,12 @@ private:
     void buildUi();
     void refreshPoiList();
     void refreshStatus();
+    void refreshRoutePinsCard();
+    void updateEtaCard(const QString& title,
+                       const QString& timeText,
+                       const QString& distText,
+                       const QString& metaText,
+                       const QString& seqText);
     void log(const QString& text);
     double clockSeconds() const;
     ts::Metric currentMetric() const;
@@ -52,5 +58,12 @@ private:
     QListWidget* poiList_ = nullptr;
     QPlainTextEdit* log_ = nullptr;
     QLabel* statusLabel_ = nullptr;
+    QLabel* originLabel_ = nullptr;
+    QLabel* destLabel_ = nullptr;
+    QLabel* etaTitleLabel_ = nullptr;
+    QLabel* etaTimeLabel_ = nullptr;
+    QLabel* etaDistLabel_ = nullptr;
+    QLabel* etaMetaLabel_ = nullptr;
+    QLabel* etaSeqLabel_ = nullptr;
     class QCheckBox* labelCheck_ = nullptr;
 };
