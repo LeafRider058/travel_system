@@ -26,6 +26,7 @@ public:
     RouteService();
 
     bool selectSite(int index);
+    void applyCustomGraph(DirectedGraph&& graph, ArrayList<PoiInfo>&& pois);
     int siteIndex() const { return siteIndex_; }
     const SiteInfo& site() const { return site_; }
     const DirectedGraph& graph() const { return graph_; }

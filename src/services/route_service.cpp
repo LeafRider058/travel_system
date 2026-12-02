@@ -12,6 +12,11 @@ bool RouteService::selectSite(int index) {
     return true;
 }
 
+void RouteService::applyCustomGraph(DirectedGraph&& graph, ArrayList<PoiInfo>&& pois) {
+    graph_ = std::move(graph);
+    pois_ = std::move(pois);
+}
+
 void RouteService::setProfile(const TransportProfile& p) { profile_ = p; }
 
 uint8_t RouteService::allowedModes() const {

@@ -1,9 +1,10 @@
 // src/ui/map_view.h
-// 真实高德瓦片地图 + 矢量路网叠加视图：支持高德平面图 / 高德卫星图 / 纯路网切换
+// 真实高德瓦片地图 + 基于真实地图像素智能提取的路网叠加视图
 #pragma once
 
 #include <QColor>
 #include <QGraphicsView>
+#include <QImage>
 #include <QList>
 #include <QRectF>
 #include <QString>
@@ -27,7 +28,8 @@ public:
     explicit MapView(QWidget* parent = nullptr);
 
     void setService(const ts::RouteService* service);
-    void rebuild();                              // 站点切换后重建场景
+    void rebuild();                              // 站点或图层切换后重建场景
+    void redrawGraphOverlay();                   // 仅重绘路网/节点/选点（保留已加载瓦片）
     void updateCongestion(double clockSeconds);  // 时间轴变化后重着色
     void showSinglePath(const ts::ArrayList<ts::NodeId>& path);
     void showRoundTripPath(const ts::ArrayList<ts::NodeId>& path);
@@ -47,6 +49,7 @@ public:
 signals:
     void nodeClicked(int nodeId);
     void tileStatusChanged(const QString& status);
+    void amap2dStitched(const QImage& stitched2d, double metersPerPx, int siteIndex);
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -62,8 +65,12 @@ private:
                          int tx,
                          int ty,
                          int zoom,
+                         int gx,
+                         int gy,
+                         bool feedExtractor,
                          QGraphicsPixmapItem* targetItem,
                          int gen);
+    void clearGraphItems();
     void drawRoads();
     void drawNodes();
     void drawSelection();
@@ -76,18 +83,20 @@ private:
     QGraphicsScene* scene_ = nullptr;
     QNetworkAccessManager* net_ = nullptr;
     QList<QGraphicsItem*> tileItems_;
+    QList<QGraphicsItem*> nodeItems_;
     QList<QGraphicsItem*> selectionItems_;
     QList<QGraphicsItem*> pathItems_;
-    QList<QGraphicsItem*> roadItems_;     // 下标与 edgeId 一致
+    QList<QGraphicsItem*> roadItems_;
     QList<QGraphicsItem*> roadCasingItems_;
     ts::NodeId start_ = ts::kInvalidNode;
     ts::ArrayList<ts::NodeId> targets_;
     double clock_ = 8 * 3600.0;
-    double minX_ = 0.0;
-    double minY_ = 0.0;
-    double maxX_ = 1.0;
-    double maxY_ = 1.0;
+    double metersPerPx_ = 2.0;
     QRectF mapBounds_;
+    QImage stitched2dImage_;
+    int stitched2dDone_ = 0;
+    int stitched2dTotal_ = 0;
+    int extractedSiteIndex_ = -1;
     bool needsFit_ = true;
     bool showFacilityLabels_ = false;
     bool showRoadOverlay_ = true;

@@ -82,6 +82,7 @@ public:
     int arcCount() const { return arcTo_.size(); }
 
     const NodeInfo& node(NodeId id) const { return nodes_[id]; }
+    NodeInfo& mutableNode(NodeId id) { return nodes_[id]; }
     const EdgeInfo& edge(EdgeId id) const { return edges_[id]; }
 
     int firstArc(NodeId u) const { return head_[u]; }

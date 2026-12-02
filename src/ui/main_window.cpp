@@ -27,6 +27,7 @@
 #include <cmath>
 #include <random>
 
+#include "map_road_extractor.h"
 #include "map_view.h"
 
 namespace {
@@ -349,6 +350,7 @@ void MainWindow::buildUi() {
     connect(layerVecBtn_, &QPushButton::clicked, this, [this]() { setMapLayer(2); });
     connect(roadOverlayCheck_, &QCheckBox::toggled, map_, &MapView::setRoadOverlayVisible);
     connect(map_, &MapView::tileStatusChanged, tileStatusLabel_, &QLabel::setText);
+    connect(map_, &MapView::amap2dStitched, this, &MainWindow::onAmap2dStitched);
     setMapLayer(0);
 
     // 左侧面板放入滚动区，避免小屏时内容被裁切
@@ -431,6 +433,33 @@ void MainWindow::onTimeChanged(int tenthHours) {
                             .arg(mm, 2, 10, QLatin1Char('0'))
                             .arg(tag));
     map_->updateCongestion(hours * 3600.0);
+}
+
+void MainWindow::onAmap2dStitched(const QImage& stitched2d, double metersPerPx, int siteIndex) {
+    if (siteIndex != service_.siteIndex()) return;
+    ts::DirectedGraph extractedGraph;
+    ts::ArrayList<ts::PoiInfo> extractedPois;
+    if (!travel::ui::MapRoadExtractor::extractFromAmapImage(
+            stitched2d, metersPerPx, service_.site(), &extractedGraph, &extractedPois)) {
+        return;
+    }
+    service_.applyCustomGraph(std::move(extractedGraph), std::move(extractedPois));
+    map_->setStart(ts::kInvalidNode);
+    ts::ArrayList<ts::NodeId> empty;
+    map_->setTargets(empty);
+    map_->redrawGraphOverlay();
+    refreshPoiList();
+    refreshStatus();
+    refreshRoutePinsCard();
+    onTimeChanged(timeSlider_->value());
+    log(QStringLiteral("已根据真实高德地图智能生成贴合路网：节点 %1 · 有向边 %2 · 地标 %3（自动避水沿路）")
+            .arg(service_.graph().nodeCount())
+            .arg(service_.graph().arcCount())
+            .arg(service_.pois().size()));
+    if (pendingDemoAfterExtract_) {
+        pendingDemoAfterExtract_ = false;
+        runDemo();
+    }
 }
 
 void MainWindow::onSiteChanged(int index) {
@@ -694,16 +723,20 @@ void MainWindow::runAlgorithmCompare() {
 }
 
 void MainWindow::runDemo() {
+    if (map_->layerMode() != MapLayerMode::Schematic && service_.graph().nodeCount() == 121) {
+        // 等待真实地图瓦片提取完成后自动演示
+        pendingDemoAfterExtract_ = true;
+    }
     const auto& pois = service_.pois();
     int sIdx = -1;
     int tIdx = -1;
     for (int i = 0; i < pois.size(); ++i) {
-        if (pois[i].kind == ts::NodeKind::Attraction) {
+        if (pois[i].kind != ts::NodeKind::Facility && pois[i].kind != ts::NodeKind::Intersection) {
             if (sIdx < 0) {
                 sIdx = i;
-            } else if (tIdx < 0) {
+            } else {
                 tIdx = i;
-                break;
+                if (i >= 4) break;  // 选两个距离适中的真实地标
             }
         }
     }

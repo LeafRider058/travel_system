@@ -1,24 +1,25 @@
 ### 相关的Issue
 
-接入高德地图真实瓦片底图，支持「高德平面图」「高德真实卫星图 + 路网标注」「纯路网」三图层一键切换。
+基于高德真实地图瓦片智能生成贴合路网（自动避水沿路）并放大高清视野，实现沿真实道路规划导航。
 
 ### 原因（目的、解决的问题等）
 
-将 30 个真实景区与 30 所真实高校（及全部分片）映射到真实经纬度，直接在线拉取并缓存高德真实平面图与高清卫星影像，彻底替代模拟底图，同时保留全部交互式路网拥挤度与 Dijkstra/A*/TSP 导航能力。
+彻底解决程序化假网格与真实地图不符、以及真实地点在画面中过小的问题，让全部 Dijkstra / A* / 混合交通分层图 / TSP 多点回路算法均运行在**从真实地图提取且逐像素贴合真实道路**的有向图上。
 
 ### 描述（做了什么，变更了什么）
 
-1. **真实地理坐标与高德瓦片引擎 (`src/ui/map_view.h/.cpp`)**：
-   - 为全部 30 个景区与 30 所高校配置准确 GCJ-02 中心经纬度与最佳缩放级别；
-   - 实现 Web Mercator 瓦片坐标换算、`7×5` 宽屏高清瓦片异步加载（`QNetworkAccessManager`）与 `cache/tiles/` 本地磁盘缓存；
-   - 支持 **高德平面图 (`webrd01..04`)**、**高德真实卫星图 + 路网地名标注 (`webst01..04` `style=6` + `style=8`)** 以及 **纯路网离线模式** 三种图层，并支持「叠加路网」开关。
-2. **地图工具栏与命令行支持 (`src/ui/main_window.h/.cpp`, `src/ui/main.cpp`)**：
-   - 工具栏新增「高德平面图」「高德卫星图」「纯路网」一键切换按钮、「叠加路网」复选框及实时加载状态提示；
-   - 新增 `--layer=2d|sat|vec` 命令行参数便于自动演示与截图验收。
-3. 更新 `.gitee/ISSUE_TEMPLATE.zh-CN.md` 与 `.gitee/PULL_REQUEST_TEMPLATE.zh-CN.md`。
+1. **新增高德地图智能路网提取器 (`src/ui/map_road_extractor.h/.cpp`)**：
+   - 解析拼接后的真实高德 2D 瓦片像素，精准识别真实水域（`RGB(160,204,252)` 湖蓝）与真实主/次干道走廊（黄/橙主干道与纯白次干道）；
+   - 将候选节点智能吸附到真实道路中心、严格禁止跨水连边、按 Web Mercator 真实米制换算边长，并通过 BFS 保留最大连通分量与道路枢纽地标 POI。
+2. **新增真实路网动态注入接口 (`include/ds/directed_graph.h`, `include/services/route_service.h/.cpp`)**：
+   - 新增 `RouteService::applyCustomGraph(...)` 与 `DirectedGraph::mutableNode(...)`，无缝接入所有现有自研最短路与 TSP 求解器。
+3. **高清大视野与 1:1 像素对齐 (`src/ui/map_view.h/.cpp`, `src/ui/main_window.h/.cpp`, `CMakeLists.txt`)**：
+   - 升级为 `z = 16`（景区）/ `z = 17`（高校）的 `4×3`（`1024×768`）高清瓦片视口，真实建筑与地标放大清晰可读；
+   - 无论当前处于「高德平面图」还是「高德卫星图」，均自动拼接 2D 瓦片完成路网提取并触发主窗口无闪烁重绘路网与实时路径规划。
+4. 更新 `.gitee/ISSUE_TEMPLATE.zh-CN.md` 与 `.gitee/PULL_REQUEST_TEMPLATE.zh-CN.md`。
 
 ### 测试用例（新增、改动、可能影响的功能）
 
-1. 编译 `travel_system.exe` 并自动完成 `windeployqt` 部署，零报错通过。
-2. 运行 `ctest --test-dir build --output-on-failure`，全部 3 组单元测试（成员 A/B/C）100% PASS。
-3. 分别截取西湖「高德平面图」与「高德卫星图 + 路网标注」实机运行画面并核验瓦片加载、缓存及路网路径叠加正常。
+1. 使用 Qt 6.8.3 + MinGW 13.1.0 + CMake + Ninja 全量编译通过并自动部署 Qt 运行时。
+2. 运行 `ctest --test-dir build --output-on-failure`，成员 A/B/C 全部 3 组单元测试 100% PASS。
+3. 实机截取西湖「高德平面图」与「高德卫星图」运行画面，确认路网自动避开北里湖/岳湖水域，导航路径逐像素贴合真实主干道曲线且画面清晰放大。
