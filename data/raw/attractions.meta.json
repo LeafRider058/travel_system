@@ -1,0 +1,118 @@
+{
+  "generated_at": "2026-12-02T13:18:14+00:00",
+  "sources": {
+    "attraction_list": {
+      "name": "Wikidata SPARQL",
+      "endpoint": "https://query.wikidata.org/sparql",
+      "license": "CC0 1.0",
+      "file": "data/raw/attractions_sparql.json"
+    },
+    "popularity": {
+      "name": "Wikimedia Pageviews API",
+      "endpoint": "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/zh.wikipedia/all-access/user/{title}/monthly/20250101/20251201",
+      "window": "2025-01-01 ~ 2025-12-01 (monthly)",
+      "license": "CC0 1.0",
+      "file": "data/raw/attractions_enrich.json"
+    },
+    "descriptions": {
+      "name": "Chinese Wikipedia via Wikimedia Core REST API",
+      "endpoint": "https://api.wikimedia.org/core/v1/wikipedia/zh/page/{title}",
+      "license": "CC BY-SA 4.0",
+      "file": "data/raw/attractions_enrich.json"
+    }
+  },
+  "counts": {
+    "sparql_items": 479,
+    "enriched_items": 479,
+    "csv_rows": 459,
+    "rejected_items": 20
+  },
+  "rejected": {
+    "no_label": {
+      "count": 8,
+      "sample_qids": [
+        "Q1884076",
+        "Q2410948",
+        "Q16518153",
+        "Q21037204",
+        "Q56683123",
+        "Q101514711",
+        "Q115929599",
+        "Q141710074"
+      ]
+    },
+    "outside_china_bbox": {
+      "count": 12,
+      "sample_qids": [
+        "Q2193497",
+        "Q11114290",
+        "Q2182970",
+        "Q1108580",
+        "Q3486711",
+        "Q2611856",
+        "Q2775778",
+        "Q964565",
+        "Q2776790",
+        "Q2785728"
+      ]
+    }
+  },
+  "reject_rules": {
+    "no_coord": "Wikidata 无 P625 坐标，无法参与路网距离计算",
+    "outside_china_bbox": "坐标不在中国外接框内（多为境外同名游乐设施），剔除以免污染城市字段",
+    "no_label": "无中文/英文标签或标签退化为 QID",
+    "ride_without_region": "无类别且无所属行政区，通常是园区内单个游乐设施而非独立景区"
+  },
+  "field_fill_rate": {
+    "name": {
+      "filled": 459,
+      "total": 459
+    },
+    "province": {
+      "filled": 380,
+      "total": 459
+    },
+    "city": {
+      "filled": 327,
+      "total": 459
+    },
+    "longitude": {
+      "filled": 459,
+      "total": 459
+    },
+    "latitude": {
+      "filled": 459,
+      "total": 459
+    },
+    "category": {
+      "filled": 459,
+      "total": 459
+    },
+    "opening_hours": {
+      "filled": 3,
+      "total": 459
+    },
+    "ticket": {
+      "filled": 0,
+      "total": 459
+    },
+    "pageviews_2025": {
+      "filled": 341,
+      "total": 459
+    },
+    "summary": {
+      "filled": 338,
+      "total": 459
+    },
+    "website": {
+      "filled": 107,
+      "total": 459
+    }
+  },
+  "known_gaps": [
+    "用户评分（rating）无法从开放数据获取，故不设该字段，不臆造数值。",
+    "popularity_score 为浏览量 + 跨语言条目数合成的派生热度指标，非用户评分。",
+    "opening_hours / ticket 仅当维基条目信息框含对应字段时才有值，覆盖率低属正常。",
+    "summary 取自中文维基首段，缺失时为空，不做生成式补全。"
+  ]
+}
