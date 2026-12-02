@@ -156,6 +156,50 @@ if(TS_BUILD_GUI)
         set_target_properties(travel_system PROPERTIES
             WIN32_EXECUTABLE ON
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+        # ------------------------------------------------------------------
+        # 让 build/bin/ 自包含：构建后把 Qt 运行库、插件与 MinGW 运行时
+        # 一起拷到 exe 旁边。这样直接双击 build/bin/travel_system.exe 即可
+        # 运行，无需手动配置 PATH（run.bat / run.sh 也依赖这一点）。
+        # ------------------------------------------------------------------
+        if(WIN32)
+            get_target_property(_qt_qmake Qt6::qmake IMPORTED_LOCATION)
+            if(_qt_qmake)
+                get_filename_component(_qt_bin_dir "${_qt_qmake}" DIRECTORY)
+                find_program(WINDEPLOYQT_EXE windeployqt HINTS "${_qt_bin_dir}")
+            endif()
+
+            if(WINDEPLOYQT_EXE)
+                add_custom_command(TARGET travel_system POST_BUILD
+                    COMMAND "${WINDEPLOYQT_EXE}"
+                            --release --no-translations --no-opengl-sw
+                            --no-system-d3d-compiler --no-compiler-runtime
+                            --dir "$<TARGET_FILE_DIR:travel_system>"
+                            "$<TARGET_FILE:travel_system>"
+                    COMMENT "windeployqt: 部署 Qt 运行时到 build/bin/"
+                    VERBATIM)
+            else()
+                message(WARNING "windeployqt not found -> build/bin/ 可能缺少 Qt DLL，"
+                                "需手动配置 PATH 或运行 run.bat。")
+            endif()
+
+            # MinGW 运行时（libgcc / libstdc++ / winpthread）不在 windeployqt 管辖范围
+            if(MINGW AND CMAKE_CXX_COMPILER)
+                get_filename_component(_mingw_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+                foreach(_dll
+                        libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll
+                        libgcc_s_dw2-1.dll)
+                    if(EXISTS "${_mingw_bin_dir}/${_dll}")
+                        add_custom_command(TARGET travel_system POST_BUILD
+                            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                                    "${_mingw_bin_dir}/${_dll}"
+                                    "$<TARGET_FILE_DIR:travel_system>"
+                            COMMENT "copy ${_dll} -> build/bin/"
+                            VERBATIM)
+                    endif()
+                endforeach()
+            endif()
+        endif()
     else()
         message(WARNING "Qt6 not found -> GUI target skipped (core libraries and tests still build). "
                         "Pass -DCMAKE_PREFIX_PATH=<Qt>/6.8.0/mingw_64 to enable it.")

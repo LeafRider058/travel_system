@@ -106,6 +106,8 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 ```text
 travel_system/
 ├── CMakeLists.txt                    # top-level build script (3 static libs + 6 executables)
+├── run.bat                           # one-click launch (Windows); builds if missing, self-contained
+├── run.sh                            # one-click launch (Git Bash / Linux / macOS)
 ├── AGENTS.md                         # repository-level coding rules and red lines (AI + human)
 ├── README.md / README.en.md          # Chinese / English documentation
 ├── docs/                             # process documents and course deliverables
@@ -186,6 +188,28 @@ cmake --build build
 ```
 
 ### 6.3 Run and Test
+
+#### One-click launch (recommended)
+
+Two launcher scripts ship in the repository root. **No PATH setup and no system-wide Qt install are required**:
+
+| Case | Command | Effect |
+| :--- | :--- | :--- |
+| Windows, double-click | `run.bat` | Opens the module selector (routing / recommend / diary) |
+| Windows, command line | `run.bat memberb` | Goes straight to member B's recommend / query / nearby / users window |
+| Git Bash / Linux / macOS | `./run.sh memberb` | Same as above |
+| Pass any argument through | `run.bat --module=diary --demo` | Arguments are forwarded verbatim to `travel_system.exe`, including `--shot` and `--shot-dir` |
+
+What the scripts do:
+
+1. If `build/bin/travel_system.exe` is missing, they locate CMake / Ninja / MinGW / Qt and perform one Release build.
+2. They launch from the repository root so that relative `data/` paths resolve.
+3. They only modify the environment of the current process — **no system changes, no administrator rights** — and pause on a non-zero exit code so the code stays visible.
+
+> **Why it just works**: after building the GUI target, `CMakeLists.txt` runs `windeployqt` to copy the Qt 6 runtime, the platform plugin (`platforms/qwindows.dll`), the image and TLS plugins, plus the MinGW runtime (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`) into `build/bin/`. That directory is therefore **self-contained**: copying it to a machine without Qt still runs, which makes it a ready-made `run.exe` deliverable for the course.
+> A build with `-DTS_BUILD_GUI=OFF` produces only the core libraries and tests, with no GUI and no deployment step.
+
+#### Manual run
 
 ```bash
 ./build/bin/ts_tests.exe          # member A: graph and routing, 90 assertions

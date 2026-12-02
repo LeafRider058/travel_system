@@ -1,0 +1,4 @@
+# Windows 批处理必须用 CRLF 换行，否则 cmd.exe 解析 goto/label 可能出错。
+# 仓库其余文本文件统一 LF（见 AGENTS.md）。
+*.bat   text eol=crlf
+*.cmd   text eol=crlf

@@ -105,6 +105,8 @@
 ```text
 travel_system/
 ├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 6 个可执行目标）
+├── run.bat                           # 一键运行（Windows）：缺 exe 时自动构建，自包含部署
+├── run.sh                            # 一键运行（Git Bash / Linux / macOS）
 ├── AGENTS.md                         # 仓库级编码规范与自研红线（供 AI 与人工共用）
 ├── README.md / README.en.md          # 中英文说明
 ├── docs/                             # 过程文档与课程交付文档
@@ -185,6 +187,28 @@ cmake --build build
 ```
 
 ### 6.3 运行与测试
+
+#### 一键运行（推荐）
+
+仓库根目录自带两个启动脚本，**不需要手动配置 PATH，也不需要把 Qt 加进系统环境变量**：
+
+| 场景 | 命令 | 效果 |
+| :--- | :--- | :--- |
+| Windows 双击 | `run.bat` | 打开模块选择器（路网导航 / 推荐查询 / 日记社区） |
+| Windows 命令行 | `run.bat memberb` | 直接进入成员 B 的推荐 / 查询 / 周边 / 多用户 |
+| Git Bash / Linux / macOS | `./run.sh memberb` | 同上 |
+| 透传任意参数 | `run.bat --module=diary --demo` | 参数原样转给 `travel_system.exe`，支持 `--shot`、`--shot-dir` 等 |
+
+脚本做三件事：
+
+1. `build/bin/travel_system.exe` 不存在时，自动定位本机 CMake / Ninja / MinGW / Qt 并完成一次 Release 构建；
+2. 以仓库根目录为工作目录启动，保证程序按相对路径读到 `data/` 下的数据；
+3. 只在本进程内调整环境变量，**不改动系统设置、不需要管理员权限**；程序异常退出时会暂停窗口便于看返回码。
+
+> **为什么可以直接运行**：`CMakeLists.txt` 在 GUI 目标构建后会自动调用 `windeployqt`，把 Qt6 运行库、平台插件（`platforms/qwindows.dll`）、图像与 TLS 插件，以及 MinGW 运行时（`libgcc_s_seh-1.dll`、`libstdc++-6.dll`、`libwinpthread-1.dll`）一起拷进 `build/bin/`。因此 `build/bin/` 是**自包含**的：整个目录拷到另一台没装 Qt 的机器上也能直接双击运行，可直接作为课程要求的 `run.exe` 交付物。
+> 若用 `-DTS_BUILD_GUI=OFF` 构建，则只有核心库与测试，不产生 GUI 与部署步骤。
+
+#### 手动运行
 
 ```bash
 ./build/bin/ts_tests.exe          # 成员 A：图与路网算法，90 项断言
