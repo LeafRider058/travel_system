@@ -30,7 +30,7 @@ The graded core of this project is **not** merely "getting the features working"
 | :--- | :--- | :--- |
 | **Recommendation** | Rank destinations by popularity / rating / interest; Top-10 without a full sort, supporting dynamic updates | Hand-written **min-heap** Top-K; hand-written quicksort / merge sort |
 | | Multi-condition search by name, category and keyword, with re-sorting by popularity and rating | Hand-written **Trie** + **inverted index / dynamic hash table** |
-| **Route planning** | Single-target optimal path (shortest distance / shortest time) | Binary-heap **Dijkstra**, **A\*** |
+| **Route planning** | Single-target optimal path (shortest distance / shortest time) | Binary-heap **Dijkstra**, `A*` |
 | | Mixed-transport shortest time (campus: walking + bicycle; scenic area: walking + shuttle) | **Layered graph / state-expanded shortest path** |
 | | Multi-stop round trip (start → n targets → start) | **Backtracking / branch-and-bound**, **bitmask DP (Held-Karp)**, **nearest-neighbour + 2-opt** |
 | **Facility lookup** | Facilities within a radius sorted by **real road-network distance** (straight-line distance is forbidden), category filtering, lookup by category name | **Early-exit Dijkstra with radius pruning** + hand-written heapsort |
@@ -179,7 +179,7 @@ A git-ignored `config/secrets.local.json` is also supported.
 | Phase | Time | Goal | Status |
 | :--- | :--- | :--- | :---: |
 | 1. Requirements & contracts | 2026.9 | Requirements, architecture, frozen `include/` contracts, data collection | 🟡 Planned; contracts pending |
-| 2. Data structures & algorithm library | 2026.10 | MinHeap, Trie, HashTable, graph, Dijkstra/A\*, TSP, KMP/AC, Huffman/LZ77 | ⬜ Not started |
+| 2. Data structures & algorithm library | 2026.10 | MinHeap, Trie, HashTable, graph, Dijkstra/`A*`, TSP, KMP/AC, Huffman/LZ77 | ⬜ Not started |
 | 3. Integration & Qt UI | 2026.11 | Multi-user, recommendation/search, map navigation, nearby facilities, diary community | ⬜ Not started |
 | 4. AIGC & comparative experiments | 2026.12 | Animation generation, algorithm benchmarks, LLM comparison | ⬜ Not started |
 | 5. Documents & packaging | before 2027.1 | 8 documents, `report.doc`, packaged `run.exe` | ⬜ Not started |
@@ -190,7 +190,7 @@ A git-ignored `config/secrets.local.json` is also supported.
 
 | Member | Responsibilities | Core modules | Lead author of |
 | :---: | :--- | :--- | :--- |
-| **A (lead)** | Architecture, interface contracts, mainline merges, packaging `run.exe` | Directed graph, Dijkstra/A\*, layered multi-transport routing, multi-stop TSP (branch-and-bound / bitmask DP / 2-opt), `QGraphicsView` map | Overall design, routing design, `report.doc` |
+| **A (lead)** | Architecture, interface contracts, mainline merges, packaging `run.exe` | Directed graph, Dijkstra/`A*`, layered multi-transport routing, multi-stop TSP (branch-and-bound / bitmask DP / 2-opt), `QGraphicsView` map | Overall design, routing design, `report.doc` |
 | **B** | Data engineering, multi-user management, recommendation and search | Top-K min-heap, Trie, inverted index / hash table, early-exit Dijkstra | Requirements & use cases, data dictionary, recommendation design |
 | **C** | Diary community, full-text search and compression, AIGC and testing | Dynamic hash table, red-black tree / skip list, KMP/BM/AC, Huffman/LZ77, AIGC integration | Diary / compression / AIGC design, LLM evaluation, tests and manual |
 
