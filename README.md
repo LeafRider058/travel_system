@@ -20,7 +20,7 @@
 
 本项目的考核重点不是「把功能做出来」，而是**自行设计数据结构、自行实现核心算法，并对多种算法做性能与效果对比**。因此仓库中所有核心查询、排序、图算法、文本检索与压缩算法均为手写实现，**不使用 STL 现成容器/算法在核心路径上替代**（详见 [docs/AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md) 中的「自研红线」）。
 
-> 当前状态：**核心数据结构与算法库已全部落地并通过测试**（`ts_tests` 90 项、`test_member_b` 3255 项、`test_member_c` 全绿），路网导航与日记社区界面可运行，推荐 / 查询 / 周边为已测后端模块。各模块进度见第七节「开发进度」。
+> 当前状态：**核心数据结构与算法库已全部落地并通过测试**（`ts_tests` 90 项、`test_member_b` 3255 项、`test_member_c` 全绿），**路网导航、推荐查询、日记社区三个界面均已接入真实后端并可运行**（`travel_system.exe --module=route|memberb|diary`）。各模块进度见第七节「开发进度」。
 
 ---
 
@@ -65,7 +65,7 @@
 | :--- | :--- | :--- |
 | 语言与标准 | C++17 | 全仓库统一，UTF-8 无 BOM，4 空格缩进 |
 | 构建系统 | CMake ≥ 3.20 + Ninja | 3 个静态库 + 6 个可执行目标（5 个命令行 + 1 个 Qt GUI），`enable_testing()` 接入 CTest |
-| 图形界面 | Qt 6（Widgets + QGraphicsView 矢量绘制） | 路网导航窗口与日记社区窗口共用 `travel_system.exe`，`--module=route\|diary` 切换 |
+| 图形界面 | Qt 6（Widgets + QGraphicsView 矢量绘制） | 三个窗口共用 `travel_system.exe`：路网导航、景点推荐与查询（4 个 Tab）、日记社区，`--module=route\|memberb\|diary` 切换 |
 | 网络请求 | Qt Network（`QNetworkAccessManager`） | AIGC 调用 OpenAI 兼容接口，**不依赖 libcurl** |
 | JSON 解析 | Qt JSON（`QJsonDocument`） | 请求体与响应解析，**不引入第三方 JSON 库** |
 | 多媒体合成 | FFmpeg（命令行调用，可选） | 存在 `ffmpeg` 时自动合成 MP4，缺失则导出 PNG 帧序列 |
@@ -76,26 +76,26 @@
 **架构分层**：
 
 ```text
-+-------------------------------------------------------------------------------+
-|                        表现层 (Qt 6 Widgets / QGraphicsView)                   |
-|  路网导航窗口（站点/时间轴/度量/选点/路径高亮/多算法对比） | 日记社区窗口（检索/压缩/AIGC）  |
-+-------------------------------------------------------------------------------+
-|                            业务服务层 (C++ Service)                            |
-|  RouteService(A) | NearbyService(B) | UserService(B) | DiaryService(C)          |
-+-------------------------------------------------------------------------------+
-|                            核心算法层 (Core Algorithms)                        |
-|  ShortestPathSolver: Dijkstra / A* / 半径剪枝 Dijkstra        (A)              |
-|  MultiModalSolver: 分层图最短路   TspPlanner: 分支限界/状压DP/2-opt (A)        |
-|  RecommendEngine: Top-K 三算法   PoiQueryEngine: Trie+倒排+哈希   (B)          |
-|  TextSearch: KMP/BM/AC + 倒排    Compression: Huffman/LZ77       (C)          |
-+-------------------------------------------------------------------------------+
-|                        自研数据结构层 (全部手写，不依赖 STL 容器)               |
-|  ArrayList | MinIndexHeap | BinaryHeap | DirectedGraph(链式邻接表)             |
-|  HashTable(FNV-1a 链地址) | SkipList | Trie(字节级) | IndexedTopK / PostingList |
-+-------------------------------------------------------------------------------+
-|                      数据与持久化层 (Storage & External)                       |
-|  459 条真实景点 CSV | 220 站点路网生成器 | 用户 CSV | 日记 .tdat | 大模型 HTTP API |
-+-------------------------------------------------------------------------------+
++----------------------------------------------------------------------------------+
+|                     表现层 (Qt 6 Widgets / QGraphicsView)                        |
+|   路网导航(A)  ·  推荐查询(B：Top-K/多关键字/周边/多用户 4 Tab)  ·  日记社区(C)  |
++----------------------------------------------------------------------------------+
+|                         业务服务层 (C++ Service)                                 |
+|   RouteService(A) | NearbyService(B) | UserService(B) | DiaryService(C)          |
++----------------------------------------------------------------------------------+
+|                         核心算法层 (Core Algorithms)                             |
+|   ShortestPathSolver: Dijkstra / A* / 半径剪枝 Dijkstra           (A)            |
+|   MultiModalSolver: 分层图最短路  TspPlanner: 分支限界/状压DP/2-opt (A)          |
+|   RecommendEngine: Top-K 三算法  PoiQueryEngine: Trie+倒排+哈希     (B)          |
+|   TextSearch: KMP/BM/AC + 倒排   Compression: Huffman/LZ77         (C)           |
++----------------------------------------------------------------------------------+
+|                     自研数据结构层 (全部手写，不依赖 STL 容器)                   |
+|   ArrayList | MinIndexHeap | BinaryHeap | DirectedGraph(链式邻接表)              |
+|   HashTable(FNV-1a 链地址) | SkipList | Trie(字节级) | IndexedTopK / PostingList |
++----------------------------------------------------------------------------------+
+|                       数据与持久化层 (Storage & External)                        |
+|   459 条真实景点 CSV | 220 站点生成器 | 用户 CSV | 日记 .tdat | 大模型 HTTP API  |
++----------------------------------------------------------------------------------+
 ```
 
 ---
@@ -135,9 +135,11 @@ travel_system/
 │   │                                 # user_service
 │   ├── storage/                      # dataset / csv_reader / attraction_catalog / user_store
 │   ├── aigc/                         # 大模型分镜生成与动画渲染
-│   └── ui/                           # Qt 界面头文件
+│   └── ui/                           # Qt 界面头文件（diary_main_window.h）
 ├── src/                              # 与 include/ 对应的实现（core / services / storage /
 │                                     # aigc / ui）
+│   └── ui/                           # main.cpp（模块选择器）/ main_window（A）/
+│                                     # member_b_main_window（B）/ diary_main_window（C）
 └── tests/                            # 单元测试与基准
     ├── test_core.cpp                 # 成员 A：图与路网算法（90 项断言）
     ├── test_member_b.cpp             # 成员 B：推荐 / 查询 / 周边 / 多用户（3255 项断言 + 基准）
@@ -190,9 +192,14 @@ cmake --build build
 ./build/bin/test_member_c.exe     # 成员 C：检索/压缩/日记，含实测基准表
 ./build/bin/ts_bench.exe          # 成员 A：批量路网基准，输出 CSV
 
-./build/bin/travel_system.exe                  # Qt 界面（路网导航 + 日记社区）
-./build/bin/travel_system.exe --module=diary   # 直接进入日记模块
-./build/bin/travel_system.exe --demo --shot ui.png   # 自动演示并截图自检
+./build/bin/travel_system.exe                    # 模块选择器：路网导航 / 推荐查询 / 日记社区
+./build/bin/travel_system.exe --module=route     # 成员 A：路网导航与地图
+./build/bin/travel_system.exe --module=memberb   # 成员 B：推荐 / 查询 / 周边 / 多用户（4 个 Tab）
+./build/bin/travel_system.exe --module=diary     # 成员 C：日记社区 / 压缩 / AIGC
+./build/bin/travel_system.exe --module=route --demo --shot ui.png
+                                                 # 成员 A 自动规划示例路径并截图自检
+./build/bin/travel_system.exe --module=memberb --demo --shot-dir shots/
+                                                 # 成员 B 依次驱动 4 个 Tab 并逐页截图
 ```
 
 数据准备（本仓库已提交成品数据，以下命令仅用于复现或扩容）：
@@ -224,7 +231,7 @@ export TRAVEL_LLM_BASE_URL="https://api.example.com/v1"
 | :--- | :--- | :--- | :---: |
 | 一、需求与契约冻结 | 2026.9 | 需求分析、架构设计、`include/` 接口冻结、数据采集 | ✅ 完成：459 条真实景点 + 220 站点生成器 + 12 用户 |
 | 二、核心数据结构与算法库 | 2026.10 | MinHeap、Trie、HashTable、有向图、Dijkstra/`A*`、TSP、KMP/AC、Huffman/LZ77 | ✅ 完成：8 个自研结构 + 20 余种算法，全部有单测与基准 |
-| 三、业务联调与 Qt 界面 | 2026.11 | 多用户、推荐检索、地图导航、周边查询、日记社区 | 🟡 进行中：路网导航与日记界面可运行；推荐 / 查询 / 周边为已测后端模块，界面接入中 |
+| 三、业务联调与 Qt 界面 | 2026.11 | 多用户、推荐检索、地图导航、周边查询、日记社区 | ✅ 完成：路网导航、推荐查询（Top-K / 多关键字 / 周边 / 多用户 4 个 Tab）、日记社区三个界面均已接入真实后端并可运行 |
 | 四、AIGC 集成与对比实验 | 2026.12 | AIGC 动画生成、多算法基准对比、大模型横向评测 | 🟡 进行中：分镜生成与 25fps 渲染已实现（支持离线降级），评测文档有初稿 |
 | 五、文档定稿与打包验收 | 2027.1 前 | 8 项文档、`report.doc`、`run.exe` 打包 | ⬜ 未开始 |
 

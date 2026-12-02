@@ -20,6 +20,9 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 # 若未手动传入 CMAKE_PREFIX_PATH，自动探测本机常见 Qt 6 安装目录
 if(NOT DEFINED CMAKE_PREFIX_PATH)
     foreach(QT_CANDIDATE
+        "D:/Qt/6.11.1/mingw_64"
+        "E:/Qt/6.11.1/mingw_64"
+        "C:/Qt/6.11.1/mingw_64"
         "E:/Qt/6.8.3/mingw_64"
         "D:/Qt/6.8.3/mingw_64"
         "C:/Qt/6.8.3/mingw_64"
@@ -131,6 +134,8 @@ if(TS_BUILD_GUI)
             src/ui/map_view.h
             src/ui/diary_main_window.cpp
             include/ui/diary_main_window.h
+            src/ui/member_b_main_window.cpp
+            src/ui/member_b_main_window.h
             src/aigc/aigc_animator.cpp
         )
 
@@ -140,6 +145,7 @@ if(TS_BUILD_GUI)
 
         target_link_libraries(travel_system PRIVATE
             ts_core
+            ts_recommend_core
             travel_diary_core
             Qt6::Core
             Qt6::Gui

@@ -7,7 +7,10 @@
 //   travel_system.exe                       启动，弹出模块选择器
 //   travel_system.exe --module=route        直接进入路网导航
 //   travel_system.exe --module=diary        直接进入旅游日记社区
+//   travel_system.exe --module=memberb      直接进入成员 B 的推荐 / 查询 / 周边 / 多用户
 //   travel_system.exe --module=route --demo 路网导航并自动规划示例路径
+//   travel_system.exe --module=memberb --demo --shot-dir shots/
+//                                           驱动四个 Tab 并逐页截图（自检/报告配图）
 //   travel_system.exe --module=route --shot out.png
 //                                           截图后退出（用于报告配图/自检）
 
@@ -24,8 +27,9 @@
 
 #include <memory>
 
-#include "main_window.h"             // 成员 A：路网导航与地图
-#include "ui/diary_main_window.h"    // 成员 C：日记社区 + 压缩 + AIGC
+#include "main_window.h"              // 成员 A：路网导航与地图
+#include "member_b_main_window.h"      // 成员 B：推荐 / 查询 / 周边 / 多用户
+#include "ui/diary_main_window.h"      // 成员 C：日记社区 + 压缩 + AIGC
 
 namespace {
 
@@ -94,6 +98,11 @@ QString chooseModule() {
                             "混合交通分层图、TSP 多点回路"),
              QStringLiteral("route"));
 
+    addEntry(QStringLiteral("景点推荐与查询  ·  Top-K / 多关键字 / 周边 / 多用户"),
+             QStringLiteral("最小堆 Top-K 动态推荐、Trie + 倒排多关键字检索、"
+                            "真实路网距离的周边设施查询、多用户注册登录与兴趣画像"),
+             QStringLiteral("memberb"));
+
     addEntry(QStringLiteral("旅游日记社区  ·  检索 / 压缩 / AIGC"),
              QStringLiteral("发布与浏览日记、哈希表精确查询、KMP 全文检索、"
                             "Huffman 与 LZ77 压缩对比、旅游动画生成"),
@@ -101,7 +110,7 @@ QString chooseModule() {
 
     layout->addStretch(1);
 
-    auto* footer = new QLabel(QStringLiteral("也可用 --module=route|diary 跳过此页"), &dialog);
+    auto* footer = new QLabel(QStringLiteral("也可用 --module=route|memberb|diary 跳过此页"), &dialog);
     footer->setStyleSheet(QStringLiteral("color:#aaa; font-size:10px;"));
     layout->addWidget(footer);
 
@@ -124,20 +133,25 @@ int main(int argc, char** argv) {
     parser.addHelpOption();
 
     QCommandLineOption moduleOption(QStringLiteral("module"),
-                                    QStringLiteral("直接进入模块：route 或 diary"),
+                                    QStringLiteral("直接进入模块：route、memberb 或 diary"),
                                     QStringLiteral("name"));
     QCommandLineOption shotOption(QStringLiteral("shot"),
-                                  QStringLiteral("保存界面截图到指定文件后退出（route 模块）"),
+                                  QStringLiteral("保存界面截图到指定文件后退出（route / memberb 模块）"),
                                   QStringLiteral("path"));
     QCommandLineOption demoOption(QStringLiteral("demo"),
-                                  QStringLiteral("自动选点并规划示例路径（route 模块）"));
+                                  QStringLiteral("自动演示：route 规划示例路径 / memberb 逐页截图"));
+    QCommandLineOption shotDirOption(QStringLiteral("shot-dir"),
+                                     QStringLiteral("memberb --demo 的截图输出目录"),
+                                     QStringLiteral("dir"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
+    parser.addOption(shotDirOption);
     parser.process(app);
 
     QString module = parser.value(moduleOption).trimmed().toLower();
-    if (module != QStringLiteral("route") && module != QStringLiteral("diary")) {
+    if (module != QStringLiteral("route") && module != QStringLiteral("memberb") &&
+        module != QStringLiteral("diary")) {
         module = chooseModule();
         if (module.isEmpty()) return 0;  // 用户关闭了选择器
     }
@@ -147,6 +161,21 @@ int main(int argc, char** argv) {
         travel::ui::DiaryMainWindow window;
         window.show();
         if (parser.isSet(shotOption)) {
+            scheduleScreenshot(&window, parser.value(shotOption), 1400);
+        }
+        return app.exec();
+    }
+
+    // ---- 成员 B：推荐 / 查询 / 周边 / 多用户 ----
+    if (module == QStringLiteral("memberb")) {
+        travel::ui::MemberBMainWindow window;
+        window.show();
+        if (parser.isSet(demoOption)) {
+            const QString dir = parser.isSet(shotDirOption)
+                                    ? parser.value(shotDirOption)
+                                    : QStringLiteral("shots");
+            QTimer::singleShot(600, &window, [&window, dir]() { window.runDemo(dir); });
+        } else if (parser.isSet(shotOption)) {
             scheduleScreenshot(&window, parser.value(shotOption), 1400);
         }
         return app.exec();

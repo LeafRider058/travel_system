@@ -20,7 +20,7 @@
 
 The graded core of this project is **not** merely "getting the features working" but **designing the data structures ourselves, implementing the core algorithms ourselves, and comparing multiple algorithms** in both complexity and measured runtime. All core searching, sorting, graph, text-retrieval and compression algorithms are hand-written — STL containers or algorithms are **not** used as shortcuts on the critical path (see the "self-implementation red lines" in [docs/AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md)).
 
-> Status: **the data-structure and algorithm libraries are complete and tested** (`ts_tests` 90 assertions, `test_member_b` 3255 assertions, `test_member_c` all green). The road-network navigation and diary windows run; recommendation / search / nearby queries are tested back-end modules. See Section 7, "Roadmap".
+> Status: **the data-structure and algorithm libraries are complete and tested** (`ts_tests` 90 assertions, `test_member_b` 3255 assertions, `test_member_c` all green), and **all three windows — road-network navigation, recommendation/search and the diary community — are wired to the real back end and runnable** (`travel_system.exe --module=route|memberb|diary`). See Section 7, "Roadmap".
 
 ---
 
@@ -65,7 +65,7 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 | :--- | :--- | :--- |
 | Language and standard | C++17 | Whole repository, UTF-8 without BOM, 4-space indentation |
 | Build system | CMake ≥ 3.20 + Ninja | 3 static libraries + 6 executables (5 console + 1 Qt GUI), `enable_testing()` wired into CTest |
-| GUI | Qt 6 (Widgets + QGraphicsView vector drawing) | The road-navigation window and the diary window share `travel_system.exe`, switched with `--module=route\|diary` |
+| GUI | Qt 6 (Widgets + QGraphicsView vector drawing) | Three windows share `travel_system.exe`: road-network navigation, recommendation/search (4 tabs) and the diary community, switched with `--module=route\|memberb\|diary` |
 | Networking | Qt Network (`QNetworkAccessManager`) | AIGC calls an OpenAI-compatible endpoint; **no libcurl** |
 | JSON | Qt JSON (`QJsonDocument`) | Request and response parsing; **no third-party JSON library** |
 | Media | FFmpeg (CLI, optional) | Composes an MP4 when `ffmpeg` exists, otherwise exports a PNG frame sequence |
@@ -76,29 +76,27 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 **Layered architecture**:
 
 ```text
-+-------------------------------------------------------------------------------+
-|                    Presentation (Qt 6 Widgets / QGraphicsView)                |
-|  Road-network window (site / timeline / metric / picking / path highlight /     |
-|  multi-algorithm compare)  |  Diary window (search / compression / AIGC)       |
-+-------------------------------------------------------------------------------+
-|                        Service layer (C++ services)                           |
-|  RouteService(A) | NearbyService(B) | UserService(B) | DiaryService(C)          |
-+-------------------------------------------------------------------------------+
-|                        Core algorithm layer                                   |
-|  ShortestPathSolver: Dijkstra / A* / radius-pruned Dijkstra      (A)          |
-|  MultiModalSolver: layered-graph shortest path                   (A)          |
-|  TspPlanner: branch-and-bound / bitmask DP / 2-opt               (A)          |
-|  RecommendEngine: three Top-K algorithms                         (B)          |
-|  PoiQueryEngine: Trie + inverted index + hash table              (B)          |
-|  TextSearch: KMP/BM/AC + inverted index   Compression: Huffman/LZ77  (C)      |
-+-------------------------------------------------------------------------------+
-|           Self-implemented data structures (hand-written, no STL)             |
-|  ArrayList | MinIndexHeap | BinaryHeap | DirectedGraph (chained adjacency)     |
-|  HashTable (FNV-1a chaining) | SkipList | Trie (byte-level) | IndexedTopK       |
-+-------------------------------------------------------------------------------+
-|                    Storage & external interfaces                              |
-|  459-attraction CSV | 220-site generator | user CSV | diary .tdat | LLM HTTP API |
-+-------------------------------------------------------------------------------+
++----------------------------------------------------------------------------------+
+|                   Presentation (Qt 6 Widgets / QGraphicsView)                    |
+|   Road navigation (A)  |  Recommend & search, 4 tabs (B)  |  Diary community (C) |
++----------------------------------------------------------------------------------+
+|                         Service layer (C++ services)                             |
+|   RouteService(A) | NearbyService(B) | UserService(B) | DiaryService(C)          |
++----------------------------------------------------------------------------------+
+|                         Core algorithm layer                                     |
+|   ShortestPathSolver: Dijkstra / A* / radius-pruned Dijkstra       (A)           |
+|   MultiModalSolver: layered-graph shortest path                    (A)           |
+|   TspPlanner: branch-and-bound / bitmask DP / 2-opt                (A)           |
+|   RecommendEngine: three Top-K algorithms                          (B)           |
+|   PoiQueryEngine: Trie + inverted index + hash table               (B)           |
+|   TextSearch: KMP/BM/AC + inverted index  Compression: Huffman/LZ77 (C)          |
++----------------------------------------------------------------------------------+
+|              Self-implemented data structures (all hand-written)                 |
+|   ArrayList | MinIndexHeap | BinaryHeap | DirectedGraph (chained adjacency)      |
+|   HashTable (FNV-1a chaining) | SkipList | Trie | IndexedTopK                    |
++----------------------------------------------------------------------------------+
+|                     Storage & external interfaces                                |
+|   459-attraction CSV | 220-site generator | user CSV | diary .tdat | LLM API     |
 ```
 
 ---
@@ -138,9 +136,11 @@ travel_system/
 │   │                                 # user_service
 │   ├── storage/                      # dataset / csv_reader / attraction_catalog / user_store
 │   ├── aigc/                         # LLM storyboard generation and animation rendering
-│   └── ui/                           # Qt UI headers
+│   └── ui/                           # Qt UI headers (diary_main_window.h)
 ├── src/                              # implementations mirroring include/ (core / services /
 │                                     # storage / aigc / ui)
+│   └── ui/                           # main.cpp (module selector) / main_window (A) /
+│                                     # member_b_main_window (B) / diary_main_window (C)
 └── tests/                            # unit tests and benchmarks
     ├── test_core.cpp                 # member A: graph and road-network algorithms (90 assertions)
     ├── test_member_b.cpp             # member B: recommendation / search / nearby / users (3255 + bench)
@@ -193,9 +193,14 @@ cmake --build build
 ./build/bin/test_member_c.exe     # member C: search/compression/diary, with benchmark tables
 ./build/bin/ts_bench.exe          # member A: batch routing benchmark, CSV output
 
-./build/bin/travel_system.exe                        # Qt GUI (routing + diary)
-./build/bin/travel_system.exe --module=diary         # jump straight into the diary module
-./build/bin/travel_system.exe --demo --shot ui.png   # auto demo with a self-check screenshot
+./build/bin/travel_system.exe                      # module selector: routing / recommend / diary
+./build/bin/travel_system.exe --module=route       # member A: road-network navigation and map
+./build/bin/travel_system.exe --module=memberb     # member B: recommend / query / nearby / users
+./build/bin/travel_system.exe --module=diary       # member C: diary community / compression / AIGC
+./build/bin/travel_system.exe --module=route --demo --shot ui.png
+                                                   # member A: plan a sample route and screenshot
+./build/bin/travel_system.exe --module=memberb --demo --shot-dir shots/
+                                                   # member B: drive all 4 tabs and screenshot each
 ```
 
 Data preparation (finished data is already committed; the commands below only reproduce or extend it):
@@ -227,7 +232,7 @@ A git-ignored `config/secrets.local.json` is also supported. Without a key the A
 | :--- | :--- | :--- | :---: |
 | 1. Requirements and contracts | 2026.9 | Requirements, architecture, frozen `include/` contracts, data collection | ✅ Done: 459 real attractions + 220-site generator + 12 users |
 | 2. Data structures and algorithm library | 2026.10 | MinHeap, Trie, HashTable, graph, Dijkstra/`A*`, TSP, KMP/AC, Huffman/LZ77 | ✅ Done: 8 hand-written structures + 20+ algorithms, all unit-tested and benchmarked |
-| 3. Integration and Qt UI | 2026.11 | Multi-user, recommendation/search, map navigation, nearby facilities, diary community | 🟡 In progress: routing and diary windows run; recommendation / search / nearby are tested back ends, UI wiring in progress |
+| 3. Integration and Qt UI | 2026.11 | Multi-user, recommendation/search, map navigation, nearby facilities, diary community | ✅ Done: all three windows (routing, recommend/search with 4 tabs, diary) run against the real back end |
 | 4. AIGC and comparative experiments | 2026.12 | Animation generation, algorithm benchmarks, LLM comparison | 🟡 In progress: storyboard generation and 25 fps rendering done (with offline fallback); evaluation draft exists |
 | 5. Documents and packaging | before 2027.1 | 8 documents, `report.doc`, packaged `run.exe` | ⬜ Not started |
 

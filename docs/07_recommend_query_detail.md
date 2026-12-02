@@ -329,7 +329,26 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="D:/
 cmake --build build --target test_member_b seed_users
 ./build/bin/test_member_b.exe
 ```
-`ts_recommend_core` 不依赖 Qt，即使 `TS_BUILD_GUI=OFF` 也能独立构建与测试；GUI 目标 `travel_system` 通过 `ts_core` 间接拿到本模块的能力。
+`ts_recommend_core` 不依赖 Qt，即使 `TS_BUILD_GUI=OFF` 也能独立构建与测试。GUI 目标 `travel_system` **直接链接 `ts_recommend_core`**（`CMakeLists.txt` 的 `target_link_libraries(travel_system PRIVATE ts_core ts_recommend_core travel_diary_core ...)`），界面窗口 `src/ui/member_b_main_window.cpp` 通过 `"core/recommend.h"` 等头文件调用本模块。
+
+### 6.1 界面接入（成员 B 的 Qt 窗口）
+
+`travel_system.exe --module=memberb` 启动 `travel::ui::MemberBMainWindow`，四个 Tab 与后端一一对应：
+
+| Tab | 界面职责 | 调用的后端 |
+| :--- | :--- | :--- |
+| ① Top-K 推荐 | 兴趣标签、K、算法选择；表格展示排名/名称/类别/地区/得分/评分/热度 | `RecommendEngine::recommend` + `crossCheckTopK` + `rebuildIndex` / `recommendFromIndex` / `bumpHeat` |
+| ② 多关键字查询 | 关键字 + 类别/地区/标签/最低评分/最高票价/只保有开放时间 + 返回上限 + 索引/线性模式 | `PoiQueryEngine::query` / `autoComplete` / `trieNodeCount` / `tokenCount` / `postingCount` |
+| ③ 周边设施 | 站点、起点、半径、类别、通行方式、时刻、返回 K | `RouteService::selectSite` + `NearbyService::query` |
+| ④ 多用户与兴趣画像 | 账号列表、注册、登录/退出、兴趣标签增删、收藏、浏览历史、保存到 CSV | `UserService`（注册/登录/画像/收藏/历史）+ `saveUsers` / `loadUsers` |
+
+界面层**不含任何排序或检索算法**，只做参数收集、结果搬运与展示，保证课程考核的算法全部落在 `src/core/` 与 `src/ds/` 中。演示与自检可用：
+
+```bash
+./build/bin/travel_system.exe --module=memberb --demo --shot-dir shots/
+```
+
+该命令依次驱动四个 Tab（生成推荐 → 热度动态更新 → 关键字查询与前缀联想 → 校园站点周边查询 → 登录 xiaoyu），并把每页截图写入 `shots/`，用于报告配图与回归自检。
 
 ## 7. 测试用例清单
 `tests/test_member_b.cpp` 共 9 个测试函数，主函数按序调用后执行 4 组基准（`benchmarkRecommend` / `benchmarkQuery` / `benchmarkNearby` / `benchmarkTrieAndUsers`）。全部用例 PASS，**3255 项断言 0 失败**。
