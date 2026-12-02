@@ -1,0 +1,308 @@
+// src/storage/dataset.cpp
+// 程序化路网生成器：固定种子 => 完全可复现，用于演示、单元测试与 Benchmark
+#include "storage/dataset.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace ts {
+
+namespace {
+
+struct Rng {
+    unsigned int s;
+    explicit Rng(unsigned int seed) : s(seed == 0u ? 1u : seed) {}
+    unsigned int next() {
+        s = s * 1664525u + 1013904223u;
+        return s;
+    }
+    double uni() { return static_cast<double>(next() >> 8) / 16777216.0; }
+    int range(int n) { return n <= 0 ? 0 : static_cast<int>(uni() * n); }
+    double between(double a, double b) { return a + (b - a) * uni(); }
+};
+
+const char* kScenicNames[] = {
+    "西湖",     "黄山",       "颐和园",   "泰山",     "张家界",   "九寨沟",   "丽江古城",
+    "鼓浪屿",   "长白山",     "婺源",     "峨眉山",   "华山",     "千岛湖",   "武夷山",
+    "普陀山",   "云台山",     "喀纳斯",   "莫高窟",   "平遥古城", "乌镇",     "周庄",
+    "泸沽湖",   "玉龙雪山",   "香格里拉", "神农架",   "雁荡山",   "天山天池", "青海湖",
+    "黄果树",   "桂林漓江",
+};
+const int kScenicNameCount = static_cast<int>(sizeof(kScenicNames) / sizeof(kScenicNames[0]));
+
+const char* kCampusNames[] = {
+    "北京大学",   "清华大学",   "北京邮电大学", "复旦大学",   "上海交通大学", "浙江大学",
+    "南京大学",   "武汉大学",   "中山大学",     "厦门大学",   "四川大学",     "西安交通大学",
+    "哈尔滨工业大学", "华中科技大学", "同济大学", "南开大学",   "天津大学",     "山东大学",
+    "吉林大学",   "湖南大学",   "重庆大学",     "兰州大学",   "郑州大学",     "苏州大学",
+    "深圳大学",   "北京航空航天大学", "北京理工大学", "中国人民大学", "中国科学技术大学", "东南大学",
+};
+const int kCampusNameCount = static_cast<int>(sizeof(kCampusNames) / sizeof(kCampusNames[0]));
+
+const char* kZones[] = {"主校区", "东区", "西区", "南校区", "北校区", "新校区", "老校区", "研院校区"};
+const int kZoneCount = 8;
+
+const char* kRegions[] = {"北京", "上海", "杭州", "成都", "西安", "武汉", "南京",
+                          "广州", "昆明", "长沙", "重庆", "哈尔滨", "厦门", "苏州",
+                          "郑州", "济南", "天津", "深圳", "合肥", "兰州"};
+const int kRegionCount = 20;
+
+const char* kFacilityCats[] = {
+    "商店", "饭店", "洗手间", "图书馆", "食堂", "超市", "咖啡馆", "医务室", "快递站", "停车场",
+};
+const int kFacilityCatCount = 10;
+
+const char* kFacilityNames[10][6] = {
+    {"便利店", "文创商店", "纪念品店", "山货铺", "报刊亭", "自助售货"},
+    {"风味餐厅", "面馆", "快餐店", "素食馆", "烧烤屋", "茶餐厅"},
+    {"东侧洗手间", "西侧洗手间", "中心洗手间", "北门洗手间", "湖畔洗手间", "南门洗手间"},
+    {"图书馆", "阅览室", "自习室", "文献中心", "数字资源厅", "期刊室"},
+    {"第一食堂", "第二食堂", "清真食堂", "教工餐厅", "风味食堂", "夜宵档口"},
+    {"综合超市", "校园超市", "生鲜超市", "minimart", "地下超市", "便民超市"},
+    {"咖啡厅", "书吧咖啡", "湖畔咖啡", "自习咖啡", "烘焙坊", "茶饮店"},
+    {"校医院", "医务室", "急救点", "健康小屋", "心理咨询室", "药房"},
+    {"快递驿站", "菜鸟驿站", "邮政服务点", "京东派", "顺丰站点", "包裹柜"},
+    {"东停车场", "西停车场", "地下车库", "大巴停车场", "访客停车区", "非机动车棚"},
+};
+
+const char* kBuildingNames[20] = {
+    "主教学楼", "第一教学楼", "第二教学楼", "实验楼", "图书馆", "行政楼", "综合楼",
+    "体育馆", "大礼堂", "学生活动中心", "第一宿舍楼", "第二宿舍楼", "第三宿舍楼",
+    "研究生公寓", "国际交流中心", "创业孵化基地", "校史馆", "艺术中心", "天文台", "观景平台",
+};
+
+}  // namespace
+
+SiteInfo Dataset::siteInfo(int index) {
+    SiteInfo info;
+    info.index = index;
+    if (index < 0) return info;
+    const bool scenic = index < 100;
+    info.kind = scenic ? SiteKind::Scenic : SiteKind::Campus;
+    const int local = scenic ? index : index - 100;
+    const char* base = scenic ? kScenicNames[local % kScenicNameCount]
+                              : kCampusNames[local % kCampusNameCount];
+    const int round = local / (scenic ? kScenicNameCount : kCampusNameCount);
+    std::string name(base);
+    if (round > 0) {
+        name += "·";
+        name += kZones[round % kZoneCount];
+    }
+    info.name = name;
+    info.region = kRegions[(index * 7 + 3) % kRegionCount];
+    return info;
+}
+
+bool Dataset::buildSite(int index, DirectedGraph* graph, ArrayList<PoiInfo>* pois) {
+    if (graph == nullptr) return false;
+    if (index < 0 || index >= siteCount()) return false;
+
+    graph->clear();
+    if (pois) pois->clear();
+
+    const SiteInfo info = siteInfo(index);
+    Rng rng(static_cast<unsigned int>(index * 2654435761u + 12345u));
+
+    const int cols = 7;
+    const int rows = 7;
+    const double spacing = 92.0;
+
+    int grid[7][7];
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            char label[32];
+            std::snprintf(label, sizeof(label), "R%02dC%02d", r, c);
+            const double x = c * spacing + rng.between(-6.0, 6.0);
+            const double y = r * spacing + rng.between(-6.0, 6.0);
+            grid[r][c] = graph->addNode(label, x, y, NodeKind::Intersection);
+        }
+    }
+
+    auto addRoad = [&](int u, int v, double idealSpeed, uint8_t mask, bool mainRoad) {
+        const double len = graph->euclidean(static_cast<NodeId>(u), static_cast<NodeId>(v)) *
+                           rng.between(1.02, 1.12);
+        const double cOff = mainRoad ? rng.between(0.78, 0.95) : rng.between(0.85, 1.0);
+        const double cPeak = mainRoad ? rng.between(0.28, 0.52) : rng.between(0.45, 0.72);
+        graph->addEdge(u, v, len, idealSpeed, mask, cOff, cPeak, true);
+    };
+
+    // 主干道（环形）：步行 + 自行车 + 电瓶车
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c + 1 < cols; ++c) {
+            const bool ring = (r == 0 || r == rows - 1 || c == 0 || c == cols - 2);
+            addRoad(grid[r][c], grid[r][c + 1], ring ? 6.0 : 3.4,
+                    ring ? (kModeWalk | kModeBike | kModeShuttle) : (kModeWalk | kModeBike), ring);
+        }
+    }
+    for (int c = 0; c < cols; ++c) {
+        for (int r = 0; r + 1 < rows; ++r) {
+            const bool ring = (c == 0 || c == cols - 1 || r == 0 || r == rows - 2);
+            addRoad(grid[r][c], grid[r + 1][c], ring ? 6.0 : 3.4,
+                    ring ? (kModeWalk | kModeBike | kModeShuttle) : (kModeWalk | kModeBike), ring);
+        }
+    }
+    // 对角小路：仅步行 / 自行车
+    for (int r = 0; r + 1 < rows; ++r) {
+        for (int c = 0; c + 1 < cols; ++c) {
+            if (((r + c) & 1) == 0) {
+                addRoad(grid[r][c], grid[r + 1][c + 1], 1.6, kModeWalk | kModeBike, false);
+            }
+        }
+    }
+
+    // 建筑物：20 个
+    const int buildingCount = 20;
+    for (int i = 0; i < buildingCount; ++i) {
+        const int r = rng.range(rows);
+        const int c = rng.range(cols);
+        const NodeId anchor = grid[r][c];
+        const double ox = rng.between(-38.0, 38.0);
+        const double oy = rng.between(-38.0, 38.0);
+        NodeKind kind = NodeKind::Office;
+        if (info.kind == SiteKind::Scenic) {
+            kind = NodeKind::Attraction;
+        } else if (i < 4) {
+            kind = NodeKind::Teaching;
+        } else if (i == 4) {
+            kind = NodeKind::Library;
+        } else if (i < 14) {
+            kind = NodeKind::Dormitory;
+        } else if (i < 17) {
+            kind = NodeKind::Office;
+        } else {
+            kind = NodeKind::Attraction;
+        }
+        const NodeId id = graph->addNode(
+            kBuildingNames[i], graph->node(anchor).x + ox, graph->node(anchor).y + oy, kind);
+        const double len = std::sqrt(ox * ox + oy * oy) * rng.between(1.0, 1.25) + 6.0;
+        graph->addEdge(id, anchor, len, 1.4, kModeWalk, rng.between(0.9, 1.0),
+                       rng.between(0.6, 0.85), true);
+        if (pois) {
+            PoiInfo p;
+            p.nodeId = id;
+            p.name = kBuildingNames[i];
+            p.kind = kind;
+            p.category = nodeKindName(kind);
+            p.rating = rng.between(3.9, 4.9);
+            p.heat = rng.between(500.0, 9800.0);
+            pois->pushBack(p);
+        }
+    }
+
+    // 服务设施：10 类，共 52 个
+    const int facilityTotal = 52;
+    for (int i = 0; i < facilityTotal; ++i) {
+        const int cat = i % kFacilityCatCount;
+        const int serial = i / kFacilityCatCount;
+        const int nameIdx = serial < 6 ? serial : (serial % 6);
+        char name[64];
+        if (serial < 6) {
+            std::snprintf(name, sizeof(name), "%s", kFacilityNames[cat][nameIdx]);
+        } else {
+            std::snprintf(name, sizeof(name), "%s%d号", kFacilityNames[cat][nameIdx], serial / 6 + 1);
+        }
+        const int r = rng.range(rows);
+        const int c = rng.range(cols);
+        const NodeId anchor = grid[r][c];
+        const double ox = rng.between(-30.0, 30.0);
+        const double oy = rng.between(-30.0, 30.0);
+        const NodeId id = graph->addNode(name, graph->node(anchor).x + ox,
+                                         graph->node(anchor).y + oy, NodeKind::Facility);
+        const double len = std::sqrt(ox * ox + oy * oy) * rng.between(1.0, 1.2) + 4.0;
+        graph->addEdge(id, anchor, len, 1.4, kModeWalk, rng.between(0.92, 1.0),
+                       rng.between(0.62, 0.88), true);
+        if (pois) {
+            PoiInfo p;
+            p.nodeId = id;
+            p.name = name;
+            p.kind = NodeKind::Facility;
+            p.category = kFacilityCats[cat];
+            p.rating = rng.between(3.5, 4.8);
+            p.heat = rng.between(100.0, 4200.0);
+            pois->pushBack(p);
+        }
+    }
+    return true;
+}
+
+namespace {
+ArrayList<std::string> splitCsv(const std::string& line) {
+    ArrayList<std::string> out;
+    std::string cur;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c == ',' || c == '\t' || c == ';') {
+            out.pushBack(cur);
+            cur.clear();
+        } else if (c != '\r' && c != '\n') {
+            cur.push_back(c);
+        }
+    }
+    out.pushBack(cur);
+    return out;
+}
+}  // namespace
+
+bool Dataset::loadNodesCsv(const std::string& path, DirectedGraph* graph, ArrayList<PoiInfo>* pois) {
+    if (graph == nullptr) return false;
+    std::ifstream in(path);
+    if (!in) return false;
+    std::string line;
+    bool first = true;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        ArrayList<std::string> f = splitCsv(line);
+        if (f.size() < 5) continue;
+        if (first) {
+            first = false;
+            if (f[0] == "id" || f[0] == "ID") continue;  // 跳过表头
+        }
+        const int id = std::atoi(f[0].c_str());
+        const NodeKind kind = static_cast<NodeKind>(std::atoi(f[4].c_str()));
+        graph->addNode(f[1], std::atof(f[2].c_str()), std::atof(f[3].c_str()), kind);
+        if (pois && kind != NodeKind::Intersection) {
+            PoiInfo p;
+            p.nodeId = id;
+            p.name = f[1];
+            p.kind = kind;
+            p.category = nodeKindName(kind);
+            if (f.size() > 5) p.rating = std::atof(f[5].c_str());
+            if (f.size() > 6) p.heat = std::atof(f[6].c_str());
+            pois->pushBack(p);
+        }
+    }
+    return graph->nodeCount() > 0;
+}
+
+bool Dataset::loadEdgesCsv(const std::string& path, DirectedGraph* graph) {
+    if (graph == nullptr) return false;
+    std::ifstream in(path);
+    if (!in) return false;
+    std::string line;
+    bool first = true;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        ArrayList<std::string> f = splitCsv(line);
+        if (f.size() < 6) continue;
+        if (first) {
+            first = false;
+            if (f[0] == "from") continue;
+        }
+        const int u = std::atoi(f[0].c_str());
+        const int v = std::atoi(f[1].c_str());
+        const double len = std::atof(f[2].c_str());
+        const double spd = std::atof(f[3].c_str());
+        const uint8_t mask = static_cast<uint8_t>(std::atoi(f[4].c_str()));
+        const double cOff = std::atof(f[5].c_str());
+        const double cPeak = f.size() > 6 ? std::atof(f[6].c_str()) : cOff;
+        const bool bidir = f.size() > 7 ? (std::atoi(f[7].c_str()) != 0) : true;
+        graph->addEdge(u, v, len, spd, mask, cOff, cPeak, bidir);
+    }
+    return graph->arcCount() > 0;
+}
+
+}  // namespace ts

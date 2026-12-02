@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
+
 project(travel_system VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -9,12 +10,22 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "build type" FORCE)
+endif()
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+
 # 若未手动传入 CMAKE_PREFIX_PATH，自动探测本机常见 Qt 6 安装目录
 if(NOT DEFINED CMAKE_PREFIX_PATH)
     foreach(QT_CANDIDATE
         "E:/Qt/6.8.3/mingw_64"
         "D:/Qt/6.8.3/mingw_64"
-        "C:/Qt/6.8.3/mingw_64")
+        "C:/Qt/6.8.3/mingw_64"
+        "E:/Qt/6.5.0/mingw_64"
+        "D:/Qt/6.5.0/mingw_64"
+        "C:/Qt/6.5.0/mingw_64")
         if(EXISTS "${QT_CANDIDATE}/lib/cmake/Qt6")
             list(APPEND CMAKE_PREFIX_PATH "${QT_CANDIDATE}")
             break()
@@ -22,9 +33,11 @@ if(NOT DEFINED CMAKE_PREFIX_PATH)
     endforeach()
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network)
+# ==========================================================================
+# 核心库（纯 C++，无 Qt 依赖，便于交叉集成与单独测试）
+# ==========================================================================
 
-# 1. 纯 C++ 核心数据结构、算法与日记服务静态库（无 Qt 依赖，便于成员 A/B 集成与测试）
+# 成员 C：全文检索、无损压缩、日记服务
 add_library(travel_diary_core STATIC
     src/core/text_search.cpp
     src/core/compression.cpp
@@ -34,35 +47,85 @@ target_include_directories(travel_diary_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-# 2. 成员 C Qt 6 桌面前端程序（旅游日记社区 + 压缩存储 + AIGC 动画 + 算法基准对比）
-add_executable(travel_diary_app
-    include/ui/diary_main_window.h
-    src/aigc/aigc_animator.cpp
-    src/ui/diary_main_window.cpp
-    src/ui/main.cpp
+# 成员 A：有向图、最短路、分层图多交通工具、TSP
+add_library(ts_core STATIC
+    src/core/shortest_path.cpp
+    src/core/multimodal.cpp
+    src/core/tsp.cpp
+    src/storage/dataset.cpp
+    src/services/route_service.cpp
 )
-target_include_directories(travel_diary_app PRIVATE
+target_include_directories(ts_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_link_libraries(travel_diary_app PRIVATE
-    travel_diary_core
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Network
-)
 
-if(WIN32)
-    set_target_properties(travel_diary_app PROPERTIES WIN32_EXECUTABLE TRUE)
+if(MSVC)
+    target_compile_options(ts_core PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(ts_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# 3. 成员 C 单元测试与多算法性能基准测试程序
-add_executable(test_member_c
-    tests/test_member_c.cpp
-)
-target_link_libraries(test_member_c PRIVATE
-    travel_diary_core
-)
+# ==========================================================================
+# 单元测试与算法基准
+# ==========================================================================
+
+# 成员 A：核心算法正确性（90 项断言）与多算法性能对比
+add_executable(ts_tests tests/test_core.cpp)
+target_link_libraries(ts_tests PRIVATE ts_core)
+
+add_executable(ts_bench tests/bench_routing.cpp)
+target_link_libraries(ts_bench PRIVATE ts_core)
+
+# 成员 C：日记 / 检索 / 压缩的单元测试与基准
+add_executable(test_member_c tests/test_member_c.cpp)
+target_link_libraries(test_member_c PRIVATE travel_diary_core)
 
 enable_testing()
+add_test(NAME core_tests COMMAND ts_tests)
 add_test(NAME member_c_unit_and_benchmark COMMAND test_member_c)
+
+# ==========================================================================
+# Qt 6 桌面程序（成员 A 路网导航 + 成员 C 日记社区，统一入口）
+# ==========================================================================
+
+option(TS_BUILD_GUI "Build the Qt 6 desktop GUI" ON)
+
+if(TS_BUILD_GUI)
+    find_package(Qt6 6.2 QUIET COMPONENTS Core Gui Widgets Network)
+    if(Qt6_FOUND)
+        message(STATUS "Qt6 found: building GUI target 'travel_system'")
+
+        # 两个子系统共用一个可执行文件：src/ui/main.cpp 提供模块选择器，
+        # 也可通过 --module=route|diary 直接进入。
+        add_executable(travel_system WIN32
+            src/ui/main.cpp
+            src/ui/main_window.cpp
+            src/ui/main_window.h
+            src/ui/map_view.cpp
+            src/ui/map_view.h
+            src/ui/diary_main_window.cpp
+            include/ui/diary_main_window.h
+            src/aigc/aigc_animator.cpp
+        )
+
+        target_include_directories(travel_system PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+        )
+
+        target_link_libraries(travel_system PRIVATE
+            ts_core
+            travel_diary_core
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Widgets
+            Qt6::Network
+        )
+
+        set_target_properties(travel_system PROPERTIES
+            WIN32_EXECUTABLE ON
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+    else()
+        message(WARNING "Qt6 not found -> GUI target skipped (core libraries and tests still build). "
+                        "Pass -DCMAKE_PREFIX_PATH=<Qt>/6.8.0/mingw_64 to enable it.")
+    endif()
+endif()
