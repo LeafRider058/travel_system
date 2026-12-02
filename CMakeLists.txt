@@ -59,10 +59,27 @@ target_include_directories(ts_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+# 成员 B：Top-K 动态推荐、多关键字查询、周边设施查询、多用户、真实景点目录
+add_library(ts_recommend_core STATIC
+    src/core/recommend.cpp
+    src/core/poi_query.cpp
+    src/services/nearby_service.cpp
+    src/services/user_service.cpp
+    src/storage/csv_reader.cpp
+    src/storage/attraction_catalog.cpp
+    src/storage/user_store.cpp
+)
+target_include_directories(ts_recommend_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(ts_recommend_core PUBLIC ts_core)
+
 if(MSVC)
     target_compile_options(ts_core PRIVATE /W4 /utf-8)
+    target_compile_options(ts_recommend_core PRIVATE /W4 /utf-8)
 else()
     target_compile_options(ts_core PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(ts_recommend_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # ==========================================================================
@@ -80,9 +97,18 @@ target_link_libraries(ts_bench PRIVATE ts_core)
 add_executable(test_member_c tests/test_member_c.cpp)
 target_link_libraries(test_member_c PRIVATE travel_diary_core)
 
+# 成员 B：推荐 / 查询 / 周边 / 多用户的单元测试与基准
+add_executable(test_member_b tests/test_member_b.cpp)
+target_link_libraries(test_member_b PRIVATE ts_recommend_core)
+
+# 成员 B：生成初始多用户数据集（data/users/users.csv），演示账号用 demo1234
+add_executable(seed_users tools/seed_users.cpp)
+target_link_libraries(seed_users PRIVATE ts_recommend_core)
+
 enable_testing()
 add_test(NAME core_tests COMMAND ts_tests)
 add_test(NAME member_c_unit_and_benchmark COMMAND test_member_c)
+add_test(NAME member_b_unit_and_benchmark COMMAND test_member_b)
 
 # ==========================================================================
 # Qt 6 桌面程序（成员 A 路网导航 + 成员 C 日记社区，统一入口）
