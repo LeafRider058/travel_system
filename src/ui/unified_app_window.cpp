@@ -384,8 +384,8 @@ QWidget* UnifiedAppWindow::createHomePage() {
     heroLayout->addWidget(heroTitle);
 
     auto* heroSub = new QLabel(
-        QStringLiteral("融合 459 个真实景点 GCJ-02 米级纠偏、高德平面/卫星实景与真实道路骨架提取、"
-                       "真实游客攻略点评与 5 大引擎 AI 视觉动画生成，核心算法全自研。"),
+        QStringLiteral("融合 459 个精准分类景点 GCJ-02 米级纠偏、高德平面/卫星实景与真实道路骨架提取、"
+                       "30 篇真实深度游记与 4 大云端真视频 / 2.5D 物理动效 AI 影院，核心算法全自研。"),
         hero);
     heroSub->setWordWrap(true);
     heroSub->setStyleSheet(QStringLiteral("color:#dbeafe; font-size:13.5px; border:none; background:transparent;"));
@@ -449,19 +449,19 @@ QWidget* UnifiedAppWindow::createHomePage() {
     auto* metricsRow = new QHBoxLayout();
     metricsRow->setSpacing(14);
     metricsRow->addWidget(createMetricCard(QStringLiteral("459 景点"),
-                                           QStringLiteral("真实景点精准落图"),
+                                           QStringLiteral("12 大标准化精准分类"),
                                            QStringLiteral("WGS-84→GCJ-02 米级纠偏 + 最小堆 Top-K 推荐"),
                                            QStringLiteral("#2563eb")));
     metricsRow->addWidget(createMetricCard(QStringLiteral("高德实景"),
                                            QStringLiteral("平面图 / 卫星图切换"),
                                            QStringLiteral("纯路网骨架实时提取 · 动态拥挤度混合寻路"),
                                            QStringLiteral("#059669")));
-    metricsRow->addWidget(createMetricCard(QStringLiteral("5 大 AI 引擎"),
-                                           QStringLiteral("真 AI 生图与生视频"),
-                                           QStringLiteral("免 Key 生图 · 智谱 CogVideoX · 万相 · FLUX"),
+    metricsRow->addWidget(createMetricCard(QStringLiteral("真 AI 影院"),
+                                           QStringLiteral("云端真视频 + 2.5D 动效"),
+                                           QStringLiteral("智谱 CogVideoX / 万相 / 豆包真视频 · 30fps 物理动效"),
                                            QStringLiteral("#7c3aed")));
-    metricsRow->addWidget(createMetricCard(QStringLiteral("14 篇实评"),
-                                           QStringLiteral("真实游记与无损压缩"),
+    metricsRow->addWidget(createMetricCard(QStringLiteral("30 篇实评"),
+                                           QStringLiteral("深度游记与无损压缩"),
                                            QStringLiteral("Huffman / LZ77 持久化 + 倒排索引极速检索"),
                                            QStringLiteral("#d97706")));
     root->addLayout(metricsRow);
@@ -491,10 +491,10 @@ QWidget* UnifiedAppWindow::createHomePage() {
 
     cardsRow->addWidget(createJourneyCard(
         QStringLiteral("STEP 3 · 旅游后"),
-        QStringLiteral("真实游记社区与 AI 动画"),
-        QStringLiteral("阅读 14 篇真实旅游攻略与多用户避坑评价，支持实时发表点评与无损压缩存档；"
-                       "一键接入真实视觉大模型生成 AI 电影分镜或云端 MP4 视频并支持导出。"),
-        QStringLiteral("进入游记与 AI 动画 →"),
+        QStringLiteral("真实游记社区与 AI 影院"),
+        QStringLiteral("阅读 30 篇覆盖全国热门城市的深度游记与游客避坑实评，分类筛选一目了然；"
+                       "支持 4 大云端真视频 MP4 内置播放及 30fps 2.5D 实景动态天气电影。"),
+        QStringLiteral("进入游记与 AI 影院 →"),
         QStringLiteral("#ede9fe"), QStringLiteral("#6d28d9"), QStringLiteral("purple"), 3));
     root->addLayout(cardsRow);
 

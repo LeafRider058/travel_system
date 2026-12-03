@@ -290,17 +290,26 @@ bool LlmClient::detectAigcProvider(const QString& apiKey,
     }
     if (url.contains("bigmodel.cn")) {
         if (url.contains("images")) {
-            return setRes(AigcProvider::ZhipuCogView, QStringLiteral("智能识别：智谱 BigModel CogView-4 生图接口"));
+            return setRes(AigcProvider::ZhipuCogView, QStringLiteral("智能识别：智谱 CogView 生图接口"));
         }
-        return setRes(AigcProvider::ZhipuCogVideoX, QStringLiteral("智能识别：智谱 BigModel CogVideoX 真视频接口"));
+        return setRes(AigcProvider::ZhipuCogVideoX, QStringLiteral("智能识别：智谱 CogVideoX 真 AI 视频 MP4（免费）"));
     }
     if (url.contains("dashscope.aliyuncs.com")) {
-        return setRes(AigcProvider::DashScopeWanx, QStringLiteral("智能识别：阿里云百炼通义万相 Wanx 接口"));
+        if (url.contains("video")) {
+            return setRes(AigcProvider::DashScopeWanxVideo, QStringLiteral("智能识别：阿里云通义万相 Wanx 真 AI 视频接口"));
+        }
+        return setRes(AigcProvider::DashScopeWanx, QStringLiteral("智能识别：阿里云百炼通义万相 Wanx 生图接口"));
     }
-    if (url.contains("volces.com") || url.contains("seedream")) {
+    if (url.contains("volces.com") || url.contains("seedream") || url.contains("seedance")) {
+        if (url.contains("contents/generations") || url.contains("seedance")) {
+            return setRes(AigcProvider::VolcengineSeedance, QStringLiteral("智能识别：字节豆包 Seedance 真 AI 视频接口"));
+        }
         return setRes(AigcProvider::VolcengineSeedream, QStringLiteral("智能识别：字节火山方舟豆包 Seedream 生图接口"));
     }
     if (url.contains("siliconflow.cn")) {
+        if (url.contains("video")) {
+            return setRes(AigcProvider::SiliconFlowWanVideo, QStringLiteral("智能识别：硅基流动 Wan2.1 真 AI 视频接口"));
+        }
         return setRes(AigcProvider::SiliconFlowFlux, QStringLiteral("智能识别：硅基流动 FLUX 生图接口"));
     }
     static const QRegularExpression kZhipuKeyRe(QStringLiteral("^[0-9a-fA-F]{24,40}\\.[A-Za-z0-9_-]{10,32}$"));
@@ -316,8 +325,13 @@ bool LlmClient::detectAigcProvider(const QString& apiKey,
 QString LlmClient::defaultAigcBaseUrl(AigcProvider provider) {
     switch (provider) {
         case AigcProvider::PollinationsFreeAI: return QStringLiteral("https://image.pollinations.ai");
-        case AigcProvider::GeminiNativeImage: return QStringLiteral("https://generativelanguage.googleapis.com");
         case AigcProvider::ZhipuCogVideoX: return QStringLiteral("https://open.bigmodel.cn/api/paas/v4/videos/generations");
+        case AigcProvider::DashScopeWanxVideo:
+            return QStringLiteral("https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis");
+        case AigcProvider::SiliconFlowWanVideo: return QStringLiteral("https://api.siliconflow.cn/v1/video/submit");
+        case AigcProvider::VolcengineSeedance:
+            return QStringLiteral("https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks");
+        case AigcProvider::GeminiNativeImage: return QStringLiteral("https://generativelanguage.googleapis.com");
         case AigcProvider::ZhipuCogView: return QStringLiteral("https://open.bigmodel.cn/api/paas/v4/images/generations");
         case AigcProvider::DashScopeWanx:
             return QStringLiteral("https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis");
@@ -331,15 +345,21 @@ QString LlmClient::defaultAigcBaseUrl(AigcProvider provider) {
 QStringList LlmClient::presetAigcModels(AigcProvider provider) {
     switch (provider) {
         case AigcProvider::PollinationsFreeAI:
-            return {QStringLiteral("flux (默认免Key)"), QStringLiteral("turbo (极速免Key)")};
+            return {QStringLiteral("flux + 2.5D物理动效 (免Key)"), QStringLiteral("turbo + 2.5D物理动效 (免Key)")};
+        case AigcProvider::ZhipuCogVideoX:
+            return {QStringLiteral("cogvideox-flash"), QStringLiteral("cogvideox-2"), QStringLiteral("cogvideox")};
+        case AigcProvider::DashScopeWanxVideo:
+            return {QStringLiteral("wanx2.1-t2v-turbo"), QStringLiteral("wanx2.1-t2v-plus")};
+        case AigcProvider::SiliconFlowWanVideo:
+            return {QStringLiteral("Wan-AI/Wan2.1-T2V-14B-Turbo"), QStringLiteral("Wan-AI/Wan2.1-T2V-14B")};
+        case AigcProvider::VolcengineSeedance:
+            return {QStringLiteral("doubao-seedance-1-0-lite-t2v-250428"), QStringLiteral("doubao-seedance-1-0-pro-250528")};
         case AigcProvider::GeminiNativeImage:
             return {QStringLiteral("gemini-2.5-flash-image"),
                     QStringLiteral("gemini-3.1-flash-image"),
                     QStringLiteral("gemini-2.0-flash-preview-image-generation")};
-        case AigcProvider::ZhipuCogVideoX:
-            return {QStringLiteral("cogvideox-flash"), QStringLiteral("cogvideox-2"), QStringLiteral("cogvideox")};
         case AigcProvider::ZhipuCogView:
-            return {QStringLiteral("cogview-4-250304"), QStringLiteral("cogview-3-flash"), QStringLiteral("cogview-3-plus")};
+            return {QStringLiteral("cogview-3-flash"), QStringLiteral("cogview-4-250304"), QStringLiteral("cogview-3-plus")};
         case AigcProvider::DashScopeWanx:
             return {QStringLiteral("wanx2.1-t2i-turbo"), QStringLiteral("wanx2.1-t2i-plus"), QStringLiteral("wanx-v1")};
         case AigcProvider::VolcengineSeedream:
@@ -356,16 +376,19 @@ QStringList LlmClient::presetAigcModels(AigcProvider provider) {
 
 QString LlmClient::aigcProviderDisplayName(AigcProvider provider) {
     switch (provider) {
-        case AigcProvider::PollinationsFreeAI: return QStringLiteral("Pollinations 免费AI生图 (免Key)");
-        case AigcProvider::GeminiNativeImage: return QStringLiteral("Google Gemini 原生AI生图");
-        case AigcProvider::ZhipuCogVideoX: return QStringLiteral("智谱 CogVideoX (真AI视频MP4)");
-        case AigcProvider::ZhipuCogView: return QStringLiteral("智谱 CogView-4 (AI生图)");
+        case AigcProvider::PollinationsFreeAI: return QStringLiteral("免Key 实时AI生图 + 2.5D物理动效");
+        case AigcProvider::ZhipuCogVideoX: return QStringLiteral("🎬 智谱 CogVideoX-Flash (免费真视频MP4)");
+        case AigcProvider::DashScopeWanxVideo: return QStringLiteral("🎬 阿里云通义万相 Wanx 2.1 (真视频MP4)");
+        case AigcProvider::SiliconFlowWanVideo: return QStringLiteral("🎬 硅基流动 Wan2.1 (真视频MP4)");
+        case AigcProvider::VolcengineSeedance: return QStringLiteral("🎬 字节豆包 Seedance (真视频MP4)");
+        case AigcProvider::GeminiNativeImage: return QStringLiteral("Google Gemini 原生AI生图 + 2.5D动效");
+        case AigcProvider::ZhipuCogView: return QStringLiteral("智谱 CogView-3-Flash (免费AI生图)");
         case AigcProvider::DashScopeWanx: return QStringLiteral("阿里云通义万相 Wanx (AI生图)");
-        case AigcProvider::VolcengineSeedream: return QStringLiteral("字节豆包 Seedream (火山方舟)");
+        case AigcProvider::VolcengineSeedream: return QStringLiteral("字节豆包 Seedream (火山方舟生图)");
         case AigcProvider::SiliconFlowFlux: return QStringLiteral("硅基流动 FLUX (AI生图)");
         case AigcProvider::OpenAICompatible: return QStringLiteral("OpenAI 兼容 (DALL-E / 中转)");
     }
-    return QStringLiteral("Pollinations 免费AI生图 (免Key)");
+    return QStringLiteral("免Key 实时AI生图 + 2.5D物理动效");
 }
 
 ModelListResult LlmClient::listAigcModels(AigcProvider provider,
@@ -421,7 +444,10 @@ ModelListResult LlmClient::listAigcModels(AigcProvider provider,
 
     // 其余 OpenAI 兼容视觉接口尝试 GET /models 并筛选图像/视频模型
     QString cleanBase = trimTrailingSlash(baseUrl.isEmpty() ? defaultAigcBaseUrl(provider) : baseUrl);
-    for (const QString& suffix : {QStringLiteral("/images/generations"), QStringLiteral("/videos/generations")}) {
+    for (const QString& suffix : {QStringLiteral("/images/generations"),
+                                  QStringLiteral("/videos/generations"),
+                                  QStringLiteral("/video/submit"),
+                                  QStringLiteral("/contents/generations/tasks")}) {
         if (cleanBase.endsWith(suffix)) cleanBase.chop(suffix.size());
     }
     const QString url = buildOpenAiModelsUrl(cleanBase);
@@ -443,6 +469,7 @@ ModelListResult LlmClient::listAigcModels(AigcProvider provider,
         const QString lower = id.toLower();
         if (lower.contains("flux") || lower.contains("dall") || lower.contains("image") ||
             lower.contains("cogview") || lower.contains("cogvideo") || lower.contains("wanx") ||
+            lower.contains("wan2") || lower.contains("seedance") || lower.contains("video") ||
             lower.contains("seedream") || lower.contains("kolors") || lower.contains("sdxl")) {
             visual.append(id);
         }

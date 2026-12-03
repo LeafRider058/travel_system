@@ -121,6 +121,7 @@ option(TS_BUILD_GUI "Build the Qt 6 desktop GUI" ON)
 
 if(TS_BUILD_GUI)
     find_package(Qt6 6.2 QUIET COMPONENTS Core Gui Widgets Network)
+    find_package(Qt6 6.2 QUIET COMPONENTS Multimedia MultimediaWidgets)
     if(Qt6_FOUND)
         message(STATUS "Qt6 found: building GUI target 'travel_system'")
 
@@ -190,6 +191,11 @@ if(TS_BUILD_GUI)
             Qt6::Widgets
             Qt6::Network
         )
+        if(TARGET Qt6::Multimedia AND TARGET Qt6::MultimediaWidgets)
+            target_link_libraries(travel_system PRIVATE Qt6::Multimedia Qt6::MultimediaWidgets)
+            target_compile_definitions(travel_system PRIVATE HAVE_QT_MULTIMEDIA=1)
+            message(STATUS "Qt6 Multimedia found: in-app AI MP4 video playback enabled")
+        endif()
 
         set_target_properties(travel_system PROPERTIES
             WIN32_EXECUTABLE ON

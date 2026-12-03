@@ -95,14 +95,17 @@ struct BenchmarkRow {
 };
 
 enum class AigcProvider : uint8_t {
-    PollinationsFreeAI = 0,  // 免 Key 实时 AI 扩散生图（Pollinations / FLUX）+ 运镜合成动画
-    GeminiNativeImage = 1,   // Google Gemini 原生图像生成（:generateContent IMAGE 模态）
-    ZhipuCogVideoX = 2,      // 智谱 BigModel CogVideoX 真实文生视频 MP4 API
-    ZhipuCogView = 3,        // 智谱 BigModel CogView-4 生图 API
-    DashScopeWanx = 4,       // 阿里云百炼 通义万相 Wanx 真实生图 API
-    VolcengineSeedream = 5,  // 字节火山方舟 豆包 Seedream 生图 API
-    SiliconFlowFlux = 6,     // 硅基流动 FLUX.1-schnell / Kolors 生图 API
-    OpenAICompatible = 7     // OpenAI DALL-E 3 / gpt-image-1 / 兼容中转 API
+    PollinationsFreeAI = 0,   // 免 Key 实时 AI 扩散生图 + 30fps 2.5D 实景物理动效电影
+    ZhipuCogVideoX = 1,       // 智谱 BigModel CogVideoX-Flash（官方免费真 AI 视频 MP4）
+    DashScopeWanxVideo = 2,   // 阿里云百炼 通义万相 Wanx 2.1 真 AI 视频 MP4
+    SiliconFlowWanVideo = 3,  // 硅基流动 Wan2.1 真 AI 视频 MP4
+    VolcengineSeedance = 4,   // 字节火山方舟 豆包 Seedance 真 AI 视频 MP4
+    GeminiNativeImage = 5,    // Google Gemini 原生图像生成 + 2.5D 实景动效电影
+    ZhipuCogView = 6,         // 智谱 BigModel CogView-3-Flash / CogView-4 生图
+    DashScopeWanx = 7,        // 阿里云百炼 通义万相 Wanx 生图 API
+    VolcengineSeedream = 8,   // 字节火山方舟 豆包 Seedream 生图 API
+    SiliconFlowFlux = 9,      // 硅基流动 FLUX.1-schnell 生图 API
+    OpenAICompatible = 10     // OpenAI DALL-E 3 / gpt-image-1 / 兼容中转 API
 };
 
 enum class ChatProvider : uint8_t {

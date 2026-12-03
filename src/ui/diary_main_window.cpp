@@ -6,16 +6,21 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QRegularExpression>
 #include <QSplitter>
+#include <QStyle>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <sstream>
+#include <unordered_set>
 
 #include "aigc/llm_client.h"
 #include "app_theme.h"
@@ -38,6 +43,166 @@ std::vector<std::string> splitTags(const QString& raw) {
     return tags;
 }
 
+QString makeCleanExcerpt(const std::string& content, int maxChars = 48) {
+    QString s = QString::fromStdString(content);
+    s.remove(QStringLiteral("**"));
+    s.replace('\n', ' ');
+    s = s.simplified();
+    if (s.size() > maxChars) {
+        return s.left(maxChars) + QStringLiteral("…");
+    }
+    return s;
+}
+
+QString formatArticleBodyHtml(const std::string& rawContent) {
+    QString html = QString::fromStdString(rawContent).toHtmlEscaped();
+    static const QRegularExpression kBoldRe(QStringLiteral("\\*\\*(.+?)\\*\\*"));
+    html.replace(kBoldRe, QStringLiteral("<b style='color:#0f172a;'>\\1</b>"));
+    html.replace(QStringLiteral("\n"), QStringLiteral("<br/>"));
+    return html;
+}
+
+bool matchesDiaryCategory(const DiaryEntry& e, const QString& cat) {
+    if (cat.isEmpty() || cat == QStringLiteral("全部")) return true;
+
+    QString hay = QString::fromStdString(e.destination + " " + e.title);
+    for (const auto& t : e.tags) {
+        hay += QLatin1Char(' ') + QString::fromStdString(t);
+    }
+
+    auto hasAny = [&](std::initializer_list<const char*> kws) {
+        for (const char* kw : kws) {
+            if (hay.contains(QString::fromUtf8(kw))) return true;
+        }
+        return false;
+    };
+
+    if (cat == QStringLiteral("历史古建")) {
+        return hasAny({"故宫", "颐和园", "兵马俑", "长城", "慕田峪", "平遥", "拉萨", "布达拉宫",
+                       "敦煌", "莫高窟", "南京", "历史", "古建", "遗产", "博物馆"});
+    }
+    if (cat == QStringLiteral("自然山水")) {
+        return hasAny({"黄山", "九寨沟", "张家界", "西湖", "漓江", "桂林", "大理", "洱海",
+                       "长白山", "云海", "山水", "自然", "徒步", "峡谷"});
+    }
+    if (cat == QStringLiteral("古镇水乡")) {
+        return hasAny({"乌镇", "丽江", "苏州", "平遥", "水乡", "古镇", "园林", "江南"});
+    }
+    if (cat == QStringLiteral("都市美食")) {
+        return hasAny({"成都", "重庆", "上海", "长沙", "香港", "哈尔滨", "武汉",
+                       "美食", "火锅", "夜景", "都市", "赛博", "冰雪", "小吃"});
+    }
+    if (cat == QStringLiteral("海滨海岛")) {
+        return hasAny({"鼓浪屿", "三亚", "青岛", "厦门", "香港", "海岛", "海滨", "沙滩", "看海"});
+    }
+    if (cat == QStringLiteral("名校巡礼")) {
+        return hasAny({"北京邮电大学", "清华大学", "北京大学", "武汉大学", "厦门大学", "复旦", "校园", "高校"});
+    }
+    return true;
+}
+
+QFrame* buildDiaryFeedCard(const DiaryEntry& e, bool selected) {
+    auto* card = new QFrame();
+    card->setObjectName(QStringLiteral("DiaryCard"));
+    card->setProperty("selected", selected);
+    card->setCursor(Qt::PointingHandCursor);
+    card->setStyleSheet(QStringLiteral(R"(
+        QFrame#DiaryCard {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 11px;
+        }
+        QFrame#DiaryCard:hover {
+            background: #f8fbff;
+            border: 1px solid #93c5fd;
+        }
+        QFrame#DiaryCard[selected="true"] {
+            background: #eff6ff;
+            border: 1.5px solid #2563eb;
+            border-left: 4px solid #2563eb;
+        }
+    )"));
+
+    auto* vbox = new QVBoxLayout(card);
+    vbox->setContentsMargins(13, 10, 13, 10);
+    vbox->setSpacing(6);
+
+    // Row 1: 目的地徽章 + 评分 & 热度
+    auto* topRow = new QHBoxLayout();
+    topRow->setSpacing(6);
+
+    auto* destBadge = new QLabel(QStringLiteral("📍 ") + QString::fromStdString(e.destination), card);
+    destBadge->setStyleSheet(QStringLiteral(
+        "background:#dbeafe; color:#1d4ed8; padding:2px 8px; border-radius:8px;"
+        "font-size:11px; font-weight:700; border:none;"));
+    topRow->addWidget(destBadge);
+
+    if (!e.tags.empty()) {
+        auto* tagLbl = new QLabel(QStringLiteral("#") + QString::fromStdString(e.tags.front()), card);
+        tagLbl->setStyleSheet(QStringLiteral(
+            "background:#f1f5f9; color:#475569; padding:2px 7px; border-radius:8px;"
+            "font-size:10.5px; font-weight:600; border:none;"));
+        topRow->addWidget(tagLbl);
+    }
+
+    topRow->addStretch(1);
+
+    auto* ratingLbl = new QLabel(QStringLiteral("★ %1").arg(e.averageRating(), 0, 'f', 2), card);
+    ratingLbl->setStyleSheet(QStringLiteral(
+        "color:#d97706; font-size:12px; font-weight:800; background:transparent; border:none;"));
+    topRow->addWidget(ratingLbl);
+
+    auto* viewsLbl = new QLabel(QStringLiteral("🔥 %1").arg(e.views), card);
+    viewsLbl->setObjectName(QStringLiteral("CardViewsLbl"));
+    viewsLbl->setStyleSheet(QStringLiteral(
+        "color:#64748b; font-size:11.5px; font-weight:600; background:transparent; border:none;"));
+    topRow->addWidget(viewsLbl);
+    vbox->addLayout(topRow);
+
+    // Row 2: 完整标题（自动换行，充足行高绝不裁切）
+    const QString titleStr = QString::fromStdString(e.title);
+    auto* titleLbl = new QLabel(titleStr, card);
+    titleLbl->setWordWrap(true);
+    titleLbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    titleLbl->setStyleSheet(QStringLiteral(
+        "color:#0f172a; font-size:13.5px; font-weight:800; background:transparent; border:none;"));
+    vbox->addWidget(titleLbl);
+
+    // Row 3: 单行清爽摘要（精选字数绝不右截断）
+    auto* excerptLbl = new QLabel(makeCleanExcerpt(e.content, 30), card);
+    excerptLbl->setStyleSheet(QStringLiteral(
+        "color:#64748b; font-size:11.5px; background:transparent; border:none;"));
+    vbox->addWidget(excerptLbl);
+
+    // Row 4: 作者 + 实评数 + 无损压缩徽标
+    auto* metaRow = new QHBoxLayout();
+    metaRow->setSpacing(8);
+    auto* authorLbl = new QLabel(QStringLiteral("✍️ %1  ·  💬 %2 条实评")
+                                     .arg(QString::fromStdString(e.authorName))
+                                     .arg(e.comments.size()),
+                                 card);
+    authorLbl->setStyleSheet(QStringLiteral(
+        "color:#94a3b8; font-size:11px; background:transparent; border:none;"));
+    metaRow->addWidget(authorLbl);
+    metaRow->addStretch(1);
+
+    const double ratio = e.compressionRatio();
+    const QString compTxt = (ratio < 0.99)
+                                ? QStringLiteral("%1 · 省%2%")
+                                      .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)))
+                                      .arg(static_cast<int>((1.0 - ratio) * 100.0 + 0.5))
+                                : QStringLiteral("%1 无损")
+                                      .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)));
+    auto* compLbl = new QLabel(compTxt, card);
+    compLbl->setStyleSheet(QStringLiteral(
+        "color:#6d28d9; background:#f5f3ff; padding:1px 8px; border-radius:7px;"
+        "font-size:10.5px; font-weight:600; border:none;"));
+    metaRow->addWidget(compLbl);
+    vbox->addLayout(metaRow);
+
+    return card;
+}
+
 }  // namespace
 
 DiaryMainWindow::DiaryMainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -54,6 +219,11 @@ DiaryMainWindow::DiaryMainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 DiaryMainWindow::~DiaryMainWindow() {
+#ifdef HAVE_QT_MULTIMEDIA
+    if (aigcMediaPlayer_) {
+        aigcMediaPlayer_->stop();
+    }
+#endif
     saveRepository();
 }
 
@@ -67,36 +237,38 @@ void DiaryMainWindow::setupUi() {
 
     auto* central = new QWidget(this);
     auto* rootLayout = new QVBoxLayout(central);
-    rootLayout->setContentsMargins(16, 12, 16, 12);
-    rootLayout->setSpacing(10);
+    rootLayout->setContentsMargins(16, 10, 16, 10);
+    rootLayout->setSpacing(8);
 
-    // 顶部多用户状态栏
+    // 顶部多用户状态栏（简洁紧凑）
     auto* topBar = new QHBoxLayout();
-    auto* titleLabel = new QLabel("旅游日记社区 · 无损压缩 · AIGC 旅游动画");
-    titleLabel->setStyleSheet("font-size: 18px; font-weight: 800; color: #0f172a;");
+    auto* titleLabel = new QLabel("真实游记社区 · 无损压缩 · AIGC 旅游微电影");
+    titleLabel->setStyleSheet("font-size: 17px; font-weight: 800; color: #0f172a;");
     topBar->addWidget(titleLabel);
     topBar->addStretch();
 
     topBar->addWidget(new QLabel("当前用户:"));
     userCombo_ = new QComboBox();
-    userCombo_->setMinimumWidth(190);
+    userCombo_->setMinimumWidth(196);
     userCombo_->addItems({"RobyYoung (u02)", "陈烨翔 (u01)", "林晓晴 (u03)", "周子涵 (u04)", "赵明轩 (u05)"});
     topBar->addWidget(userCombo_);
 
-    topBar->addWidget(new QLabel("个人兴趣:"));
-    interestInput_ = new QLineEdit("摄影,校园,历史");
-    interestInput_->setFixedWidth(160);
+    topBar->addWidget(new QLabel("兴趣:"));
+    interestInput_ = new QLineEdit("摄影,历史,自然");
+    interestInput_->setFixedWidth(135);
     topBar->addWidget(interestInput_);
 
-    statusBadge_ = new QLabel(QString("已加载 %1 篇压缩日记").arg(diaryService_.count()));
-    statusBadge_->setStyleSheet("background:#ede9fe; color:#6d28d9; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;");
+    statusBadge_ = new QLabel(QString("📚 %1 篇真实游记").arg(diaryService_.count()));
+    statusBadge_->setStyleSheet(
+        "background:#ede9fe; color:#6d28d9; padding:5px 12px; border-radius:12px;"
+        "font-weight:700; font-size:12px;");
     topBar->addWidget(statusBadge_);
     rootLayout->addLayout(topBar);
 
     mainTabs_ = new QTabWidget();
     mainTabs_->addTab(createCommunityTab(), "① 真实游记与游客评价");
     mainTabs_->addTab(createWriteTab(), "② 撰写游记与无损压缩");
-    mainTabs_->addTab(createAigcTab(), "③ AIGC 真 AI 旅游动画");
+    mainTabs_->addTab(createAigcTab(), "③ AIGC 旅游微电影 / 真视频");
     mainTabs_->addTab(createBenchmarkTab(), "④ 算法性能对比实验台");
     rootLayout->addWidget(mainTabs_, 1);
 
@@ -106,117 +278,232 @@ void DiaryMainWindow::setupUi() {
 QWidget* DiaryMainWindow::createCommunityTab() {
     auto* page = new QWidget();
     auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(6, 8, 6, 6);
+    layout->setSpacing(8);
 
-    // 查询与推荐控制面板
-    auto* ctrlBox = new QGroupBox("智能推荐与高效查询（杜绝 O(n) 扫描）");
-    auto* ctrlGrid = new QVBoxLayout(ctrlBox);
+    // 1. 清爽单行主搜索栏（取代原先拥挤杂乱的 14 控件双行工程面板）
+    auto* searchCard = new QFrame();
+    searchCard->setObjectName(QStringLiteral("DiarySearchBar"));
+    searchCard->setStyleSheet(QStringLiteral(
+        "QFrame#DiarySearchBar { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; }"));
+    auto* searchVBox = new QVBoxLayout(searchCard);
+    searchVBox->setContentsMargins(12, 9, 12, 9);
+    searchVBox->setSpacing(8);
 
-    auto* row1 = new QHBoxLayout();
-    row1->addWidget(new QLabel("推荐排序策略:"));
+    auto* mainRow = new QHBoxLayout();
+    mainRow->setSpacing(8);
+
+    unifiedSearchInput_ = new QLineEdit();
+    unifiedSearchInput_->setPlaceholderText("🔍 搜目的地、攻略标题或全文关键词（如：故宫 / 成都 / 西湖 / 樱花 摄影）...");
+    unifiedSearchInput_->setClearButtonEnabled(true);
+    unifiedSearchInput_->setMinimumHeight(34);
+    connect(unifiedSearchInput_, &QLineEdit::returnPressed, this, &DiaryMainWindow::onUnifiedSearch);
+    mainRow->addWidget(unifiedSearchInput_, 1);
+
     sortModeCombo_ = new QComboBox();
-    sortModeCombo_->addItems({"按热度 (浏览量)", "按评分 (均分)", "按个人兴趣+热度+评分综合"});
-    row1->addWidget(sortModeCombo_);
+    sortModeCombo_->addItems({"热度最高", "评分最高", "兴趣推荐"});
+    sortModeCombo_->setFixedWidth(134);
+    sortModeCombo_->setMinimumHeight(34);
+    connect(sortModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { onRefreshRecommend(); });
+    mainRow->addWidget(sortModeCombo_);
 
-    row1->addWidget(new QLabel("Top-K:"));
+    auto* searchBtn = new QPushButton("搜索");
+    searchBtn->setMinimumHeight(34);
+    searchBtn->setCursor(Qt::PointingHandCursor);
+    connect(searchBtn, &QPushButton::clicked, this, &DiaryMainWindow::onUnifiedSearch);
+    mainRow->addWidget(searchBtn);
+
+    auto* resetBtn = new QPushButton("重置");
+    resetBtn->setProperty("role", "secondary");
+    resetBtn->setMinimumHeight(34);
+    resetBtn->setCursor(Qt::PointingHandCursor);
+    connect(resetBtn, &QPushButton::clicked, this, [this]() {
+        unifiedSearchInput_->clear();
+        activeCategory_ = QStringLiteral("全部");
+        updateCategoryPillStyles();
+        onRefreshRecommend();
+    });
+    mainRow->addWidget(resetBtn);
+
+    advToggleBtn_ = new QPushButton("⚙ 高级算法检索");
+    advToggleBtn_->setProperty("role", "secondary");
+    advToggleBtn_->setCheckable(true);
+    advToggleBtn_->setMinimumHeight(34);
+    advToggleBtn_->setCursor(Qt::PointingHandCursor);
+    mainRow->addWidget(advToggleBtn_);
+    searchVBox->addLayout(mainRow);
+
+    // 可折叠的高级算法检索抽屉（默认收起保持界面清爽，展开后完整支持课程所有自研索引算法！）
+    advSearchDrawer_ = new QFrame();
+    advSearchDrawer_->setObjectName(QStringLiteral("AdvSearchDrawer"));
+    advSearchDrawer_->setStyleSheet(QStringLiteral(
+        "QFrame#AdvSearchDrawer { background:#f8fafc; border:1px dashed #cbd5e1; border-radius:9px; }"));
+    advSearchDrawer_->setVisible(false);
+    auto* advLayout = new QVBoxLayout(advSearchDrawer_);
+    advLayout->setContentsMargins(10, 8, 10, 8);
+    advLayout->setSpacing(6);
+
+    auto* advRow1 = new QHBoxLayout();
+    advRow1->setSpacing(7);
+    advRow1->addWidget(new QLabel("Top-K 数量:"));
     topKSpin_ = new QSpinBox();
     topKSpin_->setRange(1, 50);
-    topKSpin_->setValue(10);
-    row1->addWidget(topKSpin_);
+    topKSpin_->setValue(30);
+    topKSpin_->setFixedWidth(68);
+    advRow1->addWidget(topKSpin_);
 
     auto* recBtn = new QPushButton("最小堆 Top-K 推荐");
     connect(recBtn, &QPushButton::clicked, this, &DiaryMainWindow::onRefreshRecommend);
-    row1->addWidget(recBtn);
+    advRow1->addWidget(recBtn);
 
-    row1->addSpacing(16);
-    row1->addWidget(new QLabel("目的地查询:"));
+    advRow1->addSpacing(10);
+    advRow1->addWidget(new QLabel("目的地桶查:"));
     destSearchInput_ = new QLineEdit();
-    destSearchInput_->setPlaceholderText("如：北京邮电大学 / 故宫博物院 / 杭州西湖");
-    row1->addWidget(destSearchInput_, 1);
+    destSearchInput_->setPlaceholderText("如：成都 / 故宫博物院 / 杭州西湖");
+    advRow1->addWidget(destSearchInput_, 1);
     auto* destBtn = new QPushButton("按目的地查");
     connect(destBtn, &QPushButton::clicked, this, &DiaryMainWindow::onSearchDestination);
-    row1->addWidget(destBtn);
-    ctrlGrid->addLayout(row1);
+    advRow1->addWidget(destBtn);
+    advLayout->addLayout(advRow1);
 
-    auto* row2 = new QHBoxLayout();
-    row2->addWidget(new QLabel("精确标题查:"));
+    auto* advRow2 = new QHBoxLayout();
+    advRow2->setSpacing(7);
+    advRow2->addWidget(new QLabel("精确标题:"));
     exactTitleInput_ = new QLineEdit();
-    exactTitleInput_->setPlaceholderText("输入完整日记标题");
-    row2->addWidget(exactTitleInput_, 1);
+    exactTitleInput_->setPlaceholderText("输入完整游记标题");
+    advRow2->addWidget(exactTitleInput_, 1);
     exactAlgoCombo_ = new QComboBox();
     exactAlgoCombo_->addItems({"HashTable O(1)", "SkipList O(log n)"});
-    row2->addWidget(exactAlgoCombo_);
+    advRow2->addWidget(exactAlgoCombo_);
     auto* exactBtn = new QPushButton("精确查询");
     connect(exactBtn, &QPushButton::clicked, this, &DiaryMainWindow::onExactTitleSearch);
-    row2->addWidget(exactBtn);
+    advRow2->addWidget(exactBtn);
 
-    row2->addSpacing(12);
-    row2->addWidget(new QLabel("全文检索:"));
+    advRow2->addSpacing(10);
+    advRow2->addWidget(new QLabel("全文算法:"));
     fullTextInput_ = new QLineEdit();
-    fullTextInput_->setPlaceholderText("支持多关键词空格分隔，如：银杏 摄影");
-    row2->addWidget(fullTextInput_, 1);
+    fullTextInput_->setPlaceholderText("多词空格分隔，如：银杏 摄影");
+    advRow2->addWidget(fullTextInput_, 1);
     fullTextAlgoCombo_ = new QComboBox();
     fullTextAlgoCombo_->addItems({"倒排索引 (HashTable)", "KMP", "Boyer-Moore", "AC自动机"});
-    row2->addWidget(fullTextAlgoCombo_);
+    advRow2->addWidget(fullTextAlgoCombo_);
     auto* ftBtn = new QPushButton("全文检索");
     connect(ftBtn, &QPushButton::clicked, this, &DiaryMainWindow::onFullTextSearch);
-    row2->addWidget(ftBtn);
-    ctrlGrid->addLayout(row2);
+    advRow2->addWidget(ftBtn);
+    advLayout->addLayout(advRow2);
 
-    searchStatsLabel_ = new QLabel("就绪：点击表格条目可阅读详情（自动增加浏览量热度）并评分。");
-    searchStatsLabel_->setStyleSheet("color: #475569; padding-top: 2px;");
-    ctrlGrid->addWidget(searchStatsLabel_);
+    connect(advToggleBtn_, &QPushButton::toggled, advSearchDrawer_, &QWidget::setVisible);
+    searchVBox->addWidget(advSearchDrawer_);
+    layout->addWidget(searchCard);
 
-    layout->addWidget(ctrlBox);
+    // 2. 分类筛选胶囊栏 + 精简状态提示
+    auto* pillRow = new QHBoxLayout();
+    pillRow->setSpacing(7);
+    const QStringList categories = {
+        QStringLiteral("全部"),     QStringLiteral("历史古建"), QStringLiteral("自然山水"),
+        QStringLiteral("古镇水乡"), QStringLiteral("都市美食"), QStringLiteral("海滨海岛"),
+        QStringLiteral("名校巡礼")
+    };
+    categoryPills_.clear();
+    for (const QString& cat : categories) {
+        auto* pill = new QPushButton(cat);
+        pill->setObjectName(QStringLiteral("CategoryPill"));
+        pill->setProperty("catKey", cat);
+        pill->setCursor(Qt::PointingHandCursor);
+        pill->setFixedHeight(28);
+        connect(pill, &QPushButton::clicked, this, [this, cat]() { onCategoryPillClicked(cat); });
+        pillRow->addWidget(pill);
+        categoryPills_.push_back(pill);
+    }
+    pillRow->addStretch(1);
 
-    // 下方左右分栏：左侧日记列表，右侧详情与评分
+    searchStatsLabel_ = new QLabel("共 30 篇精选游记 · 点击左侧卡片阅读全文");
+    searchStatsLabel_->setStyleSheet("color:#64748b; font-size:12px; font-weight:600;");
+    pillRow->addWidget(searchStatsLabel_);
+    layout->addLayout(pillRow);
+    updateCategoryPillStyles();
+
+    // 3. 主内容双栏：左侧现代游记卡片流，右侧杂志式正文阅读与真实点评
     auto* splitter = new QSplitter(Qt::Horizontal);
+    splitter->setHandleWidth(6);
 
-    diaryTable_ = new QTableWidget(0, 7);
-    diaryTable_->setHorizontalHeaderLabels({"ID", "日记标题", "目的地", "作者", "热度", "评分", "压缩方式/大小"});
-    diaryTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    diaryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    diaryTable_->setColumnWidth(0, 38);
-    diaryTable_->setColumnWidth(2, 88);
-    diaryTable_->setColumnWidth(3, 82);
-    diaryTable_->setColumnWidth(4, 58);
-    diaryTable_->setColumnWidth(5, 56);
-    diaryTable_->setColumnWidth(6, 132);
-    diaryTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    diaryTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    diaryTable_->setAlternatingRowColors(true);
-    diaryTable_->setShowGrid(false);
-    diaryTable_->verticalHeader()->setVisible(false);
-    diaryTable_->verticalHeader()->setDefaultSectionSize(38);
-    connect(diaryTable_, &QTableWidget::cellClicked, this, &DiaryMainWindow::onDiarySelected);
-    splitter->addWidget(diaryTable_);
+    diaryFeedList_ = new QListWidget();
+    diaryFeedList_->setObjectName(QStringLiteral("DiaryFeed"));
+    diaryFeedList_->setFrameShape(QFrame::NoFrame);
+    diaryFeedList_->setSpacing(4);
+    diaryFeedList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    diaryFeedList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    diaryFeedList_->setStyleSheet(QStringLiteral(R"(
+        QListWidget#DiaryFeed {
+            background: transparent;
+            border: none;
+            outline: none;
+        }
+        QListWidget#DiaryFeed::item {
+            background: transparent;
+            border: none;
+            padding: 2px 4px 2px 0px;
+        }
+        QListWidget#DiaryFeed::item:selected {
+            background: transparent;
+        }
+    )"));
+    connect(diaryFeedList_, &QListWidget::currentRowChanged, this, &DiaryMainWindow::onDiaryRowChanged);
+    splitter->addWidget(diaryFeedList_);
 
     auto* rightPanel = new QWidget();
     auto* rightLayout = new QVBoxLayout(rightPanel);
     rightLayout->setContentsMargins(6, 0, 0, 0);
+    rightLayout->setSpacing(8);
 
     detailBrowser_ = new QTextBrowser();
-    detailBrowser_->setPlaceholderText("点击左侧任意旅游日记查看全文、标签与压缩统计...");
+    detailBrowser_->setPlaceholderText("点击左侧任意旅游攻略卡片查看完整路线、避坑建议与真实游客评价...");
+    detailBrowser_->setStyleSheet(QStringLiteral(
+        "QTextBrowser { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:6px; }"));
     rightLayout->addWidget(detailBrowser_, 1);
 
     auto* rateBar = new QHBoxLayout();
+    rateBar->setSpacing(7);
     commentInput_ = new QLineEdit();
     commentInput_->setPlaceholderText("写下你的真实游览评价或避坑建议（可选）...");
+    commentInput_->setMinimumHeight(34);
     rateBar->addWidget(commentInput_, 1);
     rateBar->addWidget(new QLabel("评分:"));
     rateSpin_ = new QDoubleSpinBox();
     rateSpin_->setRange(1.0, 5.0);
     rateSpin_->setSingleStep(0.5);
     rateSpin_->setValue(5.0);
+    rateSpin_->setMinimumHeight(34);
     rateBar->addWidget(rateSpin_);
-    auto* rateBtn = new QPushButton("发表评价与评分");
+    auto* rateBtn = new QPushButton("发表评价");
+    rateBtn->setMinimumHeight(34);
+    rateBtn->setCursor(Qt::PointingHandCursor);
     connect(rateBtn, &QPushButton::clicked, this, &DiaryMainWindow::onSubmitRating);
     connect(commentInput_, &QLineEdit::returnPressed, this, &DiaryMainWindow::onSubmitRating);
     rateBar->addWidget(rateBtn);
+
+    auto* toCinemaBtn = new QPushButton("🎬 拍成 AI 电影");
+    toCinemaBtn->setProperty("role", "purple");
+    toCinemaBtn->setMinimumHeight(34);
+    toCinemaBtn->setCursor(Qt::PointingHandCursor);
+    connect(toCinemaBtn, &QPushButton::clicked, this, [this]() {
+        if (selectedDiaryId_ < 0 || !aigcDiaryCombo_ || !mainTabs_) return;
+        for (int i = 0; i < aigcDiaryCombo_->count(); ++i) {
+            if (aigcDiaryCombo_->itemData(i).toInt() == selectedDiaryId_) {
+                aigcDiaryCombo_->setCurrentIndex(i);
+                break;
+            }
+        }
+        mainTabs_->setCurrentIndex(2);
+        onGenerateAigc();
+    });
+    rateBar->addWidget(toCinemaBtn);
     rightLayout->addLayout(rateBar);
 
     splitter->addWidget(rightPanel);
-    splitter->setStretchFactor(0, 3);
-    splitter->setStretchFactor(1, 2);
+    splitter->setStretchFactor(0, 4);
+    splitter->setStretchFactor(1, 5);
     layout->addWidget(splitter, 1);
 
     return page;
@@ -290,7 +577,7 @@ QWidget* DiaryMainWindow::createAigcTab() {
     auto* layout = new QVBoxLayout(page);
     layout->setSpacing(8);
 
-    auto* ctrlBox = new QGroupBox("真 AI 视觉大模型配置（自动识别 Gemini / 智谱 / 通义万相 / 豆包 / FLUX / OpenAI · 自动同步对话页密钥）");
+    auto* ctrlBox = new QGroupBox("AI 旅游电影与云端真视频引擎（支持 4 大云端真视频 MP4 + 30fps 2.5D 实景动态天气电影 · 自动识别接口）");
     auto* ctrlVBox = new QVBoxLayout(ctrlBox);
     ctrlVBox->setSpacing(7);
 
@@ -306,37 +593,37 @@ QWidget* DiaryMainWindow::createAigcTab() {
     aigcStyleCombo_->addItems({"新海诚/宫崎骏动画风", "电影胶片写实风", "中国水墨丹青风", "赛博朋克光影风"});
     row1->addWidget(aigcStyleCombo_, 1);
 
-    aigcDetectBadge_ = new QLabel("✦ 免 Key 实时 AI 扩散生图就绪");
+    aigcDetectBadge_ = new QLabel("✦ 30fps 2.5D 实景电影就绪");
     aigcDetectBadge_->setStyleSheet(
         "background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:4px 11px;"
         "border-radius:11px; font-size:11.5px; font-weight:700;");
     row1->addWidget(aigcDetectBadge_);
     ctrlVBox->addLayout(row1);
 
-    // 第二行：视觉引擎 + 视觉大模型下拉选择（可编辑）+ 拉取可用模型 + 生成动画主按钮
+    // 第二行：视觉引擎（含 4 大云端真视频引擎）+ 模型选择 + 拉取模型 + 生成按钮
     auto* row2 = new QHBoxLayout();
     row2->setSpacing(8);
-    row2->addWidget(new QLabel("视觉引擎:"));
+    row2->addWidget(new QLabel("动画引擎:"));
     aigcProviderCombo_ = new QComboBox();
     for (int p = 0; p <= static_cast<int>(AigcProvider::OpenAICompatible); ++p) {
         const auto prov = static_cast<AigcProvider>(p);
         aigcProviderCombo_->addItem(aigc::LlmClient::aigcProviderDisplayName(prov), p);
     }
-    aigcProviderCombo_->setMinimumWidth(215);
+    aigcProviderCombo_->setMinimumWidth(250);
     row2->addWidget(aigcProviderCombo_);
 
-    row2->addWidget(new QLabel("视觉大模型:"));
+    row2->addWidget(new QLabel("大模型:"));
     aigcModelCombo_ = new QComboBox();
     aigcModelCombo_->setEditable(true);
-    aigcModelCombo_->setMinimumWidth(220);
+    aigcModelCombo_->setMinimumWidth(205);
     row2->addWidget(aigcModelCombo_, 1);
 
-    aigcPullModelsBtn_ = new QPushButton("拉取可用模型");
+    aigcPullModelsBtn_ = new QPushButton("拉取模型");
     aigcPullModelsBtn_->setProperty("role", "accent");
     aigcPullModelsBtn_->setCursor(Qt::PointingHandCursor);
     row2->addWidget(aigcPullModelsBtn_);
 
-    generateBtn_ = new QPushButton("生成真实 AI 旅游动画");
+    generateBtn_ = new QPushButton("🎬 生成 AI 旅游电影");
     generateBtn_->setProperty("role", "purple");
     generateBtn_->setMinimumHeight(34);
     generateBtn_->setCursor(Qt::PointingHandCursor);
@@ -344,18 +631,18 @@ QWidget* DiaryMainWindow::createAigcTab() {
     row2->addWidget(generateBtn_);
     ctrlVBox->addLayout(row2);
 
-    // 第三行：接口地址 + API Key（支持粘贴后自动识别厂商与模型）+ 显示密钥开关
+    // 第三行：接口地址 + API Key（自动智能识别云端真视频 / 生图平台）
     auto* row3 = new QHBoxLayout();
     row3->setSpacing(8);
     row3->addWidget(new QLabel("接口地址:"));
     aigcBaseUrlInput_ = new QLineEdit();
-    aigcBaseUrlInput_->setPlaceholderText("留空使用官方默认地址；粘贴代理/中转 Base URL 将自动识别引擎");
+    aigcBaseUrlInput_->setPlaceholderText("留空使用官方默认地址；粘贴中转 Base URL 将自动识别引擎");
     row3->addWidget(aigcBaseUrlInput_, 2);
 
     row3->addWidget(new QLabel("API Key:"));
     aigcApiKeyInput_ = new QLineEdit();
     aigcApiKeyInput_->setEchoMode(QLineEdit::Password);
-    aigcApiKeyInput_->setPlaceholderText("免Key模式留空；粘贴 Gemini (AIza...) / 智谱 / 硅基流动 / OpenAI Key 将自动识别");
+    aigcApiKeyInput_->setPlaceholderText("免Key模式留空；填智谱 Key 可免费生成 CogVideoX 真视频 MP4，支持通义万相/硅基流动/豆包/Gemini");
     row3->addWidget(aigcApiKeyInput_, 2);
 
     auto* showAigcKeyChk = new QCheckBox("显示");
@@ -378,7 +665,6 @@ QWidget* DiaryMainWindow::createAigcTab() {
                 refreshModelsForProvider(prov);
             });
 
-    // 实时智能识别：用户输入/粘贴 API Key 或 Base URL 时自动判定对应视觉平台并切换大模型清单
     auto runSmartDetect = [this, refreshModelsForProvider]() {
         AigcProvider detected = AigcProvider::PollinationsFreeAI;
         QString reason;
@@ -399,7 +685,6 @@ QWidget* DiaryMainWindow::createAigcTab() {
     connect(aigcApiKeyInput_, &QLineEdit::textChanged, this, runSmartDetect);
     connect(aigcBaseUrlInput_, &QLineEdit::editingFinished, this, runSmartDetect);
 
-    // 在线拉取可用视觉大模型列表
     connect(aigcPullModelsBtn_, &QPushButton::clicked, this, [this]() {
         const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
         aigcPullModelsBtn_->setEnabled(false);
@@ -424,13 +709,14 @@ QWidget* DiaryMainWindow::createAigcTab() {
         }
     });
 
-    // 初始化默认模型清单并自动同步本地已保存的密钥（例如对话页已保存的 Gemini Key）
     refreshModelsForProvider(AigcProvider::PollinationsFreeAI);
     syncAigcConfigFromSaved();
 
     auto* statusRow = new QHBoxLayout();
-    aigcProviderLabel_ = new QLabel("就绪：选择一篇游记，点击「生成真实 AI 旅游动画」将实时调用 AI 模型逐幕绘制高清场景并合成运镜动画。");
-    aigcProviderLabel_->setStyleSheet("color:#334155; font-weight:600;");
+    aigcProviderLabel_ = new QLabel(
+        "就绪：免Key模式使用 30fps 2.5D 实景动态天气电影；填智谱/通义万相/硅基流动/豆包 Key 可直出云端真 AI 视频 MP4 并在下方影院循环播放。");
+    aigcProviderLabel_->setStyleSheet("color:#334155; font-weight:600; font-size:12px;");
+    aigcProviderLabel_->setMaximumHeight(24);
     statusRow->addWidget(aigcProviderLabel_, 1);
 
     aigcProgressBar_ = new QProgressBar();
@@ -444,27 +730,58 @@ QWidget* DiaryMainWindow::createAigcTab() {
     layout->addWidget(ctrlBox);
 
     auto* contentRow = new QHBoxLayout();
+    contentRow->setSpacing(12);
 
+    // 左侧：内置影院级双模播放器（Page 0 = 30fps 2.5D 物理动效电影；Page 1 = 内置 Qt6 硬件解码真 MP4 影院）
     auto* leftCol = new QVBoxLayout();
-    aigcCanvasLabel_ = new QLabel("点击上方「生成真实 AI 旅游动画」\n将实时调用扩散模型绘制 4 幕高清景区画面并播放 25fps 运镜动画");
-    aigcCanvasLabel_->setFixedSize(760, 420);
+    leftCol->setSpacing(8);
+
+    aigcPlayerStack_ = new QStackedWidget();
+    aigcPlayerStack_->setFixedSize(760, 428);
+    aigcPlayerStack_->setStyleSheet(
+        "QStackedWidget { background:#050810; border-radius:12px; border:2px solid #1e293b; }");
+    applyCardShadow(aigcPlayerStack_, 22, 5, 28);
+
+    aigcCanvasLabel_ = new QLabel(
+        "🎬 点击上方「生成 AI 旅游电影」\n\n"
+        "• 免Key模式：AI 扩散实景 + 30fps 2.5D 动态天气物理（飘雪/水波/落樱/云海丁达尔光）+ 2.35:1 电影画幅\n"
+        "• 真视频模式：选择 🎬 智谱 CogVideoX-Flash（官方免费）等 4 大云端引擎直出神经渲染 MP4 并在本框循环播放");
     aigcCanvasLabel_->setAlignment(Qt::AlignCenter);
-    aigcCanvasLabel_->setStyleSheet("background:#0b1324; color:#cbd5e1; border-radius:14px; font-size:14px; border:2px solid #1e293b;");
-    applyCardShadow(aigcCanvasLabel_, 22, 5, 28);
-    leftCol->addWidget(aigcCanvasLabel_);
+    aigcCanvasLabel_->setWordWrap(true);
+    aigcCanvasLabel_->setStyleSheet(
+        "background:#050810; color:#cbd5e1; border:none; font-size:13px; padding:0px;");
+    aigcPlayerStack_->addWidget(aigcCanvasLabel_);
+
+#ifdef HAVE_QT_MULTIMEDIA
+    aigcVideoWidget_ = new QVideoWidget();
+    aigcVideoWidget_->setStyleSheet("background:#050810;");
+    aigcPlayerStack_->addWidget(aigcVideoWidget_);
+
+    aigcMediaPlayer_ = new QMediaPlayer(this);
+    aigcAudioOutput_ = new QAudioOutput(this);
+    aigcAudioOutput_->setVolume(0.7f);
+    aigcMediaPlayer_->setAudioOutput(aigcAudioOutput_);
+    aigcMediaPlayer_->setVideoOutput(aigcVideoWidget_);
+    aigcMediaPlayer_->setLoops(QMediaPlayer::Infinite);
+#endif
+
+    leftCol->addWidget(aigcPlayerStack_);
 
     auto* playRow = new QHBoxLayout();
-    playPauseBtn_ = new QPushButton("播放 / 暂停");
+    playPauseBtn_ = new QPushButton("暂停播放");
     playPauseBtn_->setEnabled(false);
+    playPauseBtn_->setCursor(Qt::PointingHandCursor);
     connect(playPauseBtn_, &QPushButton::clicked, this, &DiaryMainWindow::onTogglePlayAigc);
 
-    auto* exportBtn = new QPushButton("导出 AI 动画 (MP4 / 高清帧)");
+    auto* exportBtn = new QPushButton("导出 24fps 高清视频 (MP4 / AVI)");
     exportBtn->setProperty("role", "accent");
+    exportBtn->setCursor(Qt::PointingHandCursor);
     connect(exportBtn, &QPushButton::clicked, this, &DiaryMainWindow::onExportAigc);
 
-    openVideoBtn_ = new QPushButton("播放 CogVideoX 真实 MP4");
+    openVideoBtn_ = new QPushButton("外部播放器打开 MP4");
     openVideoBtn_->setProperty("role", "secondary");
     openVideoBtn_->setVisible(false);
+    openVideoBtn_->setCursor(Qt::PointingHandCursor);
     connect(openVideoBtn_, &QPushButton::clicked, this, [this]() {
         if (!currentAnim_.exportedVideoPath.empty()) {
             QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(currentAnim_.exportedVideoPath)));
@@ -478,17 +795,19 @@ QWidget* DiaryMainWindow::createAigcTab() {
     leftCol->addLayout(playRow);
     contentRow->addLayout(leftCol);
 
-    auto* rightBox = new QGroupBox("AI 分镜画面与提示词（点击切换分镜）");
+    auto* rightBox = new QGroupBox("电影分镜脚本与镜头切换");
     auto* rightLayout = new QVBoxLayout(rightBox);
     storyboardList_ = new QListWidget();
     storyboardList_->setWordWrap(true);
     storyboardList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    storyboardList_->setSpacing(4);
+    storyboardList_->setSpacing(5);
     connect(storyboardList_, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < static_cast<int>(currentAnim_.frames.size()) && row != animFrameIdx_) {
-            animFrameIdx_ = row;
-            animFrameProgress_ = 0.0;
-            onAigcTick();
+            if (!currentAnim_.hasRealVideo) {
+                animFrameIdx_ = row;
+                animFrameProgress_ = 0.0;
+                onAigcTick();
+            }
         }
     });
     rightLayout->addWidget(storyboardList_);
@@ -497,7 +816,7 @@ QWidget* DiaryMainWindow::createAigcTab() {
     layout->addLayout(contentRow, 1);
 
     animTimer_ = new QTimer(this);
-    animTimer_->setInterval(40);  // 25 FPS 流畅运镜
+    animTimer_->setInterval(33);  // 30 FPS 丝滑子像素电影帧率
     connect(animTimer_, &QTimer::timeout, this, &DiaryMainWindow::onAigcTick);
 
     return page;
@@ -526,31 +845,47 @@ QWidget* DiaryMainWindow::createBenchmarkTab() {
     return page;
 }
 
-void DiaryMainWindow::populateDiaryTable(const std::vector<DiaryEntry>& entries) {
+void DiaryMainWindow::updateCategoryPillStyles() {
+    for (QPushButton* pill : categoryPills_) {
+        const bool active = (pill->property("catKey").toString() == activeCategory_);
+        if (active) {
+            pill->setStyleSheet(QStringLiteral(
+                "QPushButton#CategoryPill { background:#2563eb; color:#ffffff; border:none;"
+                "border-radius:14px; padding:0px 13px; font-size:12px; font-weight:700; }"));
+        } else {
+            pill->setStyleSheet(QStringLiteral(
+                "QPushButton#CategoryPill { background:#ffffff; color:#334155; border:1px solid #cbd5e1;"
+                "border-radius:14px; padding:0px 13px; font-size:12px; font-weight:600; }"
+                "QPushButton#CategoryPill:hover { background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; }"));
+        }
+    }
+}
+
+void DiaryMainWindow::populateDiaryFeed(const std::vector<DiaryEntry>& entries) {
     currentDisplayed_ = entries;
-    diaryTable_->setRowCount(static_cast<int>(entries.size()));
+    const QSignalBlocker blocker(diaryFeedList_);
+    diaryFeedList_->clear();
+
     for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
         const auto& e = entries[static_cast<size_t>(i)];
-        diaryTable_->setItem(i, 0, new QTableWidgetItem(QString::number(e.id)));
-        diaryTable_->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(e.title)));
-        diaryTable_->setItem(i, 2, new QTableWidgetItem(QString::fromStdString(e.destination)));
-        diaryTable_->setItem(i, 3, new QTableWidgetItem(QString::fromStdString(e.authorName)));
-        diaryTable_->setItem(i, 4, new QTableWidgetItem(QString::number(e.views)));
-        diaryTable_->setItem(i, 5, new QTableWidgetItem(QString::number(e.averageRating(), 'f', 2)));
-        QString compStr = QString("%1 (%2B / %3B)")
-                              .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)))
-                              .arg(e.compressedContentBytes)
-                              .arg(e.originalContentBytes);
-        diaryTable_->setItem(i, 6, new QTableWidgetItem(compStr));
+        auto* item = new QListWidgetItem();
+        QFrame* card = buildDiaryFeedCard(e, i == 0);
+        const int cardH = (QString::fromStdString(e.title).size() > 16) ? 136 : 114;
+        item->setSizeHint(QSize(0, cardH));
+        diaryFeedList_->addItem(item);
+        diaryFeedList_->setItemWidget(item, card);
     }
-    diaryTable_->resizeColumnToContents(0);
-    diaryTable_->resizeColumnToContents(4);
-    diaryTable_->resizeColumnToContents(5);
-    statusBadge_->setText(QString("已加载 %1 篇压缩日记").arg(diaryService_.count()));
+
+    statusBadge_->setText(QString("📚 %1 篇真实游记").arg(diaryService_.count()));
     if (!entries.empty()) {
-        diaryTable_->selectRow(0);
+        diaryFeedList_->setCurrentRow(0);
         selectedDiaryId_ = entries[0].id;
         showDiaryDetail(entries[0]);
+    } else {
+        selectedDiaryId_ = -1;
+        detailBrowser_->setHtml(
+            QStringLiteral("<div style='padding:28px;color:#64748b;font-size:14px;text-align:center;'>"
+                           "未找到匹配的游记攻略，试试点击「重置」或切换上方分类标签。</div>"));
     }
 }
 
@@ -558,33 +893,35 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
     QString tagsHtml;
     for (const auto& t : e.tags) {
         tagsHtml += QString("<span style='background:#e0f2fe;color:#0369a1;padding:3px 9px;border-radius:10px;font-size:12px;font-weight:600;'>#%1</span>&nbsp;")
-                        .arg(QString::fromStdString(t));
+                        .arg(QString::fromStdString(t).toHtmlEscaped());
     }
     QString mediaHtml;
     if (!e.imagePaths.empty() || !e.videoPaths.empty()) {
         mediaHtml = "<div style='background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-top:12px;'>"
                     "<b style='color:#0f172a;'>多媒体附件</b><br/>";
         for (const auto& img : e.imagePaths) {
-            mediaHtml += QString("<span style='color:#334155;'>📷 %1</span><br/>").arg(QString::fromStdString(img));
+            mediaHtml += QString("<span style='color:#334155;'>📷 %1</span><br/>")
+                             .arg(QString::fromStdString(img).toHtmlEscaped());
         }
         for (const auto& vid : e.videoPaths) {
-            mediaHtml += QString("<span style='color:#334155;'>🎬 %1</span><br/>").arg(QString::fromStdString(vid));
+            mediaHtml += QString("<span style='color:#334155;'>🎬 %1</span><br/>")
+                             .arg(QString::fromStdString(vid).toHtmlEscaped());
         }
         mediaHtml += "</div>";
     }
 
     QString commentsHtml;
     if (!e.comments.empty()) {
-        commentsHtml = "<p style='margin-top:14px;margin-bottom:6px;font-size:14px;font-weight:bold;color:#0f172a;'>"
+        commentsHtml = "<p style='margin-top:16px;margin-bottom:8px;font-size:14px;font-weight:bold;color:#0f172a;'>"
                        "💬 真实游客评价与避坑点评（" + QString::number(e.comments.size()) + " 条）</p>";
         for (const auto& c : e.comments) {
             commentsHtml += QString(
-                "<table width='100%' cellspacing='0' cellpadding='8' bgcolor='#ffffff' style='border:1px solid #e2e8f0;margin-bottom:6px;'>"
+                "<table width='100%' cellspacing='0' cellpadding='9' bgcolor='#f8fafc' style='border:1px solid #e2e8f0;margin-bottom:7px;'>"
                 "<tr><td>"
                 "<span style='font-weight:bold;color:#1e3a8a;'>%1</span> "
                 "<span style='color:#d97706;font-weight:bold;'>★ %2</span> "
                 "<span style='font-size:11px;color:#64748b;'>· %3 · %4</span><br/>"
-                "<span style='font-size:13px;color:#334155;'>%5</span>"
+                "<span style='font-size:13px;color:#334155;line-height:1.6;'>%5</span>"
                 "</td></tr></table>")
                 .arg(QString::fromStdString(c.author).toHtmlEscaped())
                 .arg(QString::number(c.rating, 'f', 1))
@@ -601,29 +938,29 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
     QString html = QString(
         "<table width='100%' cellspacing='0' cellpadding='14' bgcolor='#1e3a8a'>"
         "<tr><td>"
-        "<span style='font-size:11px;color:#bfdbfe;'>📍 %2 &nbsp;·&nbsp; ✍️ %3 &nbsp;·&nbsp; 📰 %15</span><br/>"
+        "<span style='font-size:11.5px;color:#bfdbfe;'>📍 %2 &nbsp;·&nbsp; ✍️ %3 &nbsp;·&nbsp; 📰 %15</span><br/>"
         "<span style='font-size:17px;font-weight:bold;color:#ffffff;'>%1</span><br/>"
         "<span style='font-size:12px;color:#e0f2fe;'>🔥 热度 <b>%4</b> &nbsp;&nbsp;|&nbsp;&nbsp; ⭐ 评分 <b>%5</b>（%6 人评）</span>"
         "</td></tr></table>"
         "<p style='margin-top:10px;margin-bottom:10px;'>%7</p>"
-        "<table width='100%' cellspacing='0' cellpadding='12' bgcolor='#f8fafc'>"
-        "<tr><td style='line-height:1.8;font-size:13.5px;color:#1e293b;'>%8</td></tr></table>"
+        "<table width='100%' cellspacing='0' cellpadding='14' bgcolor='#f8fafc'>"
+        "<tr><td style='line-height:1.85;font-size:13.5px;color:#1e293b;'>%8</td></tr></table>"
         "%9"
         "%16"
-        "<p style='margin-top:12px;font-size:12px;color:#334155;'>"
-        "<b>📦 无损压缩存储：%10</b>（%11 B → %12 B，压缩比 %13%）</p>"
+        "<p style='margin-top:12px;font-size:12px;color:#475569;'>"
+        "<b>📦 自研无损压缩存档：%10</b>（%11 B → %12 B，压缩比 %13%）</p>"
         "<table width='100%' cellspacing='0' cellpadding='0' bgcolor='#e2e8f0'>"
-        "<tr><td width='%14%' bgcolor='#2563eb' height='8'></td><td height='8'></td></tr>"
+        "<tr><td width='%14%' bgcolor='#2563eb' height='7'></td><td height='7'></td></tr>"
         "</table>"
     )
-        .arg(QString::fromStdString(e.title))
-        .arg(QString::fromStdString(e.destination))
-        .arg(QString::fromStdString(e.authorName))
+        .arg(QString::fromStdString(e.title).toHtmlEscaped())
+        .arg(QString::fromStdString(e.destination).toHtmlEscaped())
+        .arg(QString::fromStdString(e.authorName).toHtmlEscaped())
         .arg(e.views)
         .arg(QString::number(e.averageRating(), 'f', 2))
         .arg(e.ratingCount)
         .arg(tagsHtml)
-        .arg(QString::fromStdString(e.content).toHtmlEscaped().replace("\n", "<br/>"))
+        .arg(formatArticleBodyHtml(e.content))
         .arg(mediaHtml)
         .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)))
         .arg(e.originalContentBytes)
@@ -639,11 +976,67 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
 void DiaryMainWindow::onRefreshRecommend() {
     auto mode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
     auto interests = splitTags(interestInput_->text());
-    auto list = diaryService_.recommendTopK(static_cast<size_t>(topKSpin_->value()), mode, interests);
-    populateDiaryTable(list);
-    searchStatsLabel_->setText(QString("最小堆 Top-%1 推荐完成（无需全排序），共展示 %2 篇日记。")
-                                   .arg(topKSpin_->value())
-                                   .arg(list.size()));
+    const size_t k = static_cast<size_t>(topKSpin_ ? topKSpin_->value() : 30);
+    auto list = diaryService_.recommendTopK(std::max(k, diaryService_.count()), mode, interests);
+
+    std::vector<DiaryEntry> filtered;
+    for (const auto& e : list) {
+        if (matchesDiaryCategory(e, activeCategory_)) {
+            filtered.push_back(e);
+            if (filtered.size() >= k) break;
+        }
+    }
+    populateDiaryFeed(filtered);
+    searchStatsLabel_->setText(QString("分类「%1」· 展示 %2 / %3 篇精选游记")
+                                   .arg(activeCategory_)
+                                   .arg(filtered.size())
+                                   .arg(diaryService_.count()));
+}
+
+void DiaryMainWindow::onCategoryPillClicked(const QString& categoryKey) {
+    activeCategory_ = categoryKey;
+    updateCategoryPillStyles();
+    if (unifiedSearchInput_ && !unifiedSearchInput_->text().trimmed().isEmpty()) {
+        onUnifiedSearch();
+    } else {
+        onRefreshRecommend();
+    }
+}
+
+void DiaryMainWindow::onUnifiedSearch() {
+    const QString q = unifiedSearchInput_->text().trimmed();
+    if (q.isEmpty()) {
+        onRefreshRecommend();
+        return;
+    }
+    const std::string query = q.toStdString();
+    const auto mode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
+
+    // 同时利用自研目的地倒排桶 + 全文倒排索引，去重合并结果，命中率高且保持 O(1)/O(k) 极速响应
+    double elapsedMs = 0.0;
+    auto byDest = diaryService_.searchByDestination(query, mode);
+    auto byText = diaryService_.fullTextSearch(query, FullTextAlgo::InvertedIndex, mode, &elapsedMs);
+    if (byDest.empty() && byText.empty()) {
+        byText = diaryService_.fullTextSearch(query, FullTextAlgo::KMP, mode, &elapsedMs);
+    }
+
+    std::vector<DiaryEntry> merged;
+    std::unordered_set<int> seen;
+    for (const auto& e : byDest) {
+        if (matchesDiaryCategory(e, activeCategory_) && seen.insert(e.id).second) {
+            merged.push_back(e);
+        }
+    }
+    for (const auto& e : byText) {
+        if (matchesDiaryCategory(e, activeCategory_) && seen.insert(e.id).second) {
+            merged.push_back(e);
+        }
+    }
+    populateDiaryFeed(merged);
+    searchStatsLabel_->setText(QString("检索「%1」命中 %2 篇 · 耗时 %3 ms")
+                                   .arg(q)
+                                   .arg(merged.size())
+                                   .arg(QString::number(elapsedMs, 'f', 3)));
 }
 
 void DiaryMainWindow::onSearchDestination() {
@@ -654,8 +1047,8 @@ void DiaryMainWindow::onSearchDestination() {
     }
     auto mode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
     auto list = diaryService_.searchByDestination(dest, mode);
-    populateDiaryTable(list);
-    searchStatsLabel_->setText(QString("目的地【%1】倒排桶查询完成，命中 %2 篇日记。")
+    populateDiaryFeed(list);
+    searchStatsLabel_->setText(QString("目的地【%1】倒排桶命中 %2 篇")
                                    .arg(QString::fromStdString(dest))
                                    .arg(list.size()));
 }
@@ -666,14 +1059,14 @@ void DiaryMainWindow::onExactTitleSearch() {
     auto algo = (exactAlgoCombo_->currentIndex() == 0) ? ExactIndexAlgo::HashTable : ExactIndexAlgo::SkipList;
     const DiaryEntry* found = diaryService_.findByExactTitle(title, algo);
     if (found == nullptr) {
-        populateDiaryTable({});
-        searchStatsLabel_->setText("未精确匹配到该标题（请检查完整日记名称）。");
+        populateDiaryFeed({});
+        searchStatsLabel_->setText("未精确匹配到该标题（请检查完整游记名称）");
         return;
     }
-    populateDiaryTable({*found});
+    populateDiaryFeed({*found});
     selectedDiaryId_ = found->id;
     showDiaryDetail(*found);
-    searchStatsLabel_->setText(QString("精确标题查询命中（算法：%1）。").arg(exactAlgoCombo_->currentText()));
+    searchStatsLabel_->setText(QString("精确标题命中 · 算法：%1").arg(exactAlgoCombo_->currentText()));
 }
 
 void DiaryMainWindow::onFullTextSearch() {
@@ -686,21 +1079,35 @@ void DiaryMainWindow::onFullTextSearch() {
     auto sortMode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
     double elapsedMs = 0.0;
     auto list = diaryService_.fullTextSearch(query, algo, sortMode, &elapsedMs);
-    populateDiaryTable(list);
-    searchStatsLabel_->setText(QString("全文检索完成 | 算法：%1 | 命中 %2 篇 | 耗时 %3 ms")
+    populateDiaryFeed(list);
+    searchStatsLabel_->setText(QString("算法：%1 · 命中 %2 篇 · %3 ms")
                                    .arg(fullTextAlgoCombo_->currentText())
                                    .arg(list.size())
                                    .arg(QString::number(elapsedMs, 'f', 4)));
 }
 
-void DiaryMainWindow::onDiarySelected(int row, int) {
+void DiaryMainWindow::onDiaryRowChanged(int row) {
     if (row < 0 || row >= static_cast<int>(currentDisplayed_.size())) return;
+
+    // 刷新所有卡片的选中高亮态
+    for (int i = 0; i < diaryFeedList_->count(); ++i) {
+        if (QWidget* w = diaryFeedList_->itemWidget(diaryFeedList_->item(i))) {
+            w->setProperty("selected", i == row);
+            w->style()->unpolish(w);
+            w->style()->polish(w);
+        }
+    }
+
     int id = currentDisplayed_[static_cast<size_t>(row)].id;
     diaryService_.recordView(id);
     if (const DiaryEntry* updated = diaryService_.getById(id)) {
         selectedDiaryId_ = id;
         currentDisplayed_[static_cast<size_t>(row)] = *updated;
-        diaryTable_->item(row, 4)->setText(QString::number(updated->views));
+        if (QWidget* card = diaryFeedList_->itemWidget(diaryFeedList_->item(row))) {
+            if (auto* vLbl = card->findChild<QLabel*>(QStringLiteral("CardViewsLbl"))) {
+                vLbl->setText(QStringLiteral("🔥 %1").arg(updated->views));
+            }
+        }
         showDiaryDetail(*updated);
         saveRepository();
     }
@@ -708,7 +1115,7 @@ void DiaryMainWindow::onDiarySelected(int row, int) {
 
 void DiaryMainWindow::onSubmitRating() {
     if (selectedDiaryId_ < 0) {
-        QMessageBox::information(this, "提示", "请先在左侧选择一篇旅游日记。");
+        QMessageBox::information(this, "提示", "请先在左侧选择一篇旅游游记。");
         return;
     }
     const double score = rateSpin_->value();
@@ -728,9 +1135,18 @@ void DiaryMainWindow::onSubmitRating() {
     }
     if (ok) {
         if (const DiaryEntry* updated = diaryService_.getById(selectedDiaryId_)) {
-            showDiaryDetail(*updated);
+            const int keepId = selectedDiaryId_;
             saveRepository();
             onRefreshRecommend();
+            for (int i = 0; i < static_cast<int>(currentDisplayed_.size()); ++i) {
+                if (currentDisplayed_[static_cast<size_t>(i)].id == keepId) {
+                    diaryFeedList_->setCurrentRow(i);
+                    break;
+                }
+            }
+            if (const DiaryEntry* latest = diaryService_.getById(keepId)) {
+                showDiaryDetail(*latest);
+            }
             QMessageBox::information(this, "评价已发布",
                                      QString("已提交 %1 分评价！当前均分：%2").arg(score).arg(updated->averageRating(), 0, 'f', 2));
         }
@@ -859,7 +1275,7 @@ void DiaryMainWindow::syncAigcConfigFromSaved() {
     }
     if (aigcDetectBadge_) {
         aigcDetectBadge_->setText(
-            QString("✦ 已自动同步：%1").arg(aigc::LlmClient::aigcProviderDisplayName(targetProv)));
+            QString("✦ 已同步：%1").arg(aigc::LlmClient::aigcProviderDisplayName(targetProv)));
         aigcDetectBadge_->setStyleSheet(
             "background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:4px 11px;"
             "border-radius:11px; font-size:11.5px; font-weight:700;");
@@ -868,11 +1284,11 @@ void DiaryMainWindow::syncAigcConfigFromSaved() {
 
 void DiaryMainWindow::runAigcDemo() {
     if (mainTabs_) mainTabs_->setCurrentIndex(2);
-    // 演示模式下若未填付费 Key，使用免 Key 实时扩散生图展示清晰 AI 实图
     if (aigcApiKeyInput_ && aigcApiKeyInput_->text().trimmed().isEmpty()) {
         const int idx = aigcProviderCombo_->findData(static_cast<int>(AigcProvider::PollinationsFreeAI));
         if (idx >= 0) aigcProviderCombo_->setCurrentIndex(idx);
     }
+    // 优先展示故宫雪景（2.5D 飘雪电影效果惊艳）
     for (int i = 0; i < aigcDiaryCombo_->count(); ++i) {
         if (aigcDiaryCombo_->itemData(i).toInt() == 2) {
             aigcDiaryCombo_->setCurrentIndex(i);
@@ -901,12 +1317,17 @@ void DiaryMainWindow::onGenerateAigc() {
     }
 
     if (cfg.provider != AigcProvider::PollinationsFreeAI && cfg.apiKey.empty()) {
-        aigcProviderLabel_->setText("提示：当前所选大模型未填 API Key，已自动回退到免 Key 实时 AI 生图引擎（Pollinations）生成真实画面...");
+        aigcProviderLabel_->setText("提示：当前所选大模型未填 API Key，已自动回退到免 Key 30fps 2.5D 实景电影模式...");
         aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:600;");
         cfg.provider = AigcProvider::PollinationsFreeAI;
     } else {
         aigcProviderLabel_->setStyleSheet("color:#334155; font-weight:600;");
     }
+
+    animTimer_->stop();
+#ifdef HAVE_QT_MULTIMEDIA
+    if (aigcMediaPlayer_) aigcMediaPlayer_->stop();
+#endif
 
     generateBtn_->setEnabled(false);
     aigcProgressBar_->setVisible(true);
@@ -927,29 +1348,55 @@ void DiaryMainWindow::onGenerateAigc() {
     aigcProgressBar_->setVisible(false);
 
     if (!currentAnim_.errorMessage.empty() && !currentAnim_.usedRemoteAi) {
-        aigcProviderLabel_->setStyleSheet("color:#dc2626; font-weight:700;");
-        aigcProviderLabel_->setText(QString("调用诊断：%1").arg(QString::fromStdString(currentAnim_.providerSummary)));
+        aigcProviderLabel_->setStyleSheet("color:#dc2626; font-weight:700; font-size:12px;");
+        aigcProviderLabel_->setText(QString("⚠ 调用诊断：%1").arg(QString::fromStdString(currentAnim_.providerSummary)));
+        aigcProviderLabel_->setToolTip(QString::fromStdString(currentAnim_.errorMessage));
+    } else if (!currentAnim_.errorMessage.empty() && currentAnim_.usedRemoteAi) {
+        aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:700; font-size:12px;");
+        aigcProviderLabel_->setText(QString("✦ %1").arg(QString::fromStdString(currentAnim_.providerSummary)));
+        aigcProviderLabel_->setToolTip(QStringLiteral("原接口返回信息：\n") + QString::fromStdString(currentAnim_.errorMessage));
     } else {
-        aigcProviderLabel_->setStyleSheet("color:#0f172a; font-weight:600;");
-        aigcProviderLabel_->setText(QString("引擎：%1 | 主题：%2")
+        aigcProviderLabel_->setStyleSheet("color:#0f172a; font-weight:600; font-size:12px;");
+        aigcProviderLabel_->setText(QString("✦ 引擎：%1 | 主题：%2")
                                         .arg(QString::fromStdString(currentAnim_.providerSummary))
                                         .arg(QString::fromStdString(currentAnim_.overallTheme)));
+        aigcProviderLabel_->setToolTip(QString());
     }
 
     openVideoBtn_->setVisible(currentAnim_.hasRealVideo && !currentAnim_.exportedVideoPath.empty());
 
     storyboardList_->clear();
     for (const auto& f : currentAnim_.frames) {
-        const QString tag = f.generatedByAi ? QStringLiteral("✦ AI实图") : QStringLiteral("📷 本地/渲染");
+        const QString tag = currentAnim_.hasRealVideo
+                                ? QStringLiteral("🎬 云端真视频")
+                                : (f.generatedByAi ? QStringLiteral("✦ AI实景+物理动效") : QStringLiteral("📷 本地/渲染"));
         storyboardList_->addItem(QString("[%1] %2\n%3")
                                      .arg(tag)
                                      .arg(QString::fromStdString(f.sceneTitle))
                                      .arg(QString::fromStdString(f.narration)));
     }
 
+    // 若成功生成云端真实 MP4 视频，直接切至内置 Qt6 硬件解码影院循环播放！
+#ifdef HAVE_QT_MULTIMEDIA
+    if (currentAnim_.hasRealVideo && !currentAnim_.exportedVideoPath.empty() &&
+        aigcMediaPlayer_ && aigcPlayerStack_) {
+        const QString absPath = QFileInfo(QString::fromStdString(currentAnim_.exportedVideoPath)).absoluteFilePath();
+        aigcPlayerStack_->setCurrentIndex(1);
+        aigcMediaPlayer_->setSource(QUrl::fromLocalFile(absPath));
+        aigcMediaPlayer_->setLoops(QMediaPlayer::Infinite);
+        aigcMediaPlayer_->play();
+        animPlaying_ = true;
+        playPauseBtn_->setEnabled(true);
+        playPauseBtn_->setText("暂停真视频");
+        return;
+    }
+#endif
+
+    // 否则切换回 30fps 2.5D 实景动态天气物理电影模式
+    if (aigcPlayerStack_) aigcPlayerStack_->setCurrentIndex(0);
     if (!currentAnim_.frames.empty()) {
         animFrameIdx_ = 0;
-        animFrameProgress_ = 0.25;  // 初始落在镜头平滑展示段，画面清晰饱满
+        animFrameProgress_ = 0.28;  // 初始画面稳定饱满且动效粒子舒展
         animPlaying_ = true;
         playPauseBtn_->setEnabled(true);
         playPauseBtn_->setText("暂停播放");
@@ -961,6 +1408,20 @@ void DiaryMainWindow::onGenerateAigc() {
 void DiaryMainWindow::onTogglePlayAigc() {
     if (currentAnim_.frames.empty()) return;
     animPlaying_ = !animPlaying_;
+
+#ifdef HAVE_QT_MULTIMEDIA
+    if (currentAnim_.hasRealVideo && aigcMediaPlayer_ && aigcPlayerStack_ && aigcPlayerStack_->currentIndex() == 1) {
+        if (animPlaying_) {
+            playPauseBtn_->setText("暂停真视频");
+            aigcMediaPlayer_->play();
+        } else {
+            playPauseBtn_->setText("继续播放真视频");
+            aigcMediaPlayer_->pause();
+        }
+        return;
+    }
+#endif
+
     if (animPlaying_) {
         playPauseBtn_->setText("暂停播放");
         animTimer_->start();
@@ -976,14 +1437,17 @@ void DiaryMainWindow::onAigcTick() {
     const auto& frame = currentAnim_.frames[static_cast<size_t>(animFrameIdx_)];
     const auto* nextFrame = (n > 1) ? &currentAnim_.frames[static_cast<size_t>((animFrameIdx_ + 1) % n)] : nullptr;
 
+    const int w = std::max(640, aigcCanvasLabel_->width());
+    const int h = std::max(360, aigcCanvasLabel_->height());
     QImage img = aigc::AigcAnimator::renderAnimatedFrame(
-        frame, nextFrame, currentAnimDest_, currentAnimStyle_, animFrameProgress_, n);
+        frame, nextFrame, currentAnimDest_, currentAnimStyle_, animFrameProgress_, n, w, h);
     aigcCanvasLabel_->setPixmap(QPixmap::fromImage(img));
     if (storyboardList_->currentRow() != animFrameIdx_) {
+        const QSignalBlocker blocker(storyboardList_);
         storyboardList_->setCurrentRow(animFrameIdx_);
     }
 
-    animFrameProgress_ += 0.012;
+    animFrameProgress_ += 0.0085;  // 30fps × ~118 帧 ≈ 3.9 秒/幕，如实景航拍纪录片般舒展流畅
     if (animFrameProgress_ >= 1.0) {
         animFrameProgress_ = 0.0;
         animFrameIdx_ = (animFrameIdx_ + 1) % n;

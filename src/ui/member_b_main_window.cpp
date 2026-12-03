@@ -231,9 +231,9 @@ QWidget* MemberBMainWindow::createRecommendTab() {
         });
         row->addWidget(p);
     };
-    addPill(pillRow1, QStringLiteral("山水风光"), QStringLiteral("山,湖泊"));
-    addPill(pillRow1, QStringLiteral("历史古迹"), QStringLiteral("古迹,历史,博物馆"));
-    addPill(pillRow2, QStringLiteral("公园休闲"), QStringLiteral("公园,植物园"));
+    addPill(pillRow1, QStringLiteral("山水风光"), QStringLiteral("名山峡谷,湖泊水景,山,湖泊"));
+    addPill(pillRow1, QStringLiteral("历史古迹"), QStringLiteral("历史古迹,古典园林,古镇古街,博物馆"));
+    addPill(pillRow2, QStringLiteral("主题亲子"), QStringLiteral("主题游乐园,动物水族馆,公园植物园"));
     addPill(pillRow2, QStringLiteral("全网热门"), QStringLiteral(""));
     form->addRow(pillRow1);
     form->addRow(pillRow2);

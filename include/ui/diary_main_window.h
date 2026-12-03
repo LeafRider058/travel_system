@@ -2,6 +2,7 @@
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFrame>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -9,6 +10,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTextBrowser>
@@ -16,6 +18,12 @@
 #include <QTimer>
 #include <string>
 #include <vector>
+
+#ifdef HAVE_QT_MULTIMEDIA
+#include <QAudioOutput>
+#include <QMediaPlayer>
+#include <QVideoWidget>
+#endif
 
 #include "aigc/aigc_animator.h"
 #include "services/diary_service.h"
@@ -28,15 +36,17 @@ class DiaryMainWindow : public QMainWindow {
 public:
     explicit DiaryMainWindow(QWidget* parent = nullptr);
     ~DiaryMainWindow() override;
-    void runAigcDemo();  // 自动切换到 AIGC 页并生成真实 AI 旅游动画（用于演示与截图验收）
+    void runAigcDemo();              // 自动切换到 AIGC 页并生成真实 AI 旅游动画（用于演示与截图验收）
     void syncAigcConfigFromSaved();  // 自动同步本地保存的大模型配置并智能识别 AIGC 引擎
 
 private slots:
     void onRefreshRecommend();
+    void onUnifiedSearch();
+    void onCategoryPillClicked(const QString& categoryKey);
     void onSearchDestination();
     void onExactTitleSearch();
     void onFullTextSearch();
-    void onDiarySelected(int row, int col);
+    void onDiaryRowChanged(int row);
     void onSubmitRating();
 
     void onAddImage();
@@ -58,7 +68,8 @@ private:
     QWidget* createAigcTab();
     QWidget* createBenchmarkTab();
 
-    void populateDiaryTable(const std::vector<DiaryEntry>& entries);
+    void populateDiaryFeed(const std::vector<DiaryEntry>& entries);
+    void updateCategoryPillStyles();
     void showDiaryDetail(const DiaryEntry& entry);
     void refreshAigcDiarySelector();
     void saveRepository();
@@ -67,14 +78,19 @@ private:
     std::string storagePath_;
     std::vector<DiaryEntry> currentDisplayed_;
     int selectedDiaryId_ = -1;
+    QString activeCategory_ = QStringLiteral("全部");
 
     // 顶部用户栏
     QComboBox* userCombo_ = nullptr;
     QLineEdit* interestInput_ = nullptr;
     QLabel* statusBadge_ = nullptr;
 
-    // Tab 1: 日记社区与检索
+    // Tab 1: 简洁现代游记社区与可折叠高级算法检索
+    QLineEdit* unifiedSearchInput_ = nullptr;
     QComboBox* sortModeCombo_ = nullptr;
+    QPushButton* advToggleBtn_ = nullptr;
+    QFrame* advSearchDrawer_ = nullptr;
+    std::vector<QPushButton*> categoryPills_;
     QSpinBox* topKSpin_ = nullptr;
     QLineEdit* destSearchInput_ = nullptr;
     QLineEdit* exactTitleInput_ = nullptr;
@@ -82,7 +98,7 @@ private:
     QLineEdit* fullTextInput_ = nullptr;
     QComboBox* fullTextAlgoCombo_ = nullptr;
     QLabel* searchStatsLabel_ = nullptr;
-    QTableWidget* diaryTable_ = nullptr;
+    QListWidget* diaryFeedList_ = nullptr;
     QTextBrowser* detailBrowser_ = nullptr;
     QLineEdit* commentInput_ = nullptr;
     QDoubleSpinBox* rateSpin_ = nullptr;
@@ -99,7 +115,7 @@ private:
     std::vector<std::string> pendingImages_;
     std::vector<std::string> pendingVideos_;
 
-    // Tab 3: AIGC 旅游动画
+    // Tab 3: AIGC 旅游动画 & 内置云端真视频播放器
     QComboBox* aigcDiaryCombo_ = nullptr;
     QComboBox* aigcProviderCombo_ = nullptr;
     QComboBox* aigcModelCombo_ = nullptr;
@@ -109,7 +125,13 @@ private:
     QLabel* aigcDetectBadge_ = nullptr;
     QPushButton* aigcPullModelsBtn_ = nullptr;
     QProgressBar* aigcProgressBar_ = nullptr;
+    QStackedWidget* aigcPlayerStack_ = nullptr;
     QLabel* aigcCanvasLabel_ = nullptr;
+#ifdef HAVE_QT_MULTIMEDIA
+    QVideoWidget* aigcVideoWidget_ = nullptr;
+    QMediaPlayer* aigcMediaPlayer_ = nullptr;
+    QAudioOutput* aigcAudioOutput_ = nullptr;
+#endif
     QLabel* aigcProviderLabel_ = nullptr;
     QListWidget* storyboardList_ = nullptr;
     QPushButton* playPauseBtn_ = nullptr;

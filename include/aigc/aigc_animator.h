@@ -30,7 +30,8 @@ public:
                                                    const LlmEndpointConfig& config,
                                                    ProgressCallback onProgress = nullptr);
 
-    // 25fps 流畅电影运镜渲染：支持真实 AI 图像 Ken Burns 缩放平移、双分镜交叉淡入淡出转场与光斑粒子
+    // 30fps 2.5D 实景物理动效电影渲染：子像素平滑无人机运镜、实景动态天气物理（飘雪/水波/落花/云海丁达尔光）、
+    // 电影光晕溶变转场与 2.35:1 宽银幕影院字幕
     static QImage renderAnimatedFrame(const StoryboardFrame& currentFrame,
                                       const StoryboardFrame* nextFrame,
                                       const std::string& destination,
@@ -40,7 +41,8 @@ public:
                                       int width = 760,
                                       int height = 420);
 
-    // 导出动画：若已由 CogVideoX/Wanx 生成真实 MP4 则直接返回，否则将 AI 运镜序列合成为 MP4 或高清帧序列
+    // 导出动画：若已由云端文生视频引擎（CogVideoX / Wanx / Wan2.1 / Seedance）生成真实 MP4 则直接返回，
+    // 否则将 24fps 2.5D 物理动效电影合成为 MP4 或零依赖原生 MJPEG AVI 视频
     static std::string exportAnimation(const AigcAnimationResult& result,
                                        const std::string& destination,
                                        const std::string& visualStyle,
