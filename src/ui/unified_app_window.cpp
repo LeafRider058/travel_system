@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include "ai_chat_widget.h"
 #include "app_icons.h"
 #include "app_theme.h"
 #include "main_window.h"
@@ -56,12 +57,25 @@ void UnifiedAppWindow::setupUi() {
     diaryPage_->setWindowFlags(Qt::Widget);
     stack_->addWidget(diaryPage_);
 
+    // 4: AI 智游对话助手（Google Gemini 原生 API + DeepSeek / 通义千问 / 智谱 / OpenAI）
+    aiChatPage_ = new AiChatWidget(stack_);
+    stack_->addWidget(aiChatPage_);
+
     // 跨模块丝滑联动：在「景点推荐与查询」点击「去地图导航」精准纠偏定位全部 459 个真实景点
     connect(recommendPage_, &MemberBMainWindow::navigateToSiteRequested, this,
             [this](const QString& siteName, const QString& region, double wgsLat, double wgsLon, bool isCampus) {
                 switchToPage(2);
                 if (routePage_) {
                     routePage_->focusAttraction(siteName, region, wgsLat, wgsLon, isCampus);
+                }
+            });
+
+    // AI 对话识别出的景点一键跳转至高德实景精准定位
+    connect(aiChatPage_, &AiChatWidget::navigateToSpotRequested, this,
+            [this](const QString& name, const QString& city, double wgsLat, double wgsLon, bool isCampus) {
+                switchToPage(2);
+                if (routePage_) {
+                    routePage_->focusAttraction(name, city, wgsLat, wgsLon, isCampus);
                 }
             });
 
@@ -145,7 +159,8 @@ QWidget* UnifiedAppWindow::createSidebar() {
         {QStringLiteral("  首页概览"), QStringLiteral("快速了解全流程功能并一键直达热门实景景点"), NavIconKind::Home},
         {QStringLiteral("  景点推荐与检索"), QStringLiteral("旅游前：459 景点 Top-K 推荐、多关键字查询、周边设施"), NavIconKind::Discover},
         {QStringLiteral("  实景地图与导航"), QStringLiteral("旅游中：高德平面/卫星实景、GCJ-02 精准定位与智能寻路"), NavIconKind::RouteMap},
-        {QStringLiteral("  旅游日记与 AIGC"), QStringLiteral("旅游后：真实游记与评价社区、无损压缩、大模型 AI 动画"), NavIconKind::DiaryAi}
+        {QStringLiteral("  旅游日记与 AIGC"), QStringLiteral("旅游后：真实游记与评价社区、无损压缩、大模型 AI 动画"), NavIconKind::DiaryAi},
+        {QStringLiteral("  AI 智游对话"), QStringLiteral("Google Gemini / DeepSeek / 通义千问多轮对话行程规划顾问"), NavIconKind::AiChat}
     };
 
     navButtons_.clear();
@@ -406,9 +421,18 @@ QWidget* UnifiedAppWindow::createHomePage() {
         }
     });
 
+    auto* startChatBtn = new QPushButton(QStringLiteral("Gemini AI 对话规划"), hero);
+    startChatBtn->setCursor(Qt::PointingHandCursor);
+    startChatBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:rgba(16,185,129,0.38); color:#ffffff; border:1px solid rgba(110,231,183,0.55);"
+        "border-radius:9px; padding:10px 22px; font-size:13.5px; font-weight:700; }"
+        "QPushButton:hover { background:rgba(16,185,129,0.58); }"));
+    connect(startChatBtn, &QPushButton::clicked, this, [this]() { switchToPage(4); });
+
     heroBtns->addWidget(startRecBtn);
     heroBtns->addWidget(startDemoBtn);
     heroBtns->addWidget(startAigcBtn);
+    heroBtns->addWidget(startChatBtn);
     heroBtns->addStretch(1);
     heroLayout->addSpacing(4);
     heroLayout->addLayout(heroBtns);

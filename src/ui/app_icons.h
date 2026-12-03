@@ -70,7 +70,7 @@ inline QIcon makeAppWindowIcon() {
     return icon;
 }
 
-enum class NavIconKind { Home, Discover, RouteMap, DiaryAi };
+enum class NavIconKind { Home, Discover, RouteMap, DiaryAi, AiChat };
 
 inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 232, 240)) {
     const int S = 40;
@@ -109,6 +109,25 @@ inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 23
         p.setBrush(stroke);
         p.setPen(Qt::NoPen);
         p.drawEllipse(QPointF(20, 18), 3.4, 3.4);
+    } else if (kind == NavIconKind::AiChat) {
+        // 现代 AI 对话气泡 + 双星芒
+        QPainterPath bubble;
+        bubble.addRoundedRect(QRectF(7, 8, 25, 19), 6, 6);
+        p.drawPath(bubble);
+        QPainterPath tail;
+        tail.moveTo(13, 27);
+        tail.lineTo(10, 33);
+        tail.lineTo(19, 27);
+        p.drawPath(tail);
+        QPolygonF spark;
+        const double sx = 20.0, sy = 17.5;
+        spark << QPointF(sx, sy - 5.5) << QPointF(sx + 1.8, sy - 1.8)
+              << QPointF(sx + 5.5, sy) << QPointF(sx + 1.8, sy + 1.8)
+              << QPointF(sx, sy + 5.5) << QPointF(sx - 1.8, sy + 1.8)
+              << QPointF(sx - 5.5, sy) << QPointF(sx - 1.8, sy - 1.8);
+        p.setBrush(QColor(253, 224, 71));
+        p.setPen(Qt::NoPen);
+        p.drawPolygon(spark);
     } else {
         // 日记书页 + AI 星光
         p.drawRoundedRect(QRectF(9, 8, 22, 24), 3.5, 3.5);

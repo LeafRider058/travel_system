@@ -96,10 +96,25 @@ struct BenchmarkRow {
 
 enum class AigcProvider : uint8_t {
     PollinationsFreeAI = 0,  // 免 Key 实时 AI 扩散生图（Pollinations / FLUX）+ 运镜合成动画
-    ZhipuCogVideoX = 1,      // 智谱 BigModel CogVideoX 真实文生视频 MP4 API
-    DashScopeWanx = 2,       // 阿里云百炼 通义万相 Wanx 真实生图/生视频 API
-    SiliconFlowFlux = 3,     // 硅基流动 FLUX.1-schnell / Kolors 生图 API
-    OpenAICompatible = 4     // OpenAI DALL-E 3 / 兼容 /v1/images/generations API
+    GeminiNativeImage = 1,   // Google Gemini 原生图像生成（:generateContent IMAGE 模态）
+    ZhipuCogVideoX = 2,      // 智谱 BigModel CogVideoX 真实文生视频 MP4 API
+    DashScopeWanx = 3,       // 阿里云百炼 通义万相 Wanx 真实生图/生视频 API
+    SiliconFlowFlux = 4,     // 硅基流动 FLUX.1-schnell / Kolors 生图 API
+    OpenAICompatible = 5     // OpenAI DALL-E 3 / 兼容 /v1/images/generations API
+};
+
+enum class ChatProvider : uint8_t {
+    GoogleGemini = 0,      // Google Gemini 原生 REST API (:generateContent)
+    DeepSeek = 1,          // DeepSeek OpenAI 兼容对话接口
+    DashScopeQwen = 2,     // 阿里云百炼 通义千问兼容接口
+    ZhipuGlm = 3,          // 智谱 BigModel GLM 对话接口
+    SiliconFlow = 4,       // 硅基流动 OpenAI 兼容对话接口
+    OpenAICompatible = 5   // 任意自定义 OpenAI 兼容中转站 / 本地服务
+};
+
+struct ChatMessage {
+    std::string role;     // "user" 或 "assistant"
+    std::string content;
 };
 
 struct StoryboardFrame {

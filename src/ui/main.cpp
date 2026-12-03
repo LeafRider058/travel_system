@@ -14,6 +14,7 @@
 #include <QFont>
 #include <QTimer>
 
+#include "ai_chat_widget.h"           // AI 智游对话（Gemini / 多大模型）
 #include "app_icons.h"
 #include "app_theme.h"
 #include "main_window.h"              // 路网导航与地图
@@ -77,6 +78,21 @@ int main(int argc, char** argv) {
     parser.process(app);
 
     const QString module = parser.value(moduleOption).trimmed().toLower();
+
+    // ---- 单模块模式：AI 智游对话助手 ----
+    if (module == QStringLiteral("chat")) {
+        travel::ui::AiChatWidget window;
+        window.setWindowTitle(QStringLiteral("智游 · AI 对话助手 (Google Gemini / 多大模型)"));
+        window.resize(1240, 800);
+        window.show();
+        if (parser.isSet(demoOption)) {
+            QTimer::singleShot(250, &window, &travel::ui::AiChatWidget::runDemo);
+        }
+        if (parser.isSet(shotOption)) {
+            scheduleScreenshot(&window, parser.value(shotOption), 1200);
+        }
+        return app.exec();
+    }
 
     // ---- 单模块模式：旅游日记社区 ----
     if (module == QStringLiteral("diary")) {

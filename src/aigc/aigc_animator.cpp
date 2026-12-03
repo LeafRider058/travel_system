@@ -1,4 +1,5 @@
 #include "aigc/aigc_animator.h"
+#include "aigc/llm_client.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -395,19 +396,26 @@ bool writeMjpegAvi(const QString& aviPath, const std::vector<QByteArray>& jpegFr
     return true;
 }
 
-// 2. 硅基流动 FLUX / OpenAI DALL-E 兼容 /v1/images/generations
+// 2. 硅基流动 FLUX / OpenAI DALL-E 兼容 /v1/images/generations（严格区分协议字段）
 bool generateFrameViaOpenAiImageApi(QNetworkAccessManager& mgr,
                                     const LlmEndpointConfig& cfg,
                                     const StoryboardFrame& frame,
                                     const QString& cachePath,
                                     QString* errOut) {
-    QString url = QString::fromStdString(cfg.apiBaseUrl);
+    QString url = QString::fromStdString(cfg.apiBaseUrl).trimmed();
     if (url.isEmpty()) {
         url = (cfg.provider == AigcProvider::SiliconFlowFlux)
                   ? QStringLiteral("https://api.siliconflow.cn/v1/images/generations")
                   : QStringLiteral("https://api.openai.com/v1/images/generations");
+    } else {
+        while (url.endsWith(QLatin1Char('/'))) url.chop(1);
+        if (!url.endsWith(QStringLiteral("/images/generations"))) {
+            url += url.endsWith(QStringLiteral("/v1"))
+                       ? QStringLiteral("/images/generations")
+                       : QStringLiteral("/v1/images/generations");
+        }
     }
-    QString model = QString::fromStdString(cfg.modelName);
+    QString model = QString::fromStdString(cfg.modelName).trimmed();
     if (model.isEmpty()) {
         model = (cfg.provider == AigcProvider::SiliconFlowFlux)
                     ? QStringLiteral("black-forest-labs/FLUX.1-schnell")
@@ -421,8 +429,11 @@ bool generateFrameViaOpenAiImageApi(QNetworkAccessManager& mgr,
     QJsonObject body;
     body["model"] = model;
     body["prompt"] = QString::fromStdString(frame.imagePrompt);
-    body["image_size"] = "1024x576";
-    body["size"] = "1024x1024";
+    if (cfg.provider == AigcProvider::SiliconFlowFlux) {
+        body["image_size"] = "1024x576";
+    } else {
+        body["size"] = "1024x1024";
+    }
     body["n"] = 1;
 
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
@@ -614,7 +625,16 @@ LlmEndpointConfig AigcAnimator::loadDefaultConfig() {
     LlmEndpointConfig cfg;
     cfg.provider = AigcProvider::PollinationsFreeAI;
 
-    if (const char* k = std::getenv("ZHIPU_API_KEY"); k && k[0] != '\0') {
+    if (const char* kg = std::getenv("GEMINI_API_KEY"); kg && kg[0] != '\0') {
+        cfg.provider = AigcProvider::GeminiNativeImage;
+        cfg.apiKey = kg;
+        cfg.modelName = "gemini-2.5-flash-image";
+        if (const char* bg = std::getenv("GEMINI_BASE_URL"); bg && bg[0] != '\0') cfg.apiBaseUrl = bg;
+    } else if (const char* kg2 = std::getenv("GOOGLE_API_KEY"); kg2 && kg2[0] != '\0') {
+        cfg.provider = AigcProvider::GeminiNativeImage;
+        cfg.apiKey = kg2;
+        cfg.modelName = "gemini-2.5-flash-image";
+    } else if (const char* k = std::getenv("ZHIPU_API_KEY"); k && k[0] != '\0') {
         cfg.provider = AigcProvider::ZhipuCogVideoX;
         cfg.apiKey = k;
         cfg.modelName = "cogvideox-flash";
@@ -630,17 +650,23 @@ LlmEndpointConfig AigcAnimator::loadDefaultConfig() {
         cfg.provider = AigcProvider::OpenAICompatible;
         cfg.apiKey = k4;
         cfg.modelName = "dall-e-3";
+        if (const char* bo = std::getenv("OPENAI_BASE_URL"); bo && bo[0] != '\0') cfg.apiBaseUrl = bo;
     }
 
     QFile f("config/secrets.json");
-    if (cfg.apiKey.empty() && f.open(QIODevice::ReadOnly)) {
+    if (f.open(QIODevice::ReadOnly)) {
         QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
         if (obj.contains("api_key") && !obj["api_key"].toString().isEmpty()) {
             cfg.apiKey = obj["api_key"].toString().toStdString();
             if (obj.contains("api_base_url")) cfg.apiBaseUrl = obj["api_base_url"].toString().toStdString();
-            if (obj.contains("model")) cfg.modelName = obj["model"].toString().toStdString();
+            if (obj.contains("image_model") && !obj["image_model"].toString().isEmpty()) {
+                cfg.modelName = obj["image_model"].toString().toStdString();
+            } else if (obj.contains("model") && !obj["model"].toString().isEmpty()) {
+                cfg.modelName = obj["model"].toString().toStdString();
+            }
             const QString prov = obj["provider"].toString().toLower();
-            if (prov.contains("zhipu")) cfg.provider = AigcProvider::ZhipuCogVideoX;
+            if (prov.contains("gemini") || prov.contains("google")) cfg.provider = AigcProvider::GeminiNativeImage;
+            else if (prov.contains("zhipu")) cfg.provider = AigcProvider::ZhipuCogVideoX;
             else if (prov.contains("wanx") || prov.contains("dashscope")) cfg.provider = AigcProvider::DashScopeWanx;
             else if (prov.contains("silicon")) cfg.provider = AigcProvider::SiliconFlowFlux;
             else cfg.provider = AigcProvider::OpenAICompatible;
@@ -738,8 +764,19 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
 
         QString err;
         bool ok = false;
-        if ((config.provider == AigcProvider::SiliconFlowFlux || config.provider == AigcProvider::OpenAICompatible) &&
-            !config.apiKey.empty()) {
+        if (config.provider == AigcProvider::GeminiNativeImage && !config.apiKey.empty()) {
+            const QString gBase = config.apiBaseUrl.empty()
+                                      ? LlmClient::defaultBaseUrl(ChatProvider::GoogleGemini)
+                                      : QString::fromStdString(config.apiBaseUrl);
+            const QString gModel = config.modelName.empty()
+                                       ? QStringLiteral("gemini-2.5-flash-image")
+                                       : QString::fromStdString(config.modelName);
+            ok = LlmClient::generateGeminiImage(gBase, gModel, QString::fromStdString(config.apiKey),
+                                                QString::fromStdString(frame.imagePrompt),
+                                                QStringLiteral("16:9"), cachePath, &err);
+        } else if ((config.provider == AigcProvider::SiliconFlowFlux ||
+                    config.provider == AigcProvider::OpenAICompatible) &&
+                   !config.apiKey.empty()) {
             ok = generateFrameViaOpenAiImageApi(mgr, config, frame, cachePath, &err);
         } else if (config.provider == AigcProvider::DashScopeWanx && !config.apiKey.empty()) {
             ok = generateFrameViaDashScopeWanx(mgr, config, frame, cachePath, &err);
@@ -772,13 +809,21 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
             }
         } else if (!err.isEmpty() && res.errorMessage.empty()) {
             res.errorMessage = err.toStdString();
+            // 若是认证/模型名错误（400/401/403/404），立刻中止后续重复失败请求并展示精准诊断
+            if (err.contains(QStringLiteral("HTTP 400")) || err.contains(QStringLiteral("HTTP 401")) ||
+                err.contains(QStringLiteral("HTTP 403")) || err.contains(QStringLiteral("HTTP 404"))) {
+                break;
+            }
         }
     }
 
     if (!res.hasRealVideo) {
         if (aiSuccessCount > 0) {
             res.usedRemoteAi = true;
-            if (config.provider == AigcProvider::SiliconFlowFlux && !config.apiKey.empty()) {
+            if (config.provider == AigcProvider::GeminiNativeImage && !config.apiKey.empty()) {
+                res.providerSummary = "Google Gemini 原生 AI 生图 + 25fps 电影运镜（" +
+                                      std::to_string(aiSuccessCount) + "/4 幕实图）";
+            } else if (config.provider == AigcProvider::SiliconFlowFlux && !config.apiKey.empty()) {
                 res.providerSummary = "硅基流动 FLUX AI 生图 + 25fps 运镜动画（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
             } else if (config.provider == AigcProvider::DashScopeWanx && !config.apiKey.empty()) {
                 res.providerSummary = "阿里云通义万相 Wanx AI 生图 + 25fps 运镜动画（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
@@ -788,8 +833,10 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
                 res.providerSummary = "Pollinations 实时 AI 扩散生图（免Key）+ 多景别电影调色与 25fps 运镜（" +
                                       std::to_string(aiSuccessCount) + "/4 幕实图）";
             }
+        } else if (!res.errorMessage.empty()) {
+            res.providerSummary = "AI 接口返回错误：" + res.errorMessage;
         } else {
-            res.providerSummary = "免 Key AI 处于 45 秒冷却或网络超时（填国内 API Key 可无限制并发直连）";
+            res.providerSummary = "免 Key AI 处于 45 秒冷却或网络超时（填 Gemini / 国内 API Key 可直连）";
         }
     }
     return res;

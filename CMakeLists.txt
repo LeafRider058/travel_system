@@ -169,7 +169,11 @@ if(TS_BUILD_GUI)
             include/ui/diary_main_window.h
             src/ui/member_b_main_window.cpp
             src/ui/member_b_main_window.h
+            src/ui/ai_chat_widget.cpp
+            src/ui/ai_chat_widget.h
             src/aigc/aigc_animator.cpp
+            src/aigc/llm_client.cpp
+            include/aigc/llm_client.h
             ${_TS_WIN_RES}
         )
 
@@ -244,6 +248,24 @@ if(TS_BUILD_GUI)
                     VERBATIM)
             endif()
         endif()
+
+        # Gemini / OpenAI 大模型接口协议单元测试
+        add_executable(test_llm_api
+            tests/test_llm_api.cpp
+            src/aigc/llm_client.cpp
+            include/aigc/llm_client.h
+        )
+        target_include_directories(test_llm_api PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+        )
+        target_link_libraries(test_llm_api PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Network
+        )
+        set_target_properties(test_llm_api PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+        add_test(NAME llm_protocol_tests COMMAND test_llm_api)
     else()
         message(WARNING "Qt6 not found -> GUI target skipped (core libraries and tests still build). "
                         "Pass -DCMAKE_PREFIX_PATH=<Qt>/6.8.0/mingw_64 to enable it.")

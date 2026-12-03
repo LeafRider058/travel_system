@@ -11,6 +11,7 @@ class MainWindow;
 
 namespace travel::ui {
 
+class AiChatWidget;
 class DiaryMainWindow;
 class MemberBMainWindow;
 
@@ -55,6 +56,7 @@ private:
     MemberBMainWindow* recommendPage_ = nullptr;
     MainWindow* routePage_ = nullptr;
     DiaryMainWindow* diaryPage_ = nullptr;
+    AiChatWidget* aiChatPage_ = nullptr;
 };
 
 }  // namespace travel::ui

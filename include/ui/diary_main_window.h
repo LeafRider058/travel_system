@@ -102,6 +102,8 @@ private:
     QComboBox* aigcDiaryCombo_ = nullptr;
     QComboBox* aigcProviderCombo_ = nullptr;
     QComboBox* aigcStyleCombo_ = nullptr;
+    QLineEdit* aigcBaseUrlInput_ = nullptr;
+    QLineEdit* aigcModelInput_ = nullptr;
     QLineEdit* aigcApiKeyInput_ = nullptr;
     QProgressBar* aigcProgressBar_ = nullptr;
     QLabel* aigcCanvasLabel_ = nullptr;
