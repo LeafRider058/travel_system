@@ -225,10 +225,10 @@ QString LlmClient::defaultModel(ChatProvider provider) {
 QStringList LlmClient::presetModels(ChatProvider provider) {
     switch (provider) {
         case ChatProvider::GoogleGemini:
-            return {QStringLiteral("gemini-2.5-flash"),
-                    QStringLiteral("gemini-2.5-pro"),
-                    QStringLiteral("gemini-3.5-flash-lite"),
+            return {QStringLiteral("gemini-3.5-flash-lite"),
                     QStringLiteral("gemini-3.1-flash-lite"),
+                    QStringLiteral("gemini-2.5-flash"),
+                    QStringLiteral("gemini-2.5-pro"),
                     QStringLiteral("gemini-2.0-flash")};
         case ChatProvider::AnthropicClaude:
             return {QStringLiteral("claude-sonnet-4-5"),
@@ -800,16 +800,47 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
             return out;
         }
         QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["models"].toArray();
+        QStringList freeFriendly;
+        QStringList flashList;
+        QStringList otherList;
         for (const QJsonValue& mv : arr) {
-            QString name = mv.toObject()["name"].toString();
+            QJsonObject mo = mv.toObject();
+            QString name = mo["name"].toString();
             if (name.startsWith(QStringLiteral("models/"))) name = name.mid(7);
-            if (name.contains(QStringLiteral("gemini"), Qt::CaseInsensitive)) {
-                out.models.append(name);
+            if (!name.contains(QStringLiteral("gemini"), Qt::CaseInsensitive)) continue;
+            // 仅保留支持 generateContent 对话的模型，排除纯嵌入/语音/生图专用模型
+            QJsonArray methods = mo["supportedGenerationMethods"].toArray();
+            if (!methods.isEmpty()) {
+                bool canChat = false;
+                for (const QJsonValue& mth : methods) {
+                    if (mth.toString() == QStringLiteral("generateContent")) {
+                        canChat = true;
+                        break;
+                    }
+                }
+                if (!canChat) continue;
+            }
+            const QString lower = name.toLower();
+            if (lower.contains("embedding") || lower.contains("tts") || lower.contains("image") ||
+                lower.contains("robotics") || lower.contains("computer-use")) {
+                continue;
+            }
+            // 将免费额度最友好的 flash-lite 排最前，其次 flash，最后 Pro / 付费专属旗舰模型
+            if (lower.contains("flash-lite")) {
+                freeFriendly.append(name);
+            } else if (lower.contains("flash")) {
+                flashList.append(name);
+            } else {
+                otherList.append(name);
             }
         }
+        auto descCmp = [](const QString& a, const QString& b) { return a > b; };
+        std::sort(freeFriendly.begin(), freeFriendly.end(), descCmp);
+        std::sort(flashList.begin(), flashList.end(), descCmp);
+        out.models = freeFriendly + flashList + otherList;
         out.models.removeDuplicates();
         out.ok = true;
-        out.message = QStringLiteral("Gemini API 连接成功（%1 ms），已拉取 %2 个可用模型")
+        out.message = QStringLiteral("Gemini API 连接成功（%1 ms），已拉取 %2 个可用对话模型（已优先置顶免费额度友好的 Flash-Lite）")
                           .arg(hr.elapsedMs)
                           .arg(out.models.size());
         return out;

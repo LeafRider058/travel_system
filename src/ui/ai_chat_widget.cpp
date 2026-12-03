@@ -540,14 +540,21 @@ void AiChatWidget::onSendMessage() {
         history_.pop_back();
         connStatusLabel_->setStyleSheet(QStringLiteral("color:#dc2626; font-weight:700; font-size:12px;"));
         connStatusLabel_->setText(QStringLiteral("✖ 调用失败：%1").arg(reply.errorMessage));
+        const bool isQuotaZero = reply.errorMessage.contains(QStringLiteral("limit: 0")) ||
+                                 reply.errorMessage.contains(QStringLiteral("RESOURCE_EXHAUSTED")) ||
+                                 reply.errorMessage.contains(QStringLiteral("HTTP 429"));
+        const QString hintHtml = isQuotaZero
+            ? QStringLiteral("<b>原因说明：</b>接口与 Key 均已成功连通，但当前模型（<code>%1</code>）在您账号的 Free Tier 免费额度为 <b>0</b>（仅付费账号可用）或已达频控上限。<br>"
+                             "<b>解决方法：</b>请在上方「对话模型」改选 <b><code>gemini-3.5-flash-lite</code></b>（或其他带 <code>flash-lite</code> 的免费额度模型），或在 Google AI Studio 绑定计费账号。")
+                  .arg(reply.usedModel.toHtmlEscaped())
+            : QStringLiteral("建议检查：① API Key 是否有效；② 模型名是否可用（可点「测试连接 / 拉取模型」自动获取）；③ 若直连 Google 域名超时，可在「接口地址」填入代理/中转 Base URL。");
         appendMessageHtml(QStringLiteral(
                               "<div style='background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626;"
                               "border-radius:12px; padding:12px 16px; margin:8px 0;'>"
                               "<div style='font-size:12px; font-weight:700; color:#b91c1c; margin-bottom:4px;'>"
                               "✖ 大模型接口调用失败（%1）</div>"
-                              "<div style='font-size:12.5px; color:#7f1d1d; line-height:1.6;'>%2<br>"
-                              "建议检查：① API Key 是否有效；② 模型名是否可用（可点「测试连接 / 拉取模型」自动获取）；③ 若直连 Google 域名超时，可在「接口地址」填入代理/中转 Base URL。</div></div>")
-                              .arg(reply.usedModel, reply.errorMessage.toHtmlEscaped()));
+                              "<div style='font-size:12.5px; color:#7f1d1d; line-height:1.6;'>%2<br><br>%3</div></div>")
+                              .arg(reply.usedModel, reply.errorMessage.toHtmlEscaped(), hintHtml));
     }
 }
 
