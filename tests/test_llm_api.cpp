@@ -143,12 +143,42 @@ static void testOpenAiAndReasoningParsing() {
     std::cout << "[PASS] OpenAI & reasoning model JSON parser\n";
 }
 
+static void testSmartProviderDetection() {
+    ChatProvider cp{};
+    QString why;
+    assert(LlmClient::detectChatProvider("AIzaSyTestKey1234567890", "", &cp, &why) &&
+           cp == ChatProvider::GoogleGemini);
+    assert(LlmClient::detectChatProvider("sk-ant-api03-abcdef", "", &cp, &why) &&
+           cp == ChatProvider::AnthropicClaude);
+    assert(LlmClient::detectChatProvider("bce-v3/ALTAK-123/456", "", &cp, &why) &&
+           cp == ChatProvider::BaiduQianfan);
+    assert(LlmClient::detectChatProvider("", "http://localhost:11434/v1", &cp, &why) &&
+           cp == ChatProvider::OllamaLocal);
+    assert(LlmClient::detectChatProvider("sk-xxx", "https://ark.cn-beijing.volces.com/api/v3", &cp, &why) &&
+           cp == ChatProvider::VolcengineDoubao);
+
+    AigcProvider ap{};
+    assert(LlmClient::detectAigcProvider("AIzaSyTestKey1234567890", "", &ap, &why) &&
+           ap == AigcProvider::GeminiNativeImage);
+    assert(LlmClient::detectAigcProvider("sk-xxx", "https://dashscope.aliyuncs.com/api/v1", &ap, &why) &&
+           ap == AigcProvider::DashScopeWanx);
+    assert(LlmClient::detectAigcProvider("sk-xxx", "https://ark.cn-beijing.volces.com/api/v3", &ap, &why) &&
+           ap == AigcProvider::VolcengineSeedream);
+    assert(LlmClient::detectAigcProvider("sk-xxx", "https://api.siliconflow.cn/v1", &ap, &why) &&
+           ap == AigcProvider::SiliconFlowFlux);
+    assert(LlmClient::detectAigcProvider("", "", &ap, &why) &&
+           ap == AigcProvider::PollinationsFreeAI);
+    assert(!LlmClient::presetAigcModels(AigcProvider::GeminiNativeImage).isEmpty());
+    std::cout << "[PASS] Smart Chat & AIGC provider auto-detection\n";
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     testAllProviderPresetsAndUrls();
     testGeminiTextAndImageParsing();
     testAnthropicClaudeParsing();
     testOpenAiAndReasoningParsing();
+    testSmartProviderDetection();
     std::cout << "ALL 17-PROVIDER LLM PROTOCOL UNIT TESTS PASSED!\n";
     return 0;
 }

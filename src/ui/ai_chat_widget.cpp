@@ -1,13 +1,16 @@
 // src/ui/ai_chat_widget.cpp
 #include "ai_chat_widget.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QCoreApplication>
-#include <QFrame>
-#include <QGroupBox>
+#include <QDateTime>
+#include <QGridLayout>
 #include <QRegularExpression>
 #include <QScrollBar>
-#include <QVBoxLayout>
+#include <QTimer>
 
+#include "app_icons.h"
 #include "app_theme.h"
 
 namespace travel::ui {
@@ -59,20 +62,34 @@ const std::vector<KnownSpot>& knownSpots() {
     return kSpots;
 }
 
-QString markdownToSafeHtml(const QString& raw) {
+struct PersonaPreset {
+    const char* name;
+    const char* subtitle;
+    const char* color;
+    const char* systemRole;
+};
+
+const PersonaPreset kPersonas[4] = {
+    {"全能行程规划师", "日程交通与高效串联", "#2563eb",
+     "你是资深旅行行程规划师，擅长按地理位置顺路编排每日游览顺序、交通衔接、门票预约与合理体力分配。"},
+    {"资深避坑美食家", "防踩雷与地道美食", "#059669",
+     "你是接地气的资深旅行达人与美食家，重点揭露景区常见消费陷阱、排队避坑窍门，并推荐本地人常去的平价地道美食。"},
+    {"人文历史讲解员", "古建文化与文物典故", "#d97706",
+     "你是博物院级文史讲解专家，用生动易懂的语言讲述建筑形制、历史典故、必看镇馆之宝与游览观赏重点。"},
+    {"摄影出片向导", "绝佳机位与黄金光线", "#7c3aed",
+     "你是风光与人文旅行摄影师，重点推荐最佳拍摄机位、日出/日落黄金时间、避开人群构图技巧与穿搭色调建议。"},
+};
+
+QString markdownToRichHtml(const QString& raw) {
     QString esc = raw.toHtmlEscaped();
-    // 标题 ### / ##
     esc.replace(QRegularExpression(QStringLiteral("(?m)^###\\s+(.+)$")),
-                QStringLiteral("<div style='font-size:14px; font-weight:800; color:#1e3a8a; margin:8px 0 4px 0;'>\\1</div>"));
+                QStringLiteral("<div style='font-size:14px; font-weight:800; color:#1e3a8a; margin:8px 0 3px 0;'>\\1</div>"));
     esc.replace(QRegularExpression(QStringLiteral("(?m)^##\\s+(.+)$")),
                 QStringLiteral("<div style='font-size:15px; font-weight:800; color:#0f172a; margin:10px 0 4px 0;'>\\1</div>"));
-    // 粗体 **...**
     esc.replace(QRegularExpression(QStringLiteral("\\*\\*([^*]+)\\*\\*")),
                 QStringLiteral("<b style='color:#0f172a;'>\\1</b>"));
-    // 行内代码 `...`
     esc.replace(QRegularExpression(QStringLiteral("`([^`]+)`")),
-                QStringLiteral("<span style='background:#f1f5f9; color:#1d4ed8; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace;'>\\1</span>"));
-    // 列表项
+                QStringLiteral("<span style='background:#f1f5f9; color:#1d4ed8; padding:1px 5px; font-family:Consolas,monospace;'>\\1</span>"));
     esc.replace(QRegularExpression(QStringLiteral("(?m)^[-*]\\s+")), QStringLiteral("• "));
     esc.replace(QStringLiteral("\n"), QStringLiteral("<br>"));
     return esc;
@@ -81,165 +98,425 @@ QString markdownToSafeHtml(const QString& raw) {
 }  // namespace
 
 AiChatWidget::AiChatWidget(QWidget* parent) : QWidget(parent) {
+    ChatSession first;
+    first.title = QStringLiteral("新旅行对话");
+    sessions_.push_back(std::move(first));
+    activeSessionIdx_ = 0;
+
     setupUi();
     loadInitialConfig();
-    renderWelcomeCard();
+    selectPersona(0);
+    refreshSessionListUi();
+    renderActiveSession();
 }
 
 void AiChatWidget::setupUi() {
-    auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(18, 14, 18, 14);
-    root->setSpacing(12);
+    auto* outer = new QHBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
 
-    // 顶部标题栏
-    auto* topBar = new QHBoxLayout();
-    auto* titleLbl = new QLabel(QStringLiteral("AI 智游对话助手 · 全主流大模型行程规划（Gemini / Claude / GPT / DeepSeek / 国产全系 / Ollama）"), this);
-    titleLbl->setStyleSheet(QStringLiteral("font-size:17px; font-weight:800; color:#0f172a;"));
-    topBar->addWidget(titleLbl);
-    topBar->addStretch(1);
+    // 1. 左侧现代会话与旅行角色面板
+    outer->addWidget(createLeftSidebar());
 
-    topModeBadge_ = new QLabel(QStringLiteral("已兼容 17 家主流大模型"), this);
-    topModeBadge_->setStyleSheet(QStringLiteral(
-        "background:#dbeafe; color:#1d4ed8; padding:5px 13px; border-radius:12px;"
-        "font-size:12px; font-weight:700;"));
-    topBar->addWidget(topModeBadge_);
-    root->addLayout(topBar);
+    // 2. 右侧主对话舞台
+    auto* stage = new QWidget(this);
+    stage->setObjectName(QStringLiteral("ChatStage"));
+    stage->setStyleSheet(QStringLiteral("QWidget#ChatStage { background-color: #f4f7fb; }"));
+    auto* stageLayout = new QVBoxLayout(stage);
+    stageLayout->setContentsMargins(0, 0, 0, 0);
+    stageLayout->setSpacing(0);
 
-    // 1. 大模型接口配置卡片（完整覆盖 Gemini 原生 / Claude 原生 / OpenAI 兼容 / 国产主流 / 本地 Ollama）
-    auto* cfgCard = new QGroupBox(QStringLiteral("大模型 API 配置（支持 Google Gemini、Anthropic Claude、OpenAI、DeepSeek、通义千问、豆包、Kimi、智谱、混元、文心、MiniMax、Grok、OpenRouter、本地 Ollama）"), this);
-    applyCardShadow(cfgCard, 14, 3, 14);
-    auto* cfgVBox = new QVBoxLayout(cfgCard);
-    cfgVBox->setSpacing(8);
+    // 2.1 极简顶部模型切换栏（ChatGPT / Gemini 风格：模型随时切，密钥放进折叠抽屉不占空间）
+    auto* headerBar = new QFrame(stage);
+    headerBar->setObjectName(QStringLiteral("ChatTopBar"));
+    headerBar->setFixedHeight(58);
+    headerBar->setStyleSheet(QStringLiteral(
+        "QFrame#ChatTopBar { background:#ffffff; border-bottom:1px solid #e2e8f0; }"));
+    auto* hRow = new QHBoxLayout(headerBar);
+    hRow->setContentsMargins(20, 8, 20, 8);
+    hRow->setSpacing(10);
 
-    auto* row1 = new QHBoxLayout();
-    row1->setSpacing(10);
-    row1->addWidget(new QLabel(QStringLiteral("大模型引擎:")));
-    providerCombo_ = new QComboBox();
+    auto* engineLbl = new QLabel(QStringLiteral("模型"), headerBar);
+    engineLbl->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px; font-weight:700;"));
+    hRow->addWidget(engineLbl);
+
+    providerCombo_ = new QComboBox(headerBar);
     for (ChatProvider prov : aigc::LlmClient::allChatProviders()) {
         providerCombo_->addItem(aigc::LlmClient::providerDisplayName(prov), static_cast<int>(prov));
     }
-    providerCombo_->setMinimumWidth(230);
-    row1->addWidget(providerCombo_);
+    providerCombo_->setMinimumWidth(218);
+    hRow->addWidget(providerCombo_);
 
-    row1->addWidget(new QLabel(QStringLiteral("对话模型:")));
-    modelCombo_ = new QComboBox();
+    modelCombo_ = new QComboBox(headerBar);
     modelCombo_->setEditable(true);
-    modelCombo_->setMinimumWidth(215);
-    row1->addWidget(modelCombo_, 1);
+    modelCombo_->setMinimumWidth(210);
+    hRow->addWidget(modelCombo_);
 
-    testConnBtn_ = new QPushButton(QStringLiteral("测试连接 / 拉取模型"));
+    topStatusPill_ = new QLabel(QStringLiteral("● 本地知识库预览"), headerBar);
+    topStatusPill_->setStyleSheet(QStringLiteral(
+        "background:#f1f5f9; color:#475569; padding:4px 11px; border-radius:11px;"
+        "font-size:11.5px; font-weight:700;"));
+    hRow->addWidget(topStatusPill_);
+
+    hRow->addStretch(1);
+
+    testConnBtn_ = new QPushButton(QStringLiteral("测试 / 拉取模型"), headerBar);
     testConnBtn_->setProperty("role", QStringLiteral("accent"));
     testConnBtn_->setCursor(Qt::PointingHandCursor);
-    row1->addWidget(testConnBtn_);
+    hRow->addWidget(testConnBtn_);
 
-    saveCfgBtn_ = new QPushButton(QStringLiteral("保存配置到本地"));
-    saveCfgBtn_->setProperty("role", QStringLiteral("secondary"));
-    saveCfgBtn_->setCursor(Qt::PointingHandCursor);
-    row1->addWidget(saveCfgBtn_);
-    cfgVBox->addLayout(row1);
+    drawerToggleBtn_ = new QPushButton(QStringLiteral("⚙ 接口与密钥"), headerBar);
+    drawerToggleBtn_->setProperty("role", QStringLiteral("secondary"));
+    drawerToggleBtn_->setCursor(Qt::PointingHandCursor);
+    hRow->addWidget(drawerToggleBtn_);
 
-    auto* row2 = new QHBoxLayout();
-    row2->setSpacing(10);
-    row2->addWidget(new QLabel(QStringLiteral("接口地址:")));
-    baseUrlInput_ = new QLineEdit();
-    baseUrlInput_->setPlaceholderText(QStringLiteral("https://generativelanguage.googleapis.com（可填任意反向代理或中转 Base URL）"));
-    row2->addWidget(baseUrlInput_, 2);
+    stageLayout->addWidget(headerBar);
 
-    row2->addWidget(new QLabel(QStringLiteral("API Key:")));
-    apiKeyInput_ = new QLineEdit();
+    // 2.2 可折叠 API 密钥配置抽屉（未填 Key 时默认展开引导，已保存 Key 时默认收起释放超大对话视野）
+    settingsDrawer_ = new QFrame(stage);
+    settingsDrawer_->setObjectName(QStringLiteral("ApiSettingsDrawer"));
+    settingsDrawer_->setStyleSheet(QStringLiteral(
+        "QFrame#ApiSettingsDrawer { background:#f8fbff; border-bottom:1px solid #dbeafe; }"));
+    auto* dLayout = new QVBoxLayout(settingsDrawer_);
+    dLayout->setContentsMargins(20, 12, 20, 12);
+    dLayout->setSpacing(8);
+
+    auto* dRow1 = new QHBoxLayout();
+    dRow1->setSpacing(10);
+    dRow1->addWidget(new QLabel(QStringLiteral("接口地址:")));
+    baseUrlInput_ = new QLineEdit(settingsDrawer_);
+    baseUrlInput_->setPlaceholderText(QStringLiteral("默认官方地址，粘贴代理/中转地址自动识别厂商"));
+    dRow1->addWidget(baseUrlInput_, 2);
+
+    dRow1->addWidget(new QLabel(QStringLiteral("API Key:")));
+    apiKeyInput_ = new QLineEdit(settingsDrawer_);
     apiKeyInput_->setEchoMode(QLineEdit::Password);
-    apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Gemini API Key（AIza...）或各平台 Key，支持环境变量 GEMINI_API_KEY"));
-    row2->addWidget(apiKeyInput_, 2);
+    apiKeyInput_->setPlaceholderText(QStringLiteral("粘贴 Gemini (AIza...) / Claude / DeepSeek / 通义千问 Key（粘贴即自动识别）"));
+    dRow1->addWidget(apiKeyInput_, 2);
 
-    showKeyCheck_ = new QCheckBox(QStringLiteral("显示"));
+    showKeyCheck_ = new QCheckBox(QStringLiteral("显示"), settingsDrawer_);
     connect(showKeyCheck_, &QCheckBox::toggled, this, [this](bool on) {
         apiKeyInput_->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
     });
-    row2->addWidget(showKeyCheck_);
-    cfgVBox->addLayout(row2);
+    dRow1->addWidget(showKeyCheck_);
+
+    saveCfgBtn_ = new QPushButton(QStringLiteral("保存并同步至 AIGC"), settingsDrawer_);
+    saveCfgBtn_->setCursor(Qt::PointingHandCursor);
+    dRow1->addWidget(saveCfgBtn_);
+    dLayout->addLayout(dRow1);
 
     connStatusLabel_ = new QLabel(
-        QStringLiteral("提示：填入 Google Gemini API Key 后点击「测试连接 / 拉取模型」可自动拉取您账户下最新可用模型；未填 Key 时也可先体验本地 459 景点知识库问答。"));
+        QStringLiteral("智能识别已开启：粘贴 API Key 或接口地址会自动匹配对应大模型；点击「保存并同步至 AIGC」后本机加密目录持久保存，下次免重填。"),
+        settingsDrawer_);
     connStatusLabel_->setWordWrap(true);
     connStatusLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:12px;"));
-    cfgVBox->addWidget(connStatusLabel_);
+    dLayout->addWidget(connStatusLabel_);
+    stageLayout->addWidget(settingsDrawer_);
 
-    root->addWidget(cfgCard);
+    // 2.3 原生 Qt 气泡对话流区（支持居中欢迎页 + 真实头像气泡 + 一键复制 + 内联高德定位胶囊）
+    chatScroll_ = new QScrollArea(stage);
+    chatScroll_->setWidgetResizable(true);
+    chatScroll_->setFrameShape(QFrame::NoFrame);
+    chatScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    chatScroll_->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
 
-    // 2. 主对话流展示框
-    chatView_ = new QTextBrowser(this);
-    chatView_->setOpenExternalLinks(true);
-    chatView_->setStyleSheet(QStringLiteral(
-        "QTextBrowser { background:#ffffff; border:1px solid #e2e8f0; border-radius:14px; padding:12px; }"));
-    applyCardShadow(chatView_, 14, 3, 14);
-    root->addWidget(chatView_, 1);
+    chatStreamContainer_ = new QWidget();
+    chatStreamContainer_->setObjectName(QStringLiteral("ChatStreamBody"));
+    chatStreamContainer_->setStyleSheet(QStringLiteral("QWidget#ChatStreamBody { background: transparent; }"));
+    chatStreamLayout_ = new QVBoxLayout(chatStreamContainer_);
+    chatStreamLayout_->setContentsMargins(28, 22, 28, 18);
+    chatStreamLayout_->setSpacing(14);
 
-    // 动态识别景点直达地图胶囊栏（默认隐藏，识别到景点时弹出）
-    spotChipsWrap_ = new QWidget(this);
-    spotChipsRow_ = new QHBoxLayout(spotChipsWrap_);
-    spotChipsRow_->setContentsMargins(0, 0, 0, 0);
-    spotChipsRow_->setSpacing(8);
-    spotChipsWrap_->setVisible(false);
-    root->addWidget(spotChipsWrap_);
+    welcomeStage_ = createWelcomeStage();
+    chatStreamLayout_->addWidget(welcomeStage_);
+    chatStreamLayout_->addStretch(1);
 
-    // 3. 快捷旅行提问胶囊
-    auto* quickRow = new QHBoxLayout();
-    quickRow->setSpacing(8);
-    auto* qLbl = new QLabel(QStringLiteral("快捷提问:"));
-    qLbl->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px; font-weight:700;"));
-    quickRow->addWidget(qLbl);
+    chatScroll_->setWidget(chatStreamContainer_);
+    stageLayout->addWidget(chatScroll_, 1);
 
-    const QStringList quickPrompts = {
-        QStringLiteral("帮我规划北京故宫+天坛+颐和园2日精华游"),
-        QStringLiteral("去杭州西湖怎么避开人流？有哪些真实避坑建议？"),
-        QStringLiteral("对比推荐黄山、九寨沟和张家界的最佳游览路线"),
-        QStringLiteral("规划北京邮电大学+清华+北大高校文化一日游")
-    };
-    for (const QString& qp : quickPrompts) {
-        auto* btn = new QPushButton(qp);
-        btn->setProperty("role", QStringLiteral("secondary"));
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setStyleSheet(QStringLiteral(
-            "QPushButton { background:#ffffff; color:#334155; border:1px solid #cbd5e1; border-radius:14px;"
-            "padding:5px 12px; font-size:12px; font-weight:600; }"
-            "QPushButton:hover { background:#eff6ff; color:#1d4ed8; border-color:#93c5fd; }"));
-        connect(btn, &QPushButton::clicked, this, [this, qp]() {
-            promptInput_->setText(qp);
-            onSendMessage();
-        });
-        quickRow->addWidget(btn);
-    }
-    quickRow->addStretch(1);
-    root->addLayout(quickRow);
+    // 2.4 底部现代悬浮胶囊输入栏
+    auto* composerOuter = new QWidget(stage);
+    composerOuter->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* compOuterLay = new QVBoxLayout(composerOuter);
+    compOuterLay->setContentsMargins(28, 6, 28, 16);
+    compOuterLay->setSpacing(6);
 
-    // 4. 底部消息输入框
-    auto* inputRow = new QHBoxLayout();
-    inputRow->setSpacing(10);
-    promptInput_ = new QLineEdit(this);
-    promptInput_->setMinimumHeight(40);
-    promptInput_->setPlaceholderText(QStringLiteral("向 Gemini / 大模型提问：行程规划、景点避坑、预算建议、路线安排、历史文化讲解..."));
-    inputRow->addWidget(promptInput_, 1);
+    auto* composerBox = new QFrame(composerOuter);
+    composerBox->setObjectName(QStringLiteral("FloatingComposer"));
+    composerBox->setStyleSheet(QStringLiteral(
+        "QFrame#FloatingComposer { background:#ffffff; border:1.5px solid #cbd5e1; border-radius:16px; }"
+        "QFrame#FloatingComposer:hover { border:1.5px solid #93c5fd; }"));
+    applyCardShadow(composerBox, 20, 4, 20);
 
-    sendBtn_ = new QPushButton(QStringLiteral("发送给大模型"), this);
-    sendBtn_->setMinimumHeight(40);
-    sendBtn_->setMinimumWidth(128);
+    auto* boxRow = new QHBoxLayout(composerBox);
+    boxRow->setContentsMargins(16, 8, 10, 8);
+    boxRow->setSpacing(10);
+
+    promptInput_ = new QLineEdit(composerBox);
+    promptInput_->setPlaceholderText(QStringLiteral("向智游 AI 提问：帮我规划行程、查景点避坑、推荐美食或拍摄机位（按 Enter 发送）..."));
+    promptInput_->setStyleSheet(QStringLiteral(
+        "QLineEdit { border:none; background:transparent; font-size:14px; color:#0f172a; padding:6px 2px; }"));
+    boxRow->addWidget(promptInput_, 1);
+
+    sendBtn_ = new QPushButton(QStringLiteral("发送  ↑"), composerBox);
     sendBtn_->setCursor(Qt::PointingHandCursor);
-    inputRow->addWidget(sendBtn_);
+    sendBtn_->setFixedHeight(38);
+    sendBtn_->setMinimumWidth(92);
+    sendBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2563eb, stop:1 #0284c7);"
+        "color:#ffffff; border:none; border-radius:12px; font-size:13.5px; font-weight:700; padding:0 16px; }"
+        "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #3b82f6, stop:1 #0ea5e9); }"
+        "QPushButton:disabled { background:#cbd5e1; color:#64748b; }"));
+    boxRow->addWidget(sendBtn_);
+    compOuterLay->addWidget(composerBox);
 
-    auto* clearBtn = new QPushButton(QStringLiteral("清空对话"), this);
-    clearBtn->setProperty("role", QStringLiteral("secondary"));
-    clearBtn->setMinimumHeight(40);
-    clearBtn->setCursor(Qt::PointingHandCursor);
-    inputRow->addWidget(clearBtn);
-    root->addLayout(inputRow);
+    auto* footHint = new QLabel(
+        QStringLiteral("支持 17 家主流大模型原生/兼容协议 · 回复中提及全国热门景点时自动附带「一键定位高德实景地图」胶囊"),
+        composerOuter);
+    footHint->setAlignment(Qt::AlignCenter);
+    footHint->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11.5px;"));
+    compOuterLay->addWidget(footHint);
 
+    stageLayout->addWidget(composerOuter);
+    outer->addWidget(stage, 1);
+
+    // 信号连接
     connect(providerCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &AiChatWidget::onProviderChanged);
+    connect(modelCombo_, &QComboBox::currentTextChanged, this, [this](const QString&) {
+        updateSideStatusCard();
+    });
     connect(testConnBtn_, &QPushButton::clicked, this, &AiChatWidget::onTestConnection);
     connect(saveCfgBtn_, &QPushButton::clicked, this, &AiChatWidget::onSaveConfig);
+    connect(drawerToggleBtn_, &QPushButton::clicked, this, &AiChatWidget::onToggleSettingsDrawer);
     connect(sendBtn_, &QPushButton::clicked, this, &AiChatWidget::onSendMessage);
     connect(promptInput_, &QLineEdit::returnPressed, this, &AiChatWidget::onSendMessage);
-    connect(clearBtn, &QPushButton::clicked, this, &AiChatWidget::onClearChat);
+
+    // 智能识别：粘贴 API Key 或修改接口地址时自动切换对应大模型厂商
+    auto smartDetectChat = [this]() {
+        ChatProvider detected = ChatProvider::GoogleGemini;
+        QString reason;
+        if (aigc::LlmClient::detectChatProvider(apiKeyInput_->text(), baseUrlInput_->text(), &detected, &reason)) {
+            const int idx = providerCombo_->findData(static_cast<int>(detected));
+            if (idx >= 0 && providerCombo_->currentIndex() != idx) {
+                const QSignalBlocker b(providerCombo_);
+                providerCombo_->setCurrentIndex(idx);
+                modelCombo_->clear();
+                modelCombo_->addItems(aigc::LlmClient::presetModels(detected));
+                modelCombo_->setCurrentText(aigc::LlmClient::defaultModel(detected));
+                if (baseUrlInput_->text().trimmed().isEmpty()) {
+                    baseUrlInput_->setText(aigc::LlmClient::defaultBaseUrl(detected));
+                }
+            }
+            connStatusLabel_->setStyleSheet(QStringLiteral("color:#059669; font-weight:700; font-size:12px;"));
+            connStatusLabel_->setText(QStringLiteral("✦ 智能识别成功：") + reason);
+            updateSideStatusCard();
+        }
+    };
+    connect(apiKeyInput_, &QLineEdit::textChanged, this, smartDetectChat);
+    connect(baseUrlInput_, &QLineEdit::editingFinished, this, smartDetectChat);
+}
+
+QWidget* AiChatWidget::createLeftSidebar() {
+    auto* side = new QFrame(this);
+    side->setObjectName(QStringLiteral("ChatLeftSide"));
+    side->setFixedWidth(236);
+    side->setStyleSheet(QStringLiteral(
+        "QFrame#ChatLeftSide { background:#f8fafc; border-right:1px solid #e2e8f0; }"));
+
+    auto* vbox = new QVBoxLayout(side);
+    vbox->setContentsMargins(14, 14, 14, 14);
+    vbox->setSpacing(10);
+
+    // 顶部新建对话按钮
+    auto* newBtn = new QPushButton(QStringLiteral("+  新建旅游对话"), side);
+    newBtn->setCursor(Qt::PointingHandCursor);
+    newBtn->setFixedHeight(40);
+    newBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #2563eb, stop:1 #0284c7);"
+        "color:#ffffff; border:none; border-radius:10px; font-size:13.5px; font-weight:700; }"
+        "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #3b82f6, stop:1 #0ea5e9); }"));
+    connect(newBtn, &QPushButton::clicked, this, &AiChatWidget::onNewSession);
+    vbox->addWidget(newBtn);
+
+    // 顾问角色模式区
+    auto* pTitle = new QLabel(QStringLiteral("旅行顾问角色"), side);
+    pTitle->setStyleSheet(QStringLiteral("color:#64748b; font-size:11.5px; font-weight:700; margin-top:4px;"));
+    vbox->addWidget(pTitle);
+
+    personaButtons_.clear();
+    for (int i = 0; i < 4; ++i) {
+        auto* btn = new QPushButton(side);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setFixedHeight(48);
+        btn->setProperty("personaActive", false);
+        auto* bl = new QVBoxLayout(btn);
+        bl->setContentsMargins(12, 6, 10, 6);
+        bl->setSpacing(1);
+        auto* t1 = new QLabel(QString::fromUtf8(kPersonas[i].name), btn);
+        t1->setStyleSheet(QStringLiteral("font-size:12.5px; font-weight:700; color:#0f172a;"));
+        auto* t2 = new QLabel(QString::fromUtf8(kPersonas[i].subtitle), btn);
+        t2->setStyleSheet(QStringLiteral("font-size:11px; color:#64748b;"));
+        bl->addWidget(t1);
+        bl->addWidget(t2);
+        connect(btn, &QPushButton::clicked, this, [this, i]() { selectPersona(i); });
+        vbox->addWidget(btn);
+        personaButtons_.append(btn);
+    }
+
+    // 历史会话列表
+    auto* sTitle = new QLabel(QStringLiteral("对话会话"), side);
+    sTitle->setStyleSheet(QStringLiteral("color:#64748b; font-size:11.5px; font-weight:700; margin-top:4px;"));
+    vbox->addWidget(sTitle);
+
+    sessionList_ = new QListWidget(side);
+    sessionList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sessionList_->setTextElideMode(Qt::ElideRight);
+    sessionList_->setStyleSheet(QStringLiteral(
+        "QListWidget { background:transparent; border:none; outline:none; }"
+        "QListWidget::item { padding:8px 10px; border-radius:8px; color:#334155; margin-bottom:3px; }"
+        "QListWidget::item:hover { background:#e2e8f0; }"
+        "QListWidget::item:selected { background:#dbeafe; color:#1d4ed8; font-weight:700; }"));
+    connect(sessionList_, &QListWidget::currentRowChanged, this, &AiChatWidget::onSessionSelected);
+    vbox->addWidget(sessionList_, 1);
+
+    // 底部当前引擎状态卡
+    auto* statusCard = new QFrame(side);
+    statusCard->setObjectName(QStringLiteral("ChatSideStatusCard"));
+    statusCard->setStyleSheet(QStringLiteral(
+        "QFrame#ChatSideStatusCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:11px; }"));
+    applyCardShadow(statusCard, 10, 2, 10);
+    auto* scLay = new QVBoxLayout(statusCard);
+    scLay->setContentsMargins(12, 10, 12, 10);
+    scLay->setSpacing(4);
+
+    sideModelTitle_ = new QLabel(QStringLiteral("● Google Gemini"), statusCard);
+    sideModelTitle_->setStyleSheet(QStringLiteral("font-size:12px; font-weight:700; color:#0f172a;"));
+    sideModelSub_ = new QLabel(QStringLiteral("gemini-3.5-flash-lite"), statusCard);
+    sideModelSub_->setStyleSheet(QStringLiteral("font-size:11px; color:#64748b;"));
+
+    auto* sideCfgBtn = new QPushButton(QStringLiteral("⚙ 配置 API 与密钥"), statusCard);
+    sideCfgBtn->setProperty("role", QStringLiteral("secondary"));
+    sideCfgBtn->setCursor(Qt::PointingHandCursor);
+    sideCfgBtn->setFixedHeight(30);
+    connect(sideCfgBtn, &QPushButton::clicked, this, &AiChatWidget::onToggleSettingsDrawer);
+
+    scLay->addWidget(sideModelTitle_);
+    scLay->addWidget(sideModelSub_);
+    scLay->addSpacing(2);
+    scLay->addWidget(sideCfgBtn);
+    vbox->addWidget(statusCard);
+
+    return side;
+}
+
+QWidget* AiChatWidget::createWelcomeStage() {
+    auto* wrap = new QWidget();
+    wrap->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* vbox = new QVBoxLayout(wrap);
+    vbox->setContentsMargins(20, 24, 20, 12);
+    vbox->setSpacing(12);
+    vbox->setAlignment(Qt::AlignHCenter);
+
+    auto* logo = new QLabel(wrap);
+    logo->setPixmap(makeBrandLogoPixmap(54));
+    logo->setAlignment(Qt::AlignCenter);
+    vbox->addWidget(logo);
+
+    auto* h1 = new QLabel(QStringLiteral("今天想去哪里探索？"), wrap);
+    h1->setAlignment(Qt::AlignCenter);
+    h1->setStyleSheet(QStringLiteral("font-size:24px; font-weight:800; color:#0f172a;"));
+    vbox->addWidget(h1);
+
+    auto* sub = new QLabel(
+        QStringLiteral("兼容 Google Gemini、Claude、GPT、DeepSeek、通义千问、豆包、Kimi、智谱、混元、文心、Ollama 等 17 家主流大模型\n"
+                       "回答中提及热门景点将自动生成「一键定位高德实景地图」快捷胶囊"),
+        wrap);
+    sub->setAlignment(Qt::AlignCenter);
+    sub->setWordWrap(true);
+    sub->setFixedWidth(700);
+    sub->setStyleSheet(QStringLiteral("font-size:13px; color:#64748b;"));
+    vbox->addWidget(sub, 0, Qt::AlignHCenter);
+    vbox->addSpacing(10);
+
+    // 2×2 现代视觉引导提问卡片
+    auto* gridWrap = new QWidget(wrap);
+    gridWrap->setFixedWidth(760);
+    auto* grid = new QGridLayout(gridWrap);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(14);
+    grid->setVerticalSpacing(12);
+
+    struct StarterCard {
+        const char* title;
+        const char* desc;
+        const char* accent;
+        const char* prompt;
+    };
+    static const StarterCard kStarters[4] = {
+        {"故宫 + 天坛 + 颐和园 2 日精华游", "高效串联北京中轴与皇家园林，附预约与交通建议",
+         "#2563eb", "帮我规划北京故宫+天坛+颐和园2日精华游"},
+        {"杭州西湖错峰慢游与避坑指南", "清晨苏堤、手划船真实价格与雷峰塔落日机位",
+         "#059669", "去杭州西湖怎么避开人流？有哪些真实避坑建议？"},
+        {"黄山 · 九寨沟 · 张家界深度对比", "结合季节风光、体力难度与摄影出片率帮你选",
+         "#d97706", "对比推荐黄山、九寨沟和张家界的最佳游览路线"},
+        {"北邮 · 清华 · 北大高校文化一日游", "打卡西土城银杏大道、二校门与未名湖博雅塔",
+         "#7c3aed", "规划北京邮电大学+清华大学+北京大学高校文化一日游"},
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        auto* card = new QPushButton(gridWrap);
+        card->setObjectName(QStringLiteral("StarterCardBtn"));
+        card->setCursor(Qt::PointingHandCursor);
+        card->setFixedSize(372, 82);
+        card->setStyleSheet(QStringLiteral(
+            "QPushButton#StarterCardBtn { background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid %1;"
+            "border-radius:12px; text-align:left; padding:0px; min-height:82px; }"
+            "QPushButton#StarterCardBtn:hover { background:#f8fbff; border:1px solid #93c5fd; border-left:4px solid %1; }")
+                                .arg(QString::fromUtf8(kStarters[i].accent)));
+        applyCardShadow(card, 14, 3, 12);
+
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(16, 12, 16, 12);
+        cl->setSpacing(4);
+        auto* t1 = new QLabel(QString::fromUtf8(kStarters[i].title), card);
+        t1->setStyleSheet(QStringLiteral("font-size:13.5px; font-weight:800; color:#0f172a;"));
+        auto* t2 = new QLabel(QString::fromUtf8(kStarters[i].desc), card);
+        t2->setStyleSheet(QStringLiteral("font-size:12px; color:#64748b;"));
+        cl->addWidget(t1);
+        cl->addWidget(t2);
+
+        const QString promptStr = QString::fromUtf8(kStarters[i].prompt);
+        connect(card, &QPushButton::clicked, this, [this, promptStr]() {
+            promptInput_->setText(promptStr);
+            onSendMessage();
+        });
+        grid->addWidget(card, i / 2, i % 2);
+    }
+    vbox->addWidget(gridWrap, 0, Qt::AlignHCenter);
+    return wrap;
+}
+
+void AiChatWidget::selectPersona(int idx) {
+    if (idx < 0 || idx >= personaButtons_.size()) return;
+    activePersona_ = idx;
+    if (activeSessionIdx_ >= 0 && activeSessionIdx_ < static_cast<int>(sessions_.size())) {
+        sessions_[static_cast<size_t>(activeSessionIdx_)].personaIndex = idx;
+    }
+    for (int i = 0; i < personaButtons_.size(); ++i) {
+        const bool active = (i == idx);
+        const QString col = QString::fromUtf8(kPersonas[i].color);
+        personaButtons_[i]->setStyleSheet(
+            active ? QStringLiteral(
+                         "QPushButton { background:#eff6ff; border:1.5px solid %1; border-left:4px solid %1;"
+                         "border-radius:10px; text-align:left; padding:0px; min-height:48px; }")
+                         .arg(col)
+                   : QStringLiteral(
+                         "QPushButton { background:#ffffff; border:1px solid #e2e8f0; border-left:3px solid %1;"
+                         "border-radius:10px; text-align:left; padding:0px; min-height:48px; }"
+                         "QPushButton:hover { background:#f1f5f9; border-color:#cbd5e1; }")
+                         .arg(col));
+    }
 }
 
 void AiChatWidget::loadInitialConfig() {
@@ -260,12 +537,44 @@ void AiChatWidget::loadInitialConfig() {
         modelCombo_->setCurrentText(m);
     }
     if (!cfg.apiKey.empty()) {
+        const QSignalBlocker kb(apiKeyInput_);
         apiKeyInput_->setText(QString::fromStdString(cfg.apiKey));
-        topModeBadge_->setText(QStringLiteral("● 已载入 %1 密钥")
-                                   .arg(aigc::LlmClient::providerDisplayName(cfg.provider)));
-        topModeBadge_->setStyleSheet(QStringLiteral(
-            "background:#d1fae5; color:#047857; padding:5px 13px; border-radius:12px;"
-            "font-size:12px; font-weight:700;"));
+        // 已有保存密钥时自动收起设置抽屉，让 90% 画面留给纯净现代对话！
+        settingsDrawer_->setVisible(false);
+    } else {
+        // 首次使用未填 Key 时默认收起或半开：默认收起保持界面极简高级，顶部按钮清晰引导一键展开！
+        settingsDrawer_->setVisible(false);
+    }
+    updateSideStatusCard();
+}
+
+void AiChatWidget::updateSideStatusCard() {
+    const auto prov = static_cast<ChatProvider>(providerCombo_->currentData().toInt());
+    const QString provName = aigc::LlmClient::providerDisplayName(prov);
+    const QString modelName = modelCombo_->currentText().trimmed();
+    const bool ready = !aigc::LlmClient::providerRequiresApiKey(prov) || !apiKeyInput_->text().trimmed().isEmpty();
+
+    if (sideModelTitle_) {
+        sideModelTitle_->setText((ready ? QStringLiteral("● ") : QStringLiteral("○ ")) + provName);
+        sideModelTitle_->setStyleSheet(
+            ready ? QStringLiteral("font-size:12px; font-weight:700; color:#059669;")
+                  : QStringLiteral("font-size:12px; font-weight:700; color:#475569;"));
+    }
+    if (sideModelSub_) {
+        sideModelSub_->setText(modelName.isEmpty() ? aigc::LlmClient::defaultModel(prov) : modelName);
+    }
+    if (topStatusPill_) {
+        if (ready) {
+            topStatusPill_->setText(QStringLiteral("● 接口已就绪"));
+            topStatusPill_->setStyleSheet(QStringLiteral(
+                "background:#d1fae5; color:#047857; padding:4px 11px; border-radius:11px;"
+                "font-size:11.5px; font-weight:700;"));
+        } else {
+            topStatusPill_->setText(QStringLiteral("○ 未填密钥（本地知识库）"));
+            topStatusPill_->setStyleSheet(QStringLiteral(
+                "background:#f1f5f9; color:#475569; padding:4px 11px; border-radius:11px;"
+                "font-size:11.5px; font-weight:700;"));
+        }
     }
 }
 
@@ -276,15 +585,16 @@ void AiChatWidget::onProviderChanged(int) {
     modelCombo_->addItems(aigc::LlmClient::presetModels(prov));
     modelCombo_->setCurrentText(aigc::LlmClient::defaultModel(prov));
     if (prov == ChatProvider::OllamaLocal) {
-        apiKeyInput_->setPlaceholderText(QStringLiteral("本地 Ollama 无需 API Key，直接点击「测试连接 / 拉取模型」或发消息"));
+        apiKeyInput_->setPlaceholderText(QStringLiteral("本地 Ollama 无需 API Key，直接点击「测试 / 拉取模型」或发消息"));
     } else if (prov == ChatProvider::GoogleGemini) {
-        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Google Gemini API Key（AIza...），支持自定义代理 Base URL"));
+        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Google Gemini API Key（AIza...），免费层推荐 gemini-3.5-flash-lite"));
     } else if (prov == ChatProvider::AnthropicClaude) {
-        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Anthropic Claude API Key（sk-ant-...），走原生 /v1/messages 协议"));
+        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Anthropic Claude API Key（sk-ant-...），原生 /v1/messages 协议"));
     } else {
-        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 %1 API Key（支持本地保存或环境变量）")
+        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 %1 API Key（粘贴即可自动识别）")
                                              .arg(aigc::LlmClient::providerDisplayName(prov)));
     }
+    updateSideStatusCard();
 }
 
 aigc::ChatEndpointConfig AiChatWidget::currentConfig() const {
@@ -297,11 +607,22 @@ aigc::ChatEndpointConfig AiChatWidget::currentConfig() const {
     return cfg;
 }
 
+void AiChatWidget::onToggleSettingsDrawer() {
+    settingsDrawer_->setVisible(!settingsDrawer_->isVisible());
+    drawerToggleBtn_->setText(settingsDrawer_->isVisible() ? QStringLiteral("收起密钥面板")
+                                                           : QStringLiteral("⚙ 接口与密钥"));
+}
+
 void AiChatWidget::onTestConnection() {
     auto cfg = currentConfig();
+    if (aigc::LlmClient::providerRequiresApiKey(cfg.provider) && cfg.apiKey.empty()) {
+        settingsDrawer_->setVisible(true);
+        drawerToggleBtn_->setText(QStringLiteral("收起密钥面板"));
+        apiKeyInput_->setFocus();
+    }
     testConnBtn_->setEnabled(false);
     connStatusLabel_->setStyleSheet(QStringLiteral("color:#2563eb; font-weight:600; font-size:12px;"));
-    connStatusLabel_->setText(QStringLiteral("正在连接 %1 并拉取可用模型列表...").arg(baseUrlInput_->text().trimmed()));
+    connStatusLabel_->setText(QStringLiteral("正在连接 %1 并拉取可用模型...").arg(baseUrlInput_->text().trimmed()));
     QCoreApplication::processEvents();
 
     const auto res = aigc::LlmClient::testConnectionAndListModels(cfg);
@@ -310,12 +631,6 @@ void AiChatWidget::onTestConnection() {
     if (res.ok) {
         connStatusLabel_->setStyleSheet(QStringLiteral("color:#059669; font-weight:700; font-size:12px;"));
         connStatusLabel_->setText(QStringLiteral("✔ ") + res.message);
-        topModeBadge_->setText(QStringLiteral("● %1 在线 (%2 ms)")
-                                   .arg(aigc::LlmClient::providerDisplayName(cfg.provider))
-                                   .arg(res.elapsedMs));
-        topModeBadge_->setStyleSheet(QStringLiteral(
-            "background:#d1fae5; color:#047857; padding:5px 13px; border-radius:12px;"
-            "font-size:12px; font-weight:700;"));
         if (!res.models.isEmpty()) {
             const QString prev = modelCombo_->currentText().trimmed();
             modelCombo_->clear();
@@ -324,10 +639,16 @@ void AiChatWidget::onTestConnection() {
                 modelCombo_->setCurrentText(prev);
             }
         }
+        topStatusPill_->setText(QStringLiteral("● 在线 · %1 ms").arg(res.elapsedMs));
+        topStatusPill_->setStyleSheet(QStringLiteral(
+            "background:#d1fae5; color:#047857; padding:4px 11px; border-radius:11px;"
+            "font-size:11.5px; font-weight:700;"));
+        updateSideStatusCard();
     } else {
+        settingsDrawer_->setVisible(true);
+        drawerToggleBtn_->setText(QStringLiteral("收起密钥面板"));
         connStatusLabel_->setStyleSheet(QStringLiteral("color:#dc2626; font-weight:700; font-size:12px;"));
-        connStatusLabel_->setText(QStringLiteral("✖ 连接失败：%1（若使用 Google 官方地址超时，可填入代理/中转 Base URL 或切换国内模型）")
-                                      .arg(res.message));
+        connStatusLabel_->setText(QStringLiteral("✖ 连接失败：%1").arg(res.message));
     }
 }
 
@@ -336,50 +657,243 @@ void AiChatWidget::onSaveConfig() {
     if (aigc::LlmClient::saveConfigToLocal(cfg)) {
         connStatusLabel_->setStyleSheet(QStringLiteral("color:#059669; font-weight:700; font-size:12px;"));
         connStatusLabel_->setText(
-            QStringLiteral("✔ 已保存至本地 config/secrets.json（已被 .gitignore 忽略，绝不上传仓库），对话助手与 AIGC 动画均会自动复用。"));
-        if (!cfg.apiKey.empty()) {
-            topModeBadge_->setText(QStringLiteral("● 已保存 %1 配置")
-                                       .arg(aigc::LlmClient::providerDisplayName(cfg.provider)));
-            topModeBadge_->setStyleSheet(QStringLiteral(
-                "background:#d1fae5; color:#047857; padding:5px 13px; border-radius:12px;"
-                "font-size:12px; font-weight:700;"));
-        }
+            QStringLiteral("✔ 已保存至本地 config/secrets.json（已忽略入库），AIGC 动画模块已自动同步该密钥！"));
+        updateSideStatusCard();
+        emit apiConfigSaved();
     } else {
         connStatusLabel_->setStyleSheet(QStringLiteral("color:#dc2626; font-weight:700; font-size:12px;"));
-        connStatusLabel_->setText(QStringLiteral("✖ 保存 config/secrets.json 失败，请检查目录写权限。"));
+        connStatusLabel_->setText(QStringLiteral("✖ 保存 config/secrets.json 失败，请检查权限。"));
     }
 }
 
-void AiChatWidget::renderWelcomeCard() {
-    transcriptHtml_.clear();
-    const QString welcome = QStringLiteral(
-        "<table width='100%' cellspacing='0' cellpadding='16' bgcolor='#1e3a8a' style='margin-bottom:14px;'>"
-        "<tr><td>"
-        "<div style='font-size:12px; color:#93c5fd; font-weight:700; margin-bottom:4px;'>✦ 智能旅游规划顾问 · 深度联动高德实景地图与 459 个真实景点库</div>"
-        "<div style='font-size:18px; font-weight:800; color:#ffffff; margin-bottom:8px;'>你好！我是智游 AI 对话助手（已全面兼容市面上 17 家主流大模型）</div>"
-        "<div style='font-size:13px; color:#e0f2fe; line-height:1.7;'>"
-        "• <b>国际旗舰</b>：Google Gemini 原生 API、Anthropic Claude 原生 API、OpenAI GPT、xAI Grok、OpenRouter。<br>"
-        "• <b>国内主流</b>：DeepSeek、阿里云通义千问、字节豆包（火山方舟）、月之暗面 Kimi、智谱 GLM、腾讯混元、百度千帆文心、MiniMax、零一万物、硅基流动。<br>"
-        "• <b>离线/中转</b>：本地 Ollama（免 Key 直连）及任意 OneAPI / NewAPI 中转站；回复中提到的景点自动生成<b>「一键定位到高德实景地图」</b>按钮。"
-        "</div>"
-        "</td></tr></table>");
-    transcriptHtml_.append(welcome);
-    chatView_->setHtml(transcriptHtml_.join(QString()));
+void AiChatWidget::refreshSessionListUi() {
+    if (!sessionList_) return;
+    const QSignalBlocker blocker(sessionList_);
+    sessionList_->clear();
+    for (const auto& s : sessions_) {
+        sessionList_->addItem(QStringLiteral("💬  ") + s.title);
+    }
+    if (activeSessionIdx_ >= 0 && activeSessionIdx_ < sessionList_->count()) {
+        sessionList_->setCurrentRow(activeSessionIdx_);
+    }
 }
 
-void AiChatWidget::appendMessageHtml(const QString& htmlBlock) {
-    transcriptHtml_.append(htmlBlock);
-    chatView_->setHtml(transcriptHtml_.join(QString()));
-    if (auto* sb = chatView_->verticalScrollBar()) {
-        sb->setValue(sb->maximum());
+void AiChatWidget::onNewSession() {
+    ChatSession s;
+    s.title = QStringLiteral("新旅行对话 %1").arg(sessions_.size() + 1);
+    s.personaIndex = activePersona_;
+    sessions_.push_back(std::move(s));
+    activeSessionIdx_ = static_cast<int>(sessions_.size()) - 1;
+    refreshSessionListUi();
+    renderActiveSession();
+    promptInput_->setFocus();
+}
+
+void AiChatWidget::onSessionSelected(int row) {
+    if (row < 0 || row >= static_cast<int>(sessions_.size()) || row == activeSessionIdx_) return;
+    activeSessionIdx_ = row;
+    selectPersona(sessions_[static_cast<size_t>(row)].personaIndex);
+    renderActiveSession();
+}
+
+void AiChatWidget::renderActiveSession() {
+    // 清理现有消息气泡（保留 welcomeStage_ 与底部 stretch）
+    for (int i = chatStreamLayout_->count() - 1; i >= 0; --i) {
+        QLayoutItem* item = chatStreamLayout_->itemAt(i);
+        if (!item) continue;
+        QWidget* w = item->widget();
+        if (w && w != welcomeStage_) {
+            chatStreamLayout_->removeWidget(w);
+            w->deleteLater();
+        }
     }
+
+    const auto& sess = sessions_[static_cast<size_t>(activeSessionIdx_)];
+    welcomeStage_->setVisible(sess.bubbles.empty());
+    for (const auto& b : sess.bubbles) {
+        appendBubbleWidget(b);
+    }
+    scrollToBottom();
+}
+
+void AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec) {
+    welcomeStage_->setVisible(false);
+
+    auto* rowWidget = new QWidget(chatStreamContainer_);
+    rowWidget->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* rowLay = new QHBoxLayout(rowWidget);
+    rowLay->setContentsMargins(0, 0, 0, 0);
+    rowLay->setSpacing(10);
+
+    if (rec.role == QStringLiteral("user")) {
+        rowLay->addStretch(1);
+
+        auto* bubble = new QFrame(rowWidget);
+        bubble->setObjectName(QStringLiteral("UserMsgBubble"));
+        bubble->setMaximumWidth(640);
+        bubble->setStyleSheet(QStringLiteral(
+            "QFrame#UserMsgBubble { background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2563eb, stop:1 #1d4ed8);"
+            "border-radius:16px; border-top-right-radius:4px; border:none; }"));
+        applyCardShadow(bubble, 14, 3, 22);
+
+        auto* bl = new QVBoxLayout(bubble);
+        bl->setContentsMargins(16, 11, 16, 11);
+        bl->setSpacing(4);
+        auto* txt = new QLabel(rec.content, bubble);
+        txt->setWordWrap(rec.content.size() > 36);
+        txt->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        txt->setStyleSheet(QStringLiteral("color:#ffffff; font-size:13.5px; line-height:1.5;"));
+        bl->addWidget(txt);
+
+        auto* ts = new QLabel(rec.timeText, bubble);
+        ts->setAlignment(Qt::AlignRight);
+        ts->setStyleSheet(QStringLiteral("color:rgba(219,234,254,0.85); font-size:10.5px;"));
+        bl->addWidget(ts);
+        rowLay->addWidget(bubble);
+
+        auto* avatar = new QLabel(QStringLiteral("我"), rowWidget);
+        avatar->setFixedSize(34, 34);
+        avatar->setAlignment(Qt::AlignCenter);
+        avatar->setStyleSheet(QStringLiteral(
+            "background:#0f172a; color:#ffffff; border-radius:17px; font-size:13px; font-weight:800;"));
+        rowLay->addWidget(avatar, 0, Qt::AlignTop);
+    } else {
+        const bool isErr = (rec.role == QStringLiteral("error"));
+
+        auto* avatar = new QLabel(isErr ? QStringLiteral("!") : QStringLiteral("✦"), rowWidget);
+        avatar->setFixedSize(34, 34);
+        avatar->setAlignment(Qt::AlignCenter);
+        avatar->setStyleSheet(
+            isErr ? QStringLiteral("background:#dc2626; color:#ffffff; border-radius:17px; font-size:15px; font-weight:800;")
+                  : QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2563eb, stop:1 #06b6d4);"
+                                   "color:#ffffff; border-radius:17px; font-size:15px; font-weight:800;"));
+        rowLay->addWidget(avatar, 0, Qt::AlignTop);
+
+        auto* card = new QFrame(rowWidget);
+        card->setObjectName(isErr ? QStringLiteral("ErrMsgBubble") : QStringLiteral("AiMsgBubble"));
+        card->setMaximumWidth(780);
+        card->setStyleSheet(
+            isErr ? QStringLiteral("QFrame#ErrMsgBubble { background:#fff5f5; border:1px solid #fecaca;"
+                                   "border-left:4px solid #dc2626; border-radius:14px; }")
+                  : QStringLiteral("QFrame#AiMsgBubble { background:#ffffff; border:1px solid #e2e8f0;"
+                                   "border-radius:16px; border-top-left-radius:4px; }"));
+        applyCardShadow(card, 16, 3, 14);
+
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(16, 12, 16, 12);
+        cl->setSpacing(8);
+
+        // 顶部模型标签与时间
+        auto* metaRow = new QHBoxLayout();
+        auto* badge = new QLabel(rec.badgeText, card);
+        badge->setStyleSheet(
+            isErr ? QStringLiteral("color:#b91c1c; font-size:12px; font-weight:700;")
+                  : QStringLiteral("background:#eff6ff; color:#1d4ed8; padding:2px 9px; border-radius:8px;"
+                                   "font-size:11.5px; font-weight:700;"));
+        auto* ts = new QLabel(rec.timeText, card);
+        ts->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
+        metaRow->addWidget(badge);
+        metaRow->addStretch(1);
+        metaRow->addWidget(ts);
+        cl->addLayout(metaRow);
+
+        // 富文本正文
+        auto* bodyLbl = new QLabel(markdownToRichHtml(rec.content), card);
+        bodyLbl->setWordWrap(true);
+        bodyLbl->setTextFormat(Qt::RichText);
+        bodyLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        bodyLbl->setStyleSheet(
+            isErr ? QStringLiteral("color:#7f1d1d; font-size:13px;")
+                  : QStringLiteral("color:#1e293b; font-size:13.5px;"));
+        cl->addWidget(bodyLbl);
+
+        // 底部交互条：复制 + 一键切免费模型（429 时）+ 内联高德景点定位胶囊
+        auto* actRow = new QHBoxLayout();
+        actRow->setSpacing(8);
+
+        if (isErr && rec.isQuotaZero) {
+            auto* switchFreeBtn = new QPushButton(QStringLiteral("一键切换免费模型 gemini-3.5-flash-lite"), card);
+            switchFreeBtn->setProperty("role", QStringLiteral("accent"));
+            switchFreeBtn->setCursor(Qt::PointingHandCursor);
+            switchFreeBtn->setFixedHeight(30);
+            connect(switchFreeBtn, &QPushButton::clicked, this, [this]() {
+                const int idx = providerCombo_->findData(static_cast<int>(ChatProvider::GoogleGemini));
+                if (idx >= 0) providerCombo_->setCurrentIndex(idx);
+                modelCombo_->setCurrentText(QStringLiteral("gemini-3.5-flash-lite"));
+                updateSideStatusCard();
+                connStatusLabel_->setStyleSheet(QStringLiteral("color:#059669; font-weight:700; font-size:12px;"));
+                connStatusLabel_->setText(QStringLiteral("✔ 已切换至免费层可用模型 gemini-3.5-flash-lite，可直接重新发送！"));
+            });
+            actRow->addWidget(switchFreeBtn);
+        }
+
+        if (!isErr) {
+            auto* copyBtn = new QPushButton(QStringLiteral("复制回复"), card);
+            copyBtn->setProperty("role", QStringLiteral("secondary"));
+            copyBtn->setCursor(Qt::PointingHandCursor);
+            copyBtn->setFixedHeight(28);
+            copyBtn->setStyleSheet(QStringLiteral(
+                "QPushButton { background:#f8fafc; color:#475569; border:1px solid #e2e8f0;"
+                "border-radius:8px; padding:0 10px; font-size:11.5px; font-weight:600; }"
+                "QPushButton:hover { background:#eff6ff; color:#1d4ed8; border-color:#93c5fd; }"));
+            const QString rawCopy = rec.content;
+            connect(copyBtn, &QPushButton::clicked, this, [copyBtn, rawCopy]() {
+                if (auto* cb = QApplication::clipboard()) cb->setText(rawCopy);
+                copyBtn->setText(QStringLiteral("✔ 已复制"));
+                QTimer::singleShot(1400, copyBtn, [copyBtn]() { copyBtn->setText(QStringLiteral("复制回复")); });
+            });
+            actRow->addWidget(copyBtn);
+
+            int spotCount = 0;
+            for (const auto& sp : knownSpots()) {
+                const QString sName = QString::fromUtf8(sp.name);
+                if (rec.content.contains(sName)) {
+                    const QString city = QString::fromUtf8(sp.city);
+                    const double lat = sp.wgsLat;
+                    const double lon = sp.wgsLon;
+                    const bool isCampus = sp.isCampus;
+                    auto* chip = new QPushButton(QStringLiteral("★ 定位 %1 →").arg(sName), card);
+                    chip->setCursor(Qt::PointingHandCursor);
+                    chip->setFixedHeight(28);
+                    chip->setStyleSheet(QStringLiteral(
+                        "QPushButton { background:#ecfdf5; color:#047857; border:1px solid #6ee7b7;"
+                        "border-radius:14px; padding:0 11px; font-size:11.5px; font-weight:700; }"
+                        "QPushButton:hover { background:#10b981; color:#ffffff; border-color:#059669; }"));
+                    connect(chip, &QPushButton::clicked, this, [this, sName, city, lat, lon, isCampus]() {
+                        emit navigateToSpotRequested(sName, city, lat, lon, isCampus);
+                    });
+                    actRow->addWidget(chip);
+                    if (++spotCount >= 4) break;
+                }
+            }
+        }
+        actRow->addStretch(1);
+        cl->addLayout(actRow);
+
+        rowLay->addWidget(card, 1);
+        rowLay->addStretch(0);
+    }
+
+    // 插在底部 stretch 之前
+    const int insertPos = std::max(0, chatStreamLayout_->count() - 1);
+    chatStreamLayout_->insertWidget(insertPos, rowWidget);
+    scrollToBottom();
+}
+
+void AiChatWidget::scrollToBottom() {
+    QTimer::singleShot(25, this, [this]() {
+        if (chatScroll_ && chatScroll_->verticalScrollBar()) {
+            chatScroll_->verticalScrollBar()->setValue(chatScroll_->verticalScrollBar()->maximum());
+        }
+    });
 }
 
 QString AiChatWidget::buildSystemPromptWithContext(const QString& userPrompt) const {
-    QString sys = QStringLiteral(
-        "你是「智游 · TravelAI」个性化旅游系统的专业旅行规划顾问。"
-        "请用简洁、实用、条理清晰的中文回答，优先给出真实可执行的行程路线、预约/交通避坑建议、游览顺序与时间分配。"
-        "以下是系统内已收录且可一键在高德实景地图精准定位的相关景点参考信息：\n");
+    const PersonaPreset& persona = kPersonas[std::clamp(activePersona_, 0, 3)];
+    QString sys = QStringLiteral("你是「智游 · TravelAI」个性化旅游系统的AI顾问。%1\n"
+                                 "请用结构清晰、实用精炼的中文回答（可适当用 ### 小标题与 **加粗** 要点）。\n"
+                                 "以下是系统内可一键在高德实景地图精准定位的相关景点参考数据：\n")
+                      .arg(QString::fromUtf8(persona.systemRole));
     int matched = 0;
     for (const auto& sp : knownSpots()) {
         const QString name = QString::fromUtf8(sp.name);
@@ -401,11 +915,10 @@ QString AiChatWidget::buildSystemPromptWithContext(const QString& userPrompt) co
 
 QString AiChatWidget::buildLocalGroundedReply(const QString& userPrompt) const {
     QStringList matchedBlocks;
-    // 优先精准匹配提问中点名的具体景点；若未点名具体景点再按城市匹配
     for (const auto& sp : knownSpots()) {
         const QString name = QString::fromUtf8(sp.name);
         if (userPrompt.contains(name)) {
-            matchedBlocks.append(QStringLiteral("**%1（%2）**\n- %3")
+            matchedBlocks.append(QStringLiteral("### %1（%2）\n- %3")
                                      .arg(name, QString::fromUtf8(sp.city), QString::fromUtf8(sp.tips)));
         }
     }
@@ -413,61 +926,21 @@ QString AiChatWidget::buildLocalGroundedReply(const QString& userPrompt) const {
         for (const auto& sp : knownSpots()) {
             const QString city = QString::fromUtf8(sp.city);
             if (userPrompt.contains(city)) {
-                matchedBlocks.append(QStringLiteral("**%1（%2）**\n- %3")
+                matchedBlocks.append(QStringLiteral("### %1（%2）\n- %3")
                                          .arg(QString::fromUtf8(sp.name), city, QString::fromUtf8(sp.tips)));
             }
         }
     }
     if (!matchedBlocks.isEmpty()) {
         return QStringLiteral(
-                   "### 基于系统真实景点与攻略库的行程建议\n\n%1\n\n"
-                   "### 操作提示\n"
-                   "- 点击下方识别出的景点胶囊，可直接跳转到「实景地图与导航」进行高德 GCJ-02 精准定位与路线规划。\n"
-                   "- 在上方填入 **Google Gemini API Key**（或 DeepSeek / 通义千问 Key）即可开启真正的云端大语言模型多轮自由对话与定制攻略生成。")
+                   "%1\n\n"
+                   "**操作建议：** 点击本卡片底部的绿色定位胶囊即可直达高德实景地图；点右上角 **「⚙ 接口与密钥」** 填入 Gemini / DeepSeek 等 API Key 即可开启真实云端大模型深度定制。")
             .arg(matchedBlocks.join(QStringLiteral("\n\n")));
     }
     return QStringLiteral(
-        "### 当前处于本地知识库预览模式（尚未填入 API Key）\n\n"
-        "您可以先尝试提问包含 **故宫、天坛、颐和园、西湖、黄山、九寨沟、兵马俑、乌镇、张家界、北邮、清华、北大** 的行程规划问题，系统会结合内置真实攻略给出建议并支持一键跳转高德实景地图。\n\n"
-        "**开启 Google Gemini 真实大模型对话只需两步：**\n"
-        "- 在上方「API Key」栏粘贴您的 Gemini API Key（如境内使用可同时填写中转 Base URL），点击「测试连接 / 拉取模型」即可直连真实大模型！\n"
-        "- 也支持切换至 **DeepSeek / 阿里云通义千问 / 智谱 GLM / 硅基流动** 等国内直连大模型。");
-}
-
-void AiChatWidget::refreshDetectedSpotChips(const QString& text) {
-    while (QLayoutItem* item = spotChipsRow_->takeAt(0)) {
-        if (QWidget* w = item->widget()) w->deleteLater();
-        delete item;
-    }
-
-    int count = 0;
-    auto* prefix = new QLabel(QStringLiteral("直达高德实景地图:"));
-    prefix->setStyleSheet(QStringLiteral("color:#0f172a; font-size:12px; font-weight:700;"));
-    spotChipsRow_->addWidget(prefix);
-
-    for (const auto& sp : knownSpots()) {
-        const QString name = QString::fromUtf8(sp.name);
-        if (text.contains(name)) {
-            const QString city = QString::fromUtf8(sp.city);
-            const double lat = sp.wgsLat;
-            const double lon = sp.wgsLon;
-            const bool isCampus = sp.isCampus;
-            auto* chip = new QPushButton(QStringLiteral("★ 定位 %1（%2）→").arg(name, city));
-            chip->setProperty("role", QStringLiteral("accent"));
-            chip->setCursor(Qt::PointingHandCursor);
-            chip->setStyleSheet(QStringLiteral(
-                "QPushButton { background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; border-radius:14px;"
-                "padding:5px 13px; font-size:12px; font-weight:700; }"
-                "QPushButton:hover { background:#10b981; color:#ffffff; border-color:#059669; }"));
-            connect(chip, &QPushButton::clicked, this, [this, name, city, lat, lon, isCampus]() {
-                emit navigateToSpotRequested(name, city, lat, lon, isCampus);
-            });
-            spotChipsRow_->addWidget(chip);
-            if (++count >= 5) break;
-        }
-    }
-    spotChipsRow_->addStretch(1);
-    spotChipsWrap_->setVisible(count > 0);
+        "### 当前处于本地真实攻略库预览模式\n"
+        "您可以点击右上角 **「⚙ 接口与密钥」** 粘贴 **Google Gemini（免费层推荐 `gemini-3.5-flash-lite`）**、**DeepSeek**、**通义千问**、**智谱 GLM** 或开启 **本地 Ollama**，即可启用全能云端对话。\n\n"
+        "也可以先直接提问包含 **故宫、天坛、颐和园、西湖、黄山、九寨沟、兵马俑、乌镇、张家界、北邮、清华、北大** 的路线，体验对话联动高德实景定位。");
 }
 
 void AiChatWidget::onSendMessage() {
@@ -475,93 +948,81 @@ void AiChatWidget::onSendMessage() {
     if (text.isEmpty()) return;
     promptInput_->clear();
 
-    // 渲染用户消息气泡
-    appendMessageHtml(QStringLiteral(
-                          "<table width='100%' cellspacing='0' cellpadding='0' style='margin:8px 0;'><tr>"
-                          "<td width='22%'></td>"
-                          "<td align='right'>"
-                          "<div style='display:inline-block; background:#2563eb; color:#ffffff; padding:10px 15px;"
-                          "border-radius:14px; font-size:13.5px; line-height:1.55; text-align:left;'>%1</div>"
-                          "</td></tr></table>")
-                          .arg(text.toHtmlEscaped().replace(QStringLiteral("\n"), QStringLiteral("<br>"))));
-
-    history_.push_back({"user", text.toStdString()});
-    if (history_.size() > 16) {
-        history_.erase(history_.begin(), history_.begin() + 2);
+    auto& sess = sessions_[static_cast<size_t>(activeSessionIdx_)];
+    if (sess.bubbles.empty()) {
+        sess.title = (text.size() > 14) ? (text.left(14) + QStringLiteral("…")) : text;
+        refreshSessionListUi();
     }
+
+    const QString nowStr = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+    ChatBubbleRecord userRec;
+    userRec.role = QStringLiteral("user");
+    userRec.timeText = nowStr;
+    userRec.content = text;
+    sess.bubbles.push_back(userRec);
+    sess.history.push_back({"user", text.toStdString()});
+    if (sess.history.size() > 16) {
+        sess.history.erase(sess.history.begin(), sess.history.begin() + 2);
+    }
+    appendBubbleWidget(userRec);
 
     auto cfg = currentConfig();
     if (aigc::LlmClient::providerRequiresApiKey(cfg.provider) && cfg.apiKey.empty()) {
         const QString localReply = buildLocalGroundedReply(text);
-        history_.push_back({"assistant", localReply.toStdString()});
-        appendMessageHtml(QStringLiteral(
-                              "<div style='background:#f8fafc; border:1px solid #e2e8f0; border-left:4px solid #64748b;"
-                              "border-radius:12px; padding:12px 16px; margin:8px 0;'>"
-                              "<div style='font-size:11.5px; font-weight:700; color:#475569; margin-bottom:6px;'>"
-                              "✦ 本地旅游知识库回复（尚未配置 API Key，填入 Gemini / DeepSeek Key 即可直连真实大模型）</div>"
-                              "<div style='font-size:13.5px; color:#1e293b; line-height:1.68;'>%1</div></div>")
-                              .arg(markdownToSafeHtml(localReply)));
-        refreshDetectedSpotChips(text + QStringLiteral(" ") + localReply);
+        sess.history.push_back({"assistant", localReply.toStdString()});
+        ChatBubbleRecord aiRec;
+        aiRec.role = QStringLiteral("assistant");
+        aiRec.badgeText = QStringLiteral("本地真实景点攻略库 · %1")
+                              .arg(QString::fromUtf8(kPersonas[activePersona_].name));
+        aiRec.timeText = nowStr;
+        aiRec.content = localReply;
+        sess.bubbles.push_back(aiRec);
+        appendBubbleWidget(aiRec);
         return;
     }
 
     sendBtn_->setEnabled(false);
-    sendBtn_->setText(QStringLiteral("大模型思考中..."));
-    connStatusLabel_->setStyleSheet(QStringLiteral("color:#2563eb; font-weight:600; font-size:12px;"));
-    connStatusLabel_->setText(QStringLiteral("正在调用 %1（%2）生成回复...")
-                                  .arg(aigc::LlmClient::providerDisplayName(cfg.provider),
-                                       QString::fromStdString(cfg.modelName)));
+    sendBtn_->setText(QStringLiteral("思考中…"));
     QCoreApplication::processEvents();
 
     const QString sysPrompt = buildSystemPromptWithContext(text);
-    const auto reply = aigc::LlmClient::chat(cfg, sysPrompt, history_);
+    const auto reply = aigc::LlmClient::chat(cfg, sysPrompt, sess.history);
 
     sendBtn_->setEnabled(true);
-    sendBtn_->setText(QStringLiteral("发送给大模型"));
+    sendBtn_->setText(QStringLiteral("发送  ↑"));
 
     if (reply.ok) {
-        history_.push_back({"assistant", reply.replyText.toStdString()});
-        connStatusLabel_->setStyleSheet(QStringLiteral("color:#059669; font-weight:700; font-size:12px;"));
-        connStatusLabel_->setText(QStringLiteral("✔ %1 回复成功（耗时 %2 ms）")
-                                      .arg(reply.usedModel)
-                                      .arg(reply.elapsedMs));
-        appendMessageHtml(QStringLiteral(
-                              "<div style='background:#ffffff; border:1px solid #dbeafe; border-left:4px solid #2563eb;"
-                              "border-radius:12px; padding:13px 16px; margin:8px 0;'>"
-                              "<div style='font-size:11.5px; font-weight:700; color:#1d4ed8; margin-bottom:6px;'>"
-                              "✦ %1 · %2（%3 ms）</div>"
-                              "<div style='font-size:13.5px; color:#0f172a; line-height:1.7;'>%4</div></div>")
+        sess.history.push_back({"assistant", reply.replyText.toStdString()});
+        ChatBubbleRecord aiRec;
+        aiRec.role = QStringLiteral("assistant");
+        aiRec.badgeText = QStringLiteral("%1 · %2 · %3 ms")
                               .arg(aigc::LlmClient::providerDisplayName(cfg.provider),
-                                   reply.usedModel,
-                                   QString::number(reply.elapsedMs),
-                                   markdownToSafeHtml(reply.replyText)));
-        refreshDetectedSpotChips(text + QStringLiteral(" ") + reply.replyText);
+                                   reply.usedModel)
+                              .arg(reply.elapsedMs);
+        aiRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+        aiRec.content = reply.replyText;
+        sess.bubbles.push_back(aiRec);
+        appendBubbleWidget(aiRec);
     } else {
-        history_.pop_back();
-        connStatusLabel_->setStyleSheet(QStringLiteral("color:#dc2626; font-weight:700; font-size:12px;"));
-        connStatusLabel_->setText(QStringLiteral("✖ 调用失败：%1").arg(reply.errorMessage));
+        sess.history.pop_back();
         const bool isQuotaZero = reply.errorMessage.contains(QStringLiteral("limit: 0")) ||
                                  reply.errorMessage.contains(QStringLiteral("RESOURCE_EXHAUSTED")) ||
                                  reply.errorMessage.contains(QStringLiteral("HTTP 429"));
-        const QString hintHtml = isQuotaZero
-            ? QStringLiteral("<b>原因说明：</b>接口与 Key 均已成功连通，但当前模型（<code>%1</code>）在您账号的 Free Tier 免费额度为 <b>0</b>（仅付费账号可用）或已达频控上限。<br>"
-                             "<b>解决方法：</b>请在上方「对话模型」改选 <b><code>gemini-3.5-flash-lite</code></b>（或其他带 <code>flash-lite</code> 的免费额度模型），或在 Google AI Studio 绑定计费账号。")
-                  .arg(reply.usedModel.toHtmlEscaped())
-            : QStringLiteral("建议检查：① API Key 是否有效；② 模型名是否可用（可点「测试连接 / 拉取模型」自动获取）；③ 若直连 Google 域名超时，可在「接口地址」填入代理/中转 Base URL。");
-        appendMessageHtml(QStringLiteral(
-                              "<div style='background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626;"
-                              "border-radius:12px; padding:12px 16px; margin:8px 0;'>"
-                              "<div style='font-size:12px; font-weight:700; color:#b91c1c; margin-bottom:4px;'>"
-                              "✖ 大模型接口调用失败（%1）</div>"
-                              "<div style='font-size:12.5px; color:#7f1d1d; line-height:1.6;'>%2<br><br>%3</div></div>")
-                              .arg(reply.usedModel, reply.errorMessage.toHtmlEscaped(), hintHtml));
+        ChatBubbleRecord errRec;
+        errRec.role = QStringLiteral("error");
+        errRec.badgeText = QStringLiteral("接口调用诊断 · %1").arg(reply.usedModel);
+        errRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+        errRec.isQuotaZero = isQuotaZero;
+        errRec.content = isQuotaZero
+            ? QStringLiteral("**已成功连通服务器**，但模型 `%1` 在当前账号 Free Tier 免费额度为 0（仅付费可用）或已达频控上限。\n\n"
+                             "原始返回：%2\n\n"
+                             "**建议：** 点击下方绿色按钮一键切换至免费额度友好的 `gemini-3.5-flash-lite` 后重试。")
+                  .arg(reply.usedModel, reply.errorMessage)
+            : QStringLiteral("%1\n\n建议点右上角 **「⚙ 接口与密钥」** 检查 API Key、模型名或代理 Base URL。")
+                  .arg(reply.errorMessage);
+        sess.bubbles.push_back(errRec);
+        appendBubbleWidget(errRec);
     }
-}
-
-void AiChatWidget::onClearChat() {
-    history_.clear();
-    spotChipsWrap_->setVisible(false);
-    renderWelcomeCard();
 }
 
 void AiChatWidget::runDemo() {

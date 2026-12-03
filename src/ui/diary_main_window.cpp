@@ -1,5 +1,7 @@
 #include "ui/diary_main_window.h"
 
+#include <QCheckBox>
+#include <QCoreApplication>
 #include <QDate>
 #include <QDesktopServices>
 #include <QDir>
@@ -15,6 +17,7 @@
 #include <QVBoxLayout>
 #include <sstream>
 
+#include "aigc/llm_client.h"
 #include "app_theme.h"
 #include "core/compression.h"
 
@@ -287,85 +290,143 @@ QWidget* DiaryMainWindow::createAigcTab() {
     auto* layout = new QVBoxLayout(page);
     layout->setSpacing(8);
 
-    auto* ctrlBox = new QGroupBox("真 AI 视觉大模型接口配置（支持 Google Gemini 原生生图 / 免 Key 扩散生图 / 智谱 CogVideoX / 通义万相 / FLUX / OpenAI）");
+    auto* ctrlBox = new QGroupBox("真 AI 视觉大模型配置（自动识别 Gemini / 智谱 / 通义万相 / 豆包 / FLUX / OpenAI · 自动同步对话页密钥）");
     auto* ctrlVBox = new QVBoxLayout(ctrlBox);
+    ctrlVBox->setSpacing(7);
 
+    // 第一行：选择游记 + 视觉画风 + 智能识别状态徽标
     auto* row1 = new QHBoxLayout();
+    row1->setSpacing(8);
     row1->addWidget(new QLabel("选择游记:"));
     aigcDiaryCombo_ = new QComboBox();
     row1->addWidget(aigcDiaryCombo_, 2);
 
-    row1->addWidget(new QLabel("AI 视觉引擎:"));
-    aigcProviderCombo_ = new QComboBox();
-    aigcProviderCombo_->addItem("Pollinations 免费AI生图 (免Key)", static_cast<int>(AigcProvider::PollinationsFreeAI));
-    aigcProviderCombo_->addItem("Google Gemini 原生AI生图", static_cast<int>(AigcProvider::GeminiNativeImage));
-    aigcProviderCombo_->addItem("智谱 CogVideoX (真AI视频MP4)", static_cast<int>(AigcProvider::ZhipuCogVideoX));
-    aigcProviderCombo_->addItem("智谱 CogView-4 (AI生图)", static_cast<int>(AigcProvider::ZhipuCogView));
-    aigcProviderCombo_->addItem("阿里云通义万相 Wanx (生图)", static_cast<int>(AigcProvider::DashScopeWanx));
-    aigcProviderCombo_->addItem("字节豆包 Seedream (火山方舟)", static_cast<int>(AigcProvider::VolcengineSeedream));
-    aigcProviderCombo_->addItem("硅基流动 FLUX (生图)", static_cast<int>(AigcProvider::SiliconFlowFlux));
-    aigcProviderCombo_->addItem("OpenAI 兼容 (DALL-E / 中转)", static_cast<int>(AigcProvider::OpenAICompatible));
-    row1->addWidget(aigcProviderCombo_, 1);
-
     row1->addWidget(new QLabel("视觉画风:"));
     aigcStyleCombo_ = new QComboBox();
     aigcStyleCombo_->addItems({"新海诚/宫崎骏动画风", "电影胶片写实风", "中国水墨丹青风", "赛博朋克光影风"});
-    row1->addWidget(aigcStyleCombo_);
+    row1->addWidget(aigcStyleCombo_, 1);
+
+    aigcDetectBadge_ = new QLabel("✦ 免 Key 实时 AI 扩散生图就绪");
+    aigcDetectBadge_->setStyleSheet(
+        "background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:4px 11px;"
+        "border-radius:11px; font-size:11.5px; font-weight:700;");
+    row1->addWidget(aigcDetectBadge_);
     ctrlVBox->addLayout(row1);
 
+    // 第二行：视觉引擎 + 视觉大模型下拉选择（可编辑）+ 拉取可用模型 + 生成动画主按钮
     auto* row2 = new QHBoxLayout();
-    row2->addWidget(new QLabel("接口地址:"));
-    aigcBaseUrlInput_ = new QLineEdit();
-    aigcBaseUrlInput_->setPlaceholderText("留空使用官方默认地址；使用代理/中转站可填自定义 Base URL");
-    row2->addWidget(aigcBaseUrlInput_, 2);
+    row2->setSpacing(8);
+    row2->addWidget(new QLabel("视觉引擎:"));
+    aigcProviderCombo_ = new QComboBox();
+    for (int p = 0; p <= static_cast<int>(AigcProvider::OpenAICompatible); ++p) {
+        const auto prov = static_cast<AigcProvider>(p);
+        aigcProviderCombo_->addItem(aigc::LlmClient::aigcProviderDisplayName(prov), p);
+    }
+    aigcProviderCombo_->setMinimumWidth(215);
+    row2->addWidget(aigcProviderCombo_);
 
-    row2->addWidget(new QLabel("模型名:"));
-    aigcModelInput_ = new QLineEdit();
-    aigcModelInput_->setPlaceholderText("如 gemini-2.5-flash-image");
-    aigcModelInput_->setFixedWidth(185);
-    row2->addWidget(aigcModelInput_);
+    row2->addWidget(new QLabel("视觉大模型:"));
+    aigcModelCombo_ = new QComboBox();
+    aigcModelCombo_->setEditable(true);
+    aigcModelCombo_->setMinimumWidth(220);
+    row2->addWidget(aigcModelCombo_, 1);
 
-    row2->addWidget(new QLabel("API Key:"));
-    aigcApiKeyInput_ = new QLineEdit();
-    aigcApiKeyInput_->setEchoMode(QLineEdit::Password);
-    aigcApiKeyInput_->setPlaceholderText("免Key模式留空；或填 Gemini / 各平台 Key");
-    row2->addWidget(aigcApiKeyInput_, 2);
+    aigcPullModelsBtn_ = new QPushButton("拉取可用模型");
+    aigcPullModelsBtn_->setProperty("role", "accent");
+    aigcPullModelsBtn_->setCursor(Qt::PointingHandCursor);
+    row2->addWidget(aigcPullModelsBtn_);
 
     generateBtn_ = new QPushButton("生成真实 AI 旅游动画");
     generateBtn_->setProperty("role", "purple");
     generateBtn_->setMinimumHeight(34);
+    generateBtn_->setCursor(Qt::PointingHandCursor);
     connect(generateBtn_, &QPushButton::clicked, this, &DiaryMainWindow::onGenerateAigc);
     row2->addWidget(generateBtn_);
     ctrlVBox->addLayout(row2);
 
-    connect(aigcProviderCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+    // 第三行：接口地址 + API Key（支持粘贴后自动识别厂商与模型）+ 显示密钥开关
+    auto* row3 = new QHBoxLayout();
+    row3->setSpacing(8);
+    row3->addWidget(new QLabel("接口地址:"));
+    aigcBaseUrlInput_ = new QLineEdit();
+    aigcBaseUrlInput_->setPlaceholderText("留空使用官方默认地址；粘贴代理/中转 Base URL 将自动识别引擎");
+    row3->addWidget(aigcBaseUrlInput_, 2);
+
+    row3->addWidget(new QLabel("API Key:"));
+    aigcApiKeyInput_ = new QLineEdit();
+    aigcApiKeyInput_->setEchoMode(QLineEdit::Password);
+    aigcApiKeyInput_->setPlaceholderText("免Key模式留空；粘贴 Gemini (AIza...) / 智谱 / 硅基流动 / OpenAI Key 将自动识别");
+    row3->addWidget(aigcApiKeyInput_, 2);
+
+    auto* showAigcKeyChk = new QCheckBox("显示");
+    connect(showAigcKeyChk, &QCheckBox::toggled, this, [this](bool on) {
+        aigcApiKeyInput_->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+    });
+    row3->addWidget(showAigcKeyChk);
+    ctrlVBox->addLayout(row3);
+
+    auto refreshModelsForProvider = [this](AigcProvider prov) {
+        aigcModelCombo_->clear();
+        aigcModelCombo_->addItems(aigc::LlmClient::presetAigcModels(prov));
+        aigcBaseUrlInput_->setPlaceholderText(
+            QString("默认 %1（支持填代理/中转地址）").arg(aigc::LlmClient::defaultAigcBaseUrl(prov)));
+    };
+
+    connect(aigcProviderCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this, refreshModelsForProvider](int) {
+                const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
+                refreshModelsForProvider(prov);
+            });
+
+    // 实时智能识别：用户输入/粘贴 API Key 或 Base URL 时自动判定对应视觉平台并切换大模型清单
+    auto runSmartDetect = [this, refreshModelsForProvider]() {
+        AigcProvider detected = AigcProvider::PollinationsFreeAI;
+        QString reason;
+        if (aigc::LlmClient::detectAigcProvider(aigcApiKeyInput_->text(), aigcBaseUrlInput_->text(), &detected, &reason)) {
+            const int idx = aigcProviderCombo_->findData(static_cast<int>(detected));
+            if (idx >= 0 && aigcProviderCombo_->currentIndex() != idx) {
+                const QSignalBlocker blocker(aigcProviderCombo_);
+                aigcProviderCombo_->setCurrentIndex(idx);
+                refreshModelsForProvider(detected);
+            }
+            const bool isFree = (detected == AigcProvider::PollinationsFreeAI);
+            aigcDetectBadge_->setText(QString("✦ ") + reason);
+            aigcDetectBadge_->setStyleSheet(
+                isFree ? "background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:4px 11px; border-radius:11px; font-size:11.5px; font-weight:700;"
+                       : "background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:4px 11px; border-radius:11px; font-size:11.5px; font-weight:700;");
+        }
+    };
+    connect(aigcApiKeyInput_, &QLineEdit::textChanged, this, runSmartDetect);
+    connect(aigcBaseUrlInput_, &QLineEdit::editingFinished, this, runSmartDetect);
+
+    // 在线拉取可用视觉大模型列表
+    connect(aigcPullModelsBtn_, &QPushButton::clicked, this, [this]() {
         const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
-        if (prov == AigcProvider::GeminiNativeImage) {
-            aigcBaseUrlInput_->setPlaceholderText("默认 https://generativelanguage.googleapis.com（支持填中转地址）");
-            aigcModelInput_->setText("gemini-2.5-flash-image");
-        } else if (prov == AigcProvider::ZhipuCogVideoX) {
-            aigcBaseUrlInput_->setPlaceholderText("默认 https://open.bigmodel.cn/api/paas/v4/videos/generations");
-            aigcModelInput_->setText("cogvideox-flash");
-        } else if (prov == AigcProvider::ZhipuCogView) {
-            aigcBaseUrlInput_->setPlaceholderText("默认 https://open.bigmodel.cn/api/paas/v4/images/generations");
-            aigcModelInput_->setText("cogview-4-250304");
-        } else if (prov == AigcProvider::DashScopeWanx) {
-            aigcBaseUrlInput_->setPlaceholderText("默认 https://dashscope.aliyuncs.com/.../image-synthesis");
-            aigcModelInput_->setText("wanx2.1-t2i-turbo");
-        } else if (prov == AigcProvider::VolcengineSeedream) {
-            aigcBaseUrlInput_->setPlaceholderText("默认 https://ark.cn-beijing.volces.com/api/v3/images/generations");
-            aigcModelInput_->setText("doubao-seedream-3-0-t2i-250415");
-        } else if (prov == AigcProvider::SiliconFlowFlux) {
-            aigcBaseUrlInput_->setPlaceholderText("默认 https://api.siliconflow.cn/v1/images/generations");
-            aigcModelInput_->setText("black-forest-labs/FLUX.1-schnell");
-        } else if (prov == AigcProvider::OpenAICompatible) {
-            aigcBaseUrlInput_->setPlaceholderText("默认 https://api.openai.com/v1/images/generations（支持中转站）");
-            aigcModelInput_->setText("dall-e-3");
+        aigcPullModelsBtn_->setEnabled(false);
+        aigcProviderLabel_->setStyleSheet("color:#2563eb; font-weight:600;");
+        aigcProviderLabel_->setText("正在测试视觉接口连通性并拉取可用大模型列表...");
+        QCoreApplication::processEvents();
+
+        const auto res = aigc::LlmClient::listAigcModels(prov, aigcBaseUrlInput_->text(), aigcApiKeyInput_->text());
+        aigcPullModelsBtn_->setEnabled(true);
+        if (!res.models.isEmpty()) {
+            const QString prev = aigcModelCombo_->currentText().trimmed();
+            aigcModelCombo_->clear();
+            aigcModelCombo_->addItems(res.models);
+            if (!prev.isEmpty() && res.models.contains(prev)) aigcModelCombo_->setCurrentText(prev);
+        }
+        if (res.ok) {
+            aigcProviderLabel_->setStyleSheet("color:#059669; font-weight:700;");
+            aigcProviderLabel_->setText("✔ " + res.message);
         } else {
-            aigcBaseUrlInput_->setPlaceholderText("免 Key 免费模式无需填写地址");
-            aigcModelInput_->clear();
+            aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:600;");
+            aigcProviderLabel_->setText("提示：" + res.message);
         }
     });
+
+    // 初始化默认模型清单并自动同步本地已保存的密钥（例如对话页已保存的 Gemini Key）
+    refreshModelsForProvider(AigcProvider::PollinationsFreeAI);
+    syncAigcConfigFromSaved();
 
     auto* statusRow = new QHBoxLayout();
     aigcProviderLabel_ = new QLabel("就绪：选择一篇游记，点击「生成真实 AI 旅游动画」将实时调用 AI 模型逐幕绘制高清场景并合成运镜动画。");
@@ -766,9 +827,52 @@ void DiaryMainWindow::refreshAigcDiarySelector() {
     }
 }
 
+void DiaryMainWindow::syncAigcConfigFromSaved() {
+    if (!aigcProviderCombo_ || !aigcModelCombo_ || !aigcApiKeyInput_ || !aigcBaseUrlInput_) return;
+    const auto saved = aigc::AigcAnimator::loadDefaultConfig();
+    if (saved.apiKey.empty()) {
+        return;
+    }
+    const QSignalBlocker b1(aigcProviderCombo_);
+    const QSignalBlocker b2(aigcApiKeyInput_);
+    const QSignalBlocker b3(aigcBaseUrlInput_);
+
+    AigcProvider targetProv = saved.provider;
+    QString reason;
+    aigc::LlmClient::detectAigcProvider(QString::fromStdString(saved.apiKey),
+                                        QString::fromStdString(saved.apiBaseUrl),
+                                        &targetProv, &reason);
+
+    const int idx = aigcProviderCombo_->findData(static_cast<int>(targetProv));
+    if (idx >= 0) aigcProviderCombo_->setCurrentIndex(idx);
+
+    aigcModelCombo_->clear();
+    aigcModelCombo_->addItems(aigc::LlmClient::presetAigcModels(targetProv));
+    if (!saved.modelName.empty()) {
+        const QString m = QString::fromStdString(saved.modelName);
+        if (aigcModelCombo_->findText(m) < 0) aigcModelCombo_->insertItem(0, m);
+        aigcModelCombo_->setCurrentText(m);
+    }
+    aigcApiKeyInput_->setText(QString::fromStdString(saved.apiKey));
+    if (!saved.apiBaseUrl.empty()) {
+        aigcBaseUrlInput_->setText(QString::fromStdString(saved.apiBaseUrl));
+    }
+    if (aigcDetectBadge_) {
+        aigcDetectBadge_->setText(
+            QString("✦ 已自动同步：%1").arg(aigc::LlmClient::aigcProviderDisplayName(targetProv)));
+        aigcDetectBadge_->setStyleSheet(
+            "background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:4px 11px;"
+            "border-radius:11px; font-size:11.5px; font-weight:700;");
+    }
+}
+
 void DiaryMainWindow::runAigcDemo() {
     if (mainTabs_) mainTabs_->setCurrentIndex(2);
-    // 优先演示热门真实游记（故宫红墙下的冬日初雪），直观展示真实 AI 画面与动态运镜
+    // 演示模式下若未填付费 Key，使用免 Key 实时扩散生图展示清晰 AI 实图
+    if (aigcApiKeyInput_ && aigcApiKeyInput_->text().trimmed().isEmpty()) {
+        const int idx = aigcProviderCombo_->findData(static_cast<int>(AigcProvider::PollinationsFreeAI));
+        if (idx >= 0) aigcProviderCombo_->setCurrentIndex(idx);
+    }
     for (int i = 0; i < aigcDiaryCombo_->count(); ++i) {
         if (aigcDiaryCombo_->itemData(i).toInt() == 2) {
             aigcDiaryCombo_->setCurrentIndex(i);
@@ -789,8 +893,8 @@ void DiaryMainWindow::onGenerateAigc() {
     if (aigcBaseUrlInput_ && !aigcBaseUrlInput_->text().trimmed().isEmpty()) {
         cfg.apiBaseUrl = aigcBaseUrlInput_->text().trimmed().toStdString();
     }
-    if (aigcModelInput_ && !aigcModelInput_->text().trimmed().isEmpty()) {
-        cfg.modelName = aigcModelInput_->text().trimmed().toStdString();
+    if (aigcModelCombo_ && !aigcModelCombo_->currentText().trimmed().isEmpty()) {
+        cfg.modelName = aigcModelCombo_->currentText().trimmed().toStdString();
     }
     if (!aigcApiKeyInput_->text().trimmed().isEmpty()) {
         cfg.apiKey = aigcApiKeyInput_->text().trimmed().toStdString();

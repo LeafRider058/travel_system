@@ -177,6 +177,285 @@ bool LlmClient::providerRequiresApiKey(ChatProvider provider) {
     return provider != ChatProvider::OllamaLocal;
 }
 
+bool LlmClient::detectChatProvider(const QString& apiKey,
+                                   const QString& baseUrl,
+                                   ChatProvider* outProvider,
+                                   QString* outReason) {
+    const QString key = apiKey.trimmed();
+    const QString url = baseUrl.trimmed().toLower();
+
+    auto setRes = [&](ChatProvider p, const QString& why) {
+        if (outProvider) *outProvider = p;
+        if (outReason) *outReason = why;
+        return true;
+    };
+
+    // 1. 优先依据高辨识度官方 URL 精确识别
+    if (!url.isEmpty()) {
+        if (url.contains("googleapis.com") || url.contains("gemini")) {
+            return setRes(ChatProvider::GoogleGemini, QStringLiteral("根据接口地址识别为 Google Gemini 原生 API"));
+        }
+        if (url.contains("anthropic.com") || url.contains("claude")) {
+            return setRes(ChatProvider::AnthropicClaude, QStringLiteral("根据接口地址识别为 Anthropic Claude 原生 API"));
+        }
+        if (url.contains("deepseek.com")) {
+            return setRes(ChatProvider::DeepSeek, QStringLiteral("根据接口地址识别为 DeepSeek"));
+        }
+        if (url.contains("dashscope.aliyuncs.com")) {
+            return setRes(ChatProvider::DashScopeQwen, QStringLiteral("根据接口地址识别为阿里云百炼 · 通义千问"));
+        }
+        if (url.contains("volces.com")) {
+            return setRes(ChatProvider::VolcengineDoubao, QStringLiteral("根据接口地址识别为字节火山方舟 · 豆包"));
+        }
+        if (url.contains("moonshot.cn")) {
+            return setRes(ChatProvider::MoonshotKimi, QStringLiteral("根据接口地址识别为月之暗面 · Kimi"));
+        }
+        if (url.contains("bigmodel.cn")) {
+            return setRes(ChatProvider::ZhipuGlm, QStringLiteral("根据接口地址识别为智谱清言 · GLM"));
+        }
+        if (url.contains("hunyuan.cloud.tencent.com")) {
+            return setRes(ChatProvider::TencentHunyuan, QStringLiteral("根据接口地址识别为腾讯混元"));
+        }
+        if (url.contains("qianfan.baidubce.com")) {
+            return setRes(ChatProvider::BaiduQianfan, QStringLiteral("根据接口地址识别为百度千帆 · 文心一言"));
+        }
+        if (url.contains("minimax.chat") || url.contains("minimaxi.com")) {
+            return setRes(ChatProvider::MiniMax, QStringLiteral("根据接口地址识别为 MiniMax"));
+        }
+        if (url.contains("lingyiwanwu.com")) {
+            return setRes(ChatProvider::LingyiYi, QStringLiteral("根据接口地址识别为零一万物"));
+        }
+        if (url.contains("siliconflow.cn")) {
+            return setRes(ChatProvider::SiliconFlow, QStringLiteral("根据接口地址识别为硅基流动 SiliconFlow"));
+        }
+        if (url.contains("api.x.ai")) {
+            return setRes(ChatProvider::XaiGrok, QStringLiteral("根据接口地址识别为 xAI Grok"));
+        }
+        if (url.contains("openrouter.ai")) {
+            return setRes(ChatProvider::OpenRouter, QStringLiteral("根据接口地址识别为 OpenRouter"));
+        }
+        if (url.contains("localhost:11434") || url.contains("127.0.0.1:11434")) {
+            return setRes(ChatProvider::OllamaLocal, QStringLiteral("根据本地端口 11434 识别为本地 Ollama（免 Key）"));
+        }
+        if (url.contains("api.openai.com")) {
+            return setRes(ChatProvider::OpenAI, QStringLiteral("根据接口地址识别为 OpenAI 官方 API"));
+        }
+    }
+
+    // 2. 依据高辨识度 API Key 前缀特征识别
+    if (!key.isEmpty()) {
+        if (key.startsWith(QStringLiteral("AIza"))) {
+            return setRes(ChatProvider::GoogleGemini, QStringLiteral("根据密钥特征 AIza... 识别为 Google Gemini"));
+        }
+        if (key.startsWith(QStringLiteral("sk-ant-"))) {
+            return setRes(ChatProvider::AnthropicClaude, QStringLiteral("根据密钥特征 sk-ant-... 识别为 Anthropic Claude"));
+        }
+        if (key.startsWith(QStringLiteral("sk-or-"))) {
+            return setRes(ChatProvider::OpenRouter, QStringLiteral("根据密钥特征 sk-or-... 识别为 OpenRouter"));
+        }
+        if (key.startsWith(QStringLiteral("xai-"))) {
+            return setRes(ChatProvider::XaiGrok, QStringLiteral("根据密钥特征 xai-... 识别为 xAI Grok"));
+        }
+        if (key.startsWith(QStringLiteral("bce-v3/"))) {
+            return setRes(ChatProvider::BaiduQianfan, QStringLiteral("根据密钥特征 bce-v3/... 识别为百度千帆 V2"));
+        }
+        static const QRegularExpression kZhipuKeyRe(QStringLiteral("^[0-9a-fA-F]{24,40}\\.[A-Za-z0-9_-]{10,32}$"));
+        if (kZhipuKeyRe.match(key).hasMatch()) {
+            return setRes(ChatProvider::ZhipuGlm, QStringLiteral("根据密钥格式识别为智谱清言 BigModel"));
+        }
+        if (key.startsWith(QStringLiteral("sk-proj-"))) {
+            return setRes(ChatProvider::OpenAI, QStringLiteral("根据密钥特征 sk-proj-... 识别为 OpenAI"));
+        }
+    }
+    return false;
+}
+
+bool LlmClient::detectAigcProvider(const QString& apiKey,
+                                   const QString& baseUrl,
+                                   AigcProvider* outProvider,
+                                   QString* outReason) {
+    const QString key = apiKey.trimmed();
+    const QString url = baseUrl.trimmed().toLower();
+    auto setRes = [&](AigcProvider p, const QString& why) {
+        if (outProvider) *outProvider = p;
+        if (outReason) *outReason = why;
+        return true;
+    };
+
+    if (key.isEmpty() && url.isEmpty()) {
+        return setRes(AigcProvider::PollinationsFreeAI, QStringLiteral("未填密钥，自动选用免 Key 实时扩散生图"));
+    }
+    if (url.contains("googleapis.com") || url.contains("gemini") || key.startsWith(QStringLiteral("AIza"))) {
+        return setRes(AigcProvider::GeminiNativeImage, QStringLiteral("智能识别：Google Gemini 原生图像生成接口"));
+    }
+    if (url.contains("bigmodel.cn")) {
+        if (url.contains("images")) {
+            return setRes(AigcProvider::ZhipuCogView, QStringLiteral("智能识别：智谱 BigModel CogView-4 生图接口"));
+        }
+        return setRes(AigcProvider::ZhipuCogVideoX, QStringLiteral("智能识别：智谱 BigModel CogVideoX 真视频接口"));
+    }
+    if (url.contains("dashscope.aliyuncs.com")) {
+        return setRes(AigcProvider::DashScopeWanx, QStringLiteral("智能识别：阿里云百炼通义万相 Wanx 接口"));
+    }
+    if (url.contains("volces.com") || url.contains("seedream")) {
+        return setRes(AigcProvider::VolcengineSeedream, QStringLiteral("智能识别：字节火山方舟豆包 Seedream 生图接口"));
+    }
+    if (url.contains("siliconflow.cn")) {
+        return setRes(AigcProvider::SiliconFlowFlux, QStringLiteral("智能识别：硅基流动 FLUX 生图接口"));
+    }
+    static const QRegularExpression kZhipuKeyRe(QStringLiteral("^[0-9a-fA-F]{24,40}\\.[A-Za-z0-9_-]{10,32}$"));
+    if (kZhipuKeyRe.match(key).hasMatch()) {
+        return setRes(AigcProvider::ZhipuCogVideoX, QStringLiteral("根据密钥格式识别为智谱 BigModel（支持 CogVideoX / CogView）"));
+    }
+    if (url.contains("openai.com") || key.startsWith(QStringLiteral("sk-proj-")) || !url.isEmpty()) {
+        return setRes(AigcProvider::OpenAICompatible, QStringLiteral("智能识别：OpenAI / 兼容中转生图接口"));
+    }
+    return false;
+}
+
+QString LlmClient::defaultAigcBaseUrl(AigcProvider provider) {
+    switch (provider) {
+        case AigcProvider::PollinationsFreeAI: return QStringLiteral("https://image.pollinations.ai");
+        case AigcProvider::GeminiNativeImage: return QStringLiteral("https://generativelanguage.googleapis.com");
+        case AigcProvider::ZhipuCogVideoX: return QStringLiteral("https://open.bigmodel.cn/api/paas/v4/videos/generations");
+        case AigcProvider::ZhipuCogView: return QStringLiteral("https://open.bigmodel.cn/api/paas/v4/images/generations");
+        case AigcProvider::DashScopeWanx:
+            return QStringLiteral("https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis");
+        case AigcProvider::VolcengineSeedream: return QStringLiteral("https://ark.cn-beijing.volces.com/api/v3/images/generations");
+        case AigcProvider::SiliconFlowFlux: return QStringLiteral("https://api.siliconflow.cn/v1/images/generations");
+        case AigcProvider::OpenAICompatible: return QStringLiteral("https://api.openai.com/v1/images/generations");
+    }
+    return QString();
+}
+
+QStringList LlmClient::presetAigcModels(AigcProvider provider) {
+    switch (provider) {
+        case AigcProvider::PollinationsFreeAI:
+            return {QStringLiteral("flux (默认免Key)"), QStringLiteral("turbo (极速免Key)")};
+        case AigcProvider::GeminiNativeImage:
+            return {QStringLiteral("gemini-2.5-flash-image"),
+                    QStringLiteral("gemini-3.1-flash-image"),
+                    QStringLiteral("gemini-2.0-flash-preview-image-generation")};
+        case AigcProvider::ZhipuCogVideoX:
+            return {QStringLiteral("cogvideox-flash"), QStringLiteral("cogvideox-2"), QStringLiteral("cogvideox")};
+        case AigcProvider::ZhipuCogView:
+            return {QStringLiteral("cogview-4-250304"), QStringLiteral("cogview-3-flash"), QStringLiteral("cogview-3-plus")};
+        case AigcProvider::DashScopeWanx:
+            return {QStringLiteral("wanx2.1-t2i-turbo"), QStringLiteral("wanx2.1-t2i-plus"), QStringLiteral("wanx-v1")};
+        case AigcProvider::VolcengineSeedream:
+            return {QStringLiteral("doubao-seedream-3-0-t2i-250415"), QStringLiteral("doubao-seedream-3-0-t2i")};
+        case AigcProvider::SiliconFlowFlux:
+            return {QStringLiteral("black-forest-labs/FLUX.1-schnell"),
+                    QStringLiteral("black-forest-labs/FLUX.1-dev"),
+                    QStringLiteral("Kwai-Kolors/Kolors")};
+        case AigcProvider::OpenAICompatible:
+            return {QStringLiteral("gpt-image-1"), QStringLiteral("dall-e-3"), QStringLiteral("dall-e-2")};
+    }
+    return {QStringLiteral("flux")};
+}
+
+QString LlmClient::aigcProviderDisplayName(AigcProvider provider) {
+    switch (provider) {
+        case AigcProvider::PollinationsFreeAI: return QStringLiteral("Pollinations 免费AI生图 (免Key)");
+        case AigcProvider::GeminiNativeImage: return QStringLiteral("Google Gemini 原生AI生图");
+        case AigcProvider::ZhipuCogVideoX: return QStringLiteral("智谱 CogVideoX (真AI视频MP4)");
+        case AigcProvider::ZhipuCogView: return QStringLiteral("智谱 CogView-4 (AI生图)");
+        case AigcProvider::DashScopeWanx: return QStringLiteral("阿里云通义万相 Wanx (AI生图)");
+        case AigcProvider::VolcengineSeedream: return QStringLiteral("字节豆包 Seedream (火山方舟)");
+        case AigcProvider::SiliconFlowFlux: return QStringLiteral("硅基流动 FLUX (AI生图)");
+        case AigcProvider::OpenAICompatible: return QStringLiteral("OpenAI 兼容 (DALL-E / 中转)");
+    }
+    return QStringLiteral("Pollinations 免费AI生图 (免Key)");
+}
+
+ModelListResult LlmClient::listAigcModels(AigcProvider provider,
+                                          const QString& baseUrl,
+                                          const QString& apiKey) {
+    ModelListResult out;
+    if (provider == AigcProvider::PollinationsFreeAI) {
+        out.ok = true;
+        out.models = presetAigcModels(provider);
+        out.message = QStringLiteral("Pollinations 免费扩散引擎已就绪（免 Key 直连）");
+        return out;
+    }
+    const QString key = apiKey.trimmed();
+    if (key.isEmpty()) {
+        out.message = QStringLiteral("请先填入 API Key 再拉取在线视觉模型列表");
+        return out;
+    }
+
+    if (provider == AigcProvider::GeminiNativeImage) {
+        const QString url = buildGeminiModelsUrl(baseUrl.isEmpty() ? defaultAigcBaseUrl(provider) : baseUrl);
+        QNetworkRequest req{QUrl(url)};
+        req.setRawHeader("x-goog-api-key", key.toUtf8());
+        HttpResult hr = runHttpSync(req, nullptr, 15000);
+        out.httpStatus = hr.httpStatus;
+        out.elapsedMs = hr.elapsedMs;
+        if (!hr.ok) {
+            out.message = hr.errorText;
+            return out;
+        }
+        QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["models"].toArray();
+        QStringList imgModels;
+        QStringList otherGemini;
+        for (const QJsonValue& mv : arr) {
+            QString name = mv.toObject()["name"].toString();
+            if (name.startsWith(QStringLiteral("models/"))) name = name.mid(7);
+            const QString lower = name.toLower();
+            if (lower.contains("image") && lower.contains("gemini")) {
+                imgModels.append(name);
+            } else if (lower.contains("gemini") && lower.contains("flash")) {
+                otherGemini.append(name);
+            }
+        }
+        auto descCmp = [](const QString& a, const QString& b) { return a > b; };
+        std::sort(imgModels.begin(), imgModels.end(), descCmp);
+        out.models = imgModels + presetAigcModels(provider) + otherGemini;
+        out.models.removeDuplicates();
+        out.ok = true;
+        out.message = QStringLiteral("Gemini 视觉接口连通（%1 ms），已识别 %2 个图像生成模型")
+                          .arg(hr.elapsedMs)
+                          .arg(imgModels.size());
+        return out;
+    }
+
+    // 其余 OpenAI 兼容视觉接口尝试 GET /models 并筛选图像/视频模型
+    QString cleanBase = trimTrailingSlash(baseUrl.isEmpty() ? defaultAigcBaseUrl(provider) : baseUrl);
+    for (const QString& suffix : {QStringLiteral("/images/generations"), QStringLiteral("/videos/generations")}) {
+        if (cleanBase.endsWith(suffix)) cleanBase.chop(suffix.size());
+    }
+    const QString url = buildOpenAiModelsUrl(cleanBase);
+    QNetworkRequest req{QUrl(url)};
+    req.setRawHeader("Authorization", QByteArray("Bearer ") + key.toUtf8());
+    HttpResult hr = runHttpSync(req, nullptr, 15000);
+    out.httpStatus = hr.httpStatus;
+    out.elapsedMs = hr.elapsedMs;
+    if (!hr.ok) {
+        // 部分厂商（如通义万相异步接口）不提供 /models，回退为官方预置视觉模型列表并提示
+        out.models = presetAigcModels(provider);
+        out.message = QStringLiteral("该平台未开放 /models 枚举（%1），已载入官方视觉模型清单").arg(hr.errorText);
+        return out;
+    }
+    QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["data"].toArray();
+    QStringList visual;
+    for (const QJsonValue& mv : arr) {
+        const QString id = mv.toObject()["id"].toString().trimmed();
+        const QString lower = id.toLower();
+        if (lower.contains("flux") || lower.contains("dall") || lower.contains("image") ||
+            lower.contains("cogview") || lower.contains("cogvideo") || lower.contains("wanx") ||
+            lower.contains("seedream") || lower.contains("kolors") || lower.contains("sdxl")) {
+            visual.append(id);
+        }
+    }
+    out.models = visual + presetAigcModels(provider);
+    out.models.removeDuplicates();
+    out.ok = true;
+    out.message = QStringLiteral("接口连通（%1 ms），已拉取 %2 个视觉生成模型")
+                      .arg(hr.elapsedMs)
+                      .arg(visual.size());
+    return out;
+}
+
 QString LlmClient::defaultBaseUrl(ChatProvider provider) {
     switch (provider) {
         case ChatProvider::GoogleGemini:

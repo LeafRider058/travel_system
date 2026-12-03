@@ -79,6 +79,13 @@ void UnifiedAppWindow::setupUi() {
                 }
             });
 
+    // AI 对话保存 API 配置后，自动同步并智能识别至 AIGC 动画模块
+    connect(aiChatPage_, &AiChatWidget::apiConfigSaved, this, [this]() {
+        if (diaryPage_) {
+            diaryPage_->syncAigcConfigFromSaved();
+        }
+    });
+
     layout->addWidget(stack_, 1);
     setCentralWidget(root);
 }

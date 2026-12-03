@@ -45,6 +45,22 @@ public:
     static bool providerRequiresApiKey(ChatProvider provider);
     static std::vector<ChatProvider> allChatProviders();
 
+    // 智能识别 API Key / Base URL 对应的对话与 AIGC 视觉引擎
+    static bool detectChatProvider(const QString& apiKey,
+                                   const QString& baseUrl,
+                                   ChatProvider* outProvider,
+                                   QString* outReason = nullptr);
+    static bool detectAigcProvider(const QString& apiKey,
+                                   const QString& baseUrl,
+                                   AigcProvider* outProvider,
+                                   QString* outReason = nullptr);
+    static QString defaultAigcBaseUrl(AigcProvider provider);
+    static QStringList presetAigcModels(AigcProvider provider);
+    static QString aigcProviderDisplayName(AigcProvider provider);
+    static ModelListResult listAigcModels(AigcProvider provider,
+                                          const QString& baseUrl,
+                                          const QString& apiKey);
+
     // 读取本地 config/secrets.json 或环境变量（GEMINI_API_KEY / ANTHROPIC_API_KEY / DEEPSEEK_API_KEY 等）
     static ChatEndpointConfig loadSavedConfig();
     // 保存到被 .gitignore 忽略的 config/secrets.json，供对话助手与 AIGC 动画共享

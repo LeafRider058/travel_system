@@ -29,6 +29,7 @@ public:
     explicit DiaryMainWindow(QWidget* parent = nullptr);
     ~DiaryMainWindow() override;
     void runAigcDemo();  // 自动切换到 AIGC 页并生成真实 AI 旅游动画（用于演示与截图验收）
+    void syncAigcConfigFromSaved();  // 自动同步本地保存的大模型配置并智能识别 AIGC 引擎
 
 private slots:
     void onRefreshRecommend();
@@ -101,10 +102,12 @@ private:
     // Tab 3: AIGC 旅游动画
     QComboBox* aigcDiaryCombo_ = nullptr;
     QComboBox* aigcProviderCombo_ = nullptr;
+    QComboBox* aigcModelCombo_ = nullptr;
     QComboBox* aigcStyleCombo_ = nullptr;
     QLineEdit* aigcBaseUrlInput_ = nullptr;
-    QLineEdit* aigcModelInput_ = nullptr;
     QLineEdit* aigcApiKeyInput_ = nullptr;
+    QLabel* aigcDetectBadge_ = nullptr;
+    QPushButton* aigcPullModelsBtn_ = nullptr;
     QProgressBar* aigcProgressBar_ = nullptr;
     QLabel* aigcCanvasLabel_ = nullptr;
     QLabel* aigcProviderLabel_ = nullptr;

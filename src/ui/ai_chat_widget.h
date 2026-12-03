@@ -1,14 +1,17 @@
 // src/ui/ai_chat_widget.h
-// AI 智游对话助手：原生支持 Google Gemini API + DeepSeek / 通义千问 / 智谱 GLM / 硅基流动 / OpenAI 兼容
+// 现代旗舰双栏 AI 智游对话界面（会话历史 + 旅行顾问角色 + 可折叠 API 抽屉 + 原生气泡卡片 + 高德实景直达）
 #pragma once
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
-#include <QTextBrowser>
+#include <QScrollArea>
+#include <QVBoxLayout>
 #include <QWidget>
 #include <vector>
 
@@ -22,52 +25,91 @@ class AiChatWidget : public QWidget {
 public:
     explicit AiChatWidget(QWidget* parent = nullptr);
 
-    // 自动化演示：填入示例问题并展示回复效果
+    // 自动化演示：填入示例问题并展示现代对话气泡效果
     void runDemo();
 
 signals:
-    // 当对话中提及知名景点时，点击快捷胶囊直接跳转至应用二高德实景精准定位
+    // 点击 AI 回复中的景点胶囊，直达应用二高德实景精准定位
     void navigateToSpotRequested(const QString& name,
                                  const QString& city,
                                  double wgsLat,
                                  double wgsLon,
                                  bool isCampus);
+    // 保存配置后通知 AIGC 动画页自动同步密钥并智能识别视觉引擎
+    void apiConfigSaved();
 
 private slots:
     void onProviderChanged(int index);
     void onTestConnection();
     void onSaveConfig();
     void onSendMessage();
-    void onClearChat();
+    void onNewSession();
+    void onSessionSelected(int row);
+    void onToggleSettingsDrawer();
 
 private:
+    struct ChatBubbleRecord {
+        QString role;       // "user" / "assistant" / "error"
+        QString badgeText;  // 模型名/来源徽标
+        QString timeText;
+        QString content;    // 原始文本
+        bool isQuotaZero = false;
+    };
+
+    struct ChatSession {
+        QString title;
+        int personaIndex = 0;
+        std::vector<ChatMessage> history;
+        std::vector<ChatBubbleRecord> bubbles;
+    };
+
     void setupUi();
+    QWidget* createLeftSidebar();
+    QWidget* createWelcomeStage();
     void loadInitialConfig();
     aigc::ChatEndpointConfig currentConfig() const;
-    void appendMessageHtml(const QString& htmlBlock);
-    void renderWelcomeCard();
-    void refreshDetectedSpotChips(const QString& text);
+    void updateSideStatusCard();
+    void renderActiveSession();
+    void appendBubbleWidget(const ChatBubbleRecord& rec);
+    void scrollToBottom();
     QString buildLocalGroundedReply(const QString& userPrompt) const;
     QString buildSystemPromptWithContext(const QString& userPrompt) const;
+    void selectPersona(int idx);
+    void refreshSessionListUi();
 
+    // 左侧会话与角色栏
+    QListWidget* sessionList_ = nullptr;
+    QList<QPushButton*> personaButtons_;
+    QLabel* sideModelTitle_ = nullptr;
+    QLabel* sideModelSub_ = nullptr;
+    int activePersona_ = 0;
+
+    // 顶部模型切换栏 & 可折叠 API 抽屉
     QComboBox* providerCombo_ = nullptr;
     QComboBox* modelCombo_ = nullptr;
+    QPushButton* testConnBtn_ = nullptr;
+    QPushButton* drawerToggleBtn_ = nullptr;
+    QLabel* topStatusPill_ = nullptr;
+
+    QFrame* settingsDrawer_ = nullptr;
     QLineEdit* baseUrlInput_ = nullptr;
     QLineEdit* apiKeyInput_ = nullptr;
     QCheckBox* showKeyCheck_ = nullptr;
-    QPushButton* testConnBtn_ = nullptr;
     QPushButton* saveCfgBtn_ = nullptr;
     QLabel* connStatusLabel_ = nullptr;
-    QLabel* topModeBadge_ = nullptr;
 
-    QTextBrowser* chatView_ = nullptr;
-    QHBoxLayout* spotChipsRow_ = nullptr;
-    QWidget* spotChipsWrap_ = nullptr;
+    // 主对话气泡流区
+    QScrollArea* chatScroll_ = nullptr;
+    QWidget* chatStreamContainer_ = nullptr;
+    QVBoxLayout* chatStreamLayout_ = nullptr;
+    QWidget* welcomeStage_ = nullptr;
+
+    // 底部悬浮输入栏
     QLineEdit* promptInput_ = nullptr;
     QPushButton* sendBtn_ = nullptr;
 
-    std::vector<ChatMessage> history_;
-    QStringList transcriptHtml_;
+    std::vector<ChatSession> sessions_;
+    int activeSessionIdx_ = 0;
 };
 
 }  // namespace travel::ui
