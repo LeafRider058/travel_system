@@ -120,9 +120,18 @@ add_test(NAME member_b_unit_and_benchmark COMMAND test_member_b)
 option(TS_BUILD_GUI "Build the Qt 6 desktop GUI" ON)
 
 if(TS_BUILD_GUI)
+    # 主组件：缺失则跳过整个 GUI 目标
     find_package(Qt6 6.2 QUIET COMPONENTS Core Gui Widgets Network)
-    find_package(Qt6 6.2 QUIET COMPONENTS Multimedia MultimediaWidgets)
-    if(Qt6_FOUND)
+    set(_TS_QT_FOUND ${Qt6_FOUND})
+
+    # 可选组件：Multimedia 只用于内嵌播放 AIGC 生成的 MP4。
+    # 注意：find_package 会重写 Qt6_FOUND，若本机没装 Multimedia 而直接判断
+    # Qt6_FOUND，会把"仅缺可选组件"误判成"Qt6 未找到"，导致 GUI 整个被跳过。
+    if(_TS_QT_FOUND)
+        find_package(Qt6 6.2 QUIET COMPONENTS Multimedia MultimediaWidgets)
+    endif()
+
+    if(_TS_QT_FOUND)
         message(STATUS "Qt6 found: building GUI target 'travel_system'")
 
         # 两个子系统共用一个可执行文件：src/ui/main.cpp 提供模块选择器，
