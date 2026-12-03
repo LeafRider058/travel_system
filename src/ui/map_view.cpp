@@ -3,6 +3,7 @@
 #include "map_view.h"
 
 #include <QBrush>
+#include <QCursor>
 #include <QDir>
 #include <QFile>
 #include <QFont>
@@ -877,6 +878,11 @@ void MapView::wheelEvent(QWheelEvent* event) {
     event->accept();
 }
 
+void MapView::setPickMode(int mode) {
+    pickMode_ = mode;
+    viewport()->setCursor(mode == 0 ? Qt::ArrowCursor : Qt::CrossCursor);
+}
+
 void MapView::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && service_ != nullptr && !(event->modifiers() & Qt::ShiftModifier)) {
         const QPointF scenePos = mapToScene(event->pos());
@@ -890,7 +896,8 @@ void MapView::mousePressEvent(QMouseEvent* event) {
             }
         }
         const ts::DirectedGraph& g = service_->graph();
-        double bestDist = 28.0 * metersPerPx_;
+        // 拾取模式下放宽吸附半径，点到路口附近也能选中
+        double bestDist = (pickMode_ != 0 ? 60.0 : 28.0) * metersPerPx_;
         int bestNode = -1;
         for (int i = 0; i < g.nodeCount(); ++i) {
             const QPointF np = mapPoint(g.node(i).x, g.node(i).y);

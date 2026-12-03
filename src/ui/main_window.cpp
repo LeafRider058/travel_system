@@ -3,6 +3,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
@@ -12,16 +13,21 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLayoutItem>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSlider>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTextStream>
+#include <QTime>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <chrono>
 #include <cmath>
@@ -157,7 +163,7 @@ void MainWindow::buildUi() {
     siteRow->addWidget(siteCombo_, 1);
     rcLayout->addLayout(siteRow);
 
-    // 起终点展示框
+    // 起终点：既可输入地点名（模糊匹配），也可点右侧「选点」去地图上拾取
     auto* pinBox = new QFrame(routeCard);
     pinBox->setObjectName(QStringLiteral("PinBox"));
     pinBox->setStyleSheet(QStringLiteral(
@@ -166,16 +172,38 @@ void MainWindow::buildUi() {
     pinLayout->setContentsMargins(10, 8, 10, 8);
     pinLayout->setSpacing(6);
 
+    auto makePinCombo = [pinBox](const QString& placeholder) {
+        auto* c = new QComboBox(pinBox);
+        c->setEditable(true);
+        c->setInsertPolicy(QComboBox::NoInsert);
+        c->setMinimumHeight(30);
+        c->lineEdit()->setPlaceholderText(placeholder);
+        c->lineEdit()->setClearButtonEnabled(true);
+        if (c->completer() != nullptr) {
+            c->completer()->setFilterMode(Qt::MatchContains);
+            c->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+        }
+        return c;
+    };
+
     auto* oRow = new QHBoxLayout();
     auto* oDot = new QLabel(QStringLiteral("起"), pinBox);
     oDot->setFixedSize(20, 20);
     oDot->setAlignment(Qt::AlignCenter);
     oDot->setStyleSheet(QStringLiteral(
         "background:#10b981; color:#ffffff; border-radius:10px; font-size:11px; font-weight:800;"));
-    originLabel_ = new QLabel(QStringLiteral("点击地图或下方地点选择起点"), pinBox);
-    originLabel_->setStyleSheet(QStringLiteral("color:#334155; font-weight:600;"));
+    originCombo_ = makePinCombo(QStringLiteral("点地图选点，或输入地点名"));
+    originCombo_->setToolTip(QStringLiteral("支持输入地点名模糊搜索，例如「图书馆」「东门」"));
+    originPickBtn_ = new QPushButton(QStringLiteral("选点"), pinBox);
+    originPickBtn_->setProperty("role", QStringLiteral("secondary"));
+    originPickBtn_->setFixedHeight(30);
+    originPickBtn_->setFixedWidth(52);
+    originPickBtn_->setStyleSheet(QStringLiteral("QPushButton { padding:1px 5px; font-size:12px; }"));
+    originPickBtn_->setCursor(Qt::PointingHandCursor);
+    originPickBtn_->setToolTip(QStringLiteral("进入拾取模式，在地图上点一下指定起点"));
     oRow->addWidget(oDot);
-    oRow->addWidget(originLabel_, 1);
+    oRow->addWidget(originCombo_, 1);
+    oRow->addWidget(originPickBtn_);
     pinLayout->addLayout(oRow);
 
     auto* dRow = new QHBoxLayout();
@@ -184,27 +212,30 @@ void MainWindow::buildUi() {
     dDot->setAlignment(Qt::AlignCenter);
     dDot->setStyleSheet(QStringLiteral(
         "background:#ef4444; color:#ffffff; border-radius:10px; font-size:11px; font-weight:800;"));
-    destLabel_ = new QLabel(QStringLiteral("再次点击地图可添加终点 / 多途经点"), pinBox);
-    destLabel_->setStyleSheet(QStringLiteral("color:#64748b;"));
-    auto* clearBtn = new QPushButton(QStringLiteral("清空"), pinBox);
-    clearBtn->setProperty("role", QStringLiteral("secondary"));
-    clearBtn->setFixedHeight(26);
+    destCombo_ = makePinCombo(QStringLiteral("点地图选点，或输入地点名"));
+    destCombo_->setToolTip(QStringLiteral("输入地点名后回车即可设为终点；已选终点时会被替换"));
+    destPickBtn_ = new QPushButton(QStringLiteral("选点"), pinBox);
+    destPickBtn_->setProperty("role", QStringLiteral("secondary"));
+    destPickBtn_->setFixedHeight(30);
+    destPickBtn_->setFixedWidth(52);
+    destPickBtn_->setStyleSheet(QStringLiteral("QPushButton { padding:1px 5px; font-size:12px; }"));
+    destPickBtn_->setCursor(Qt::PointingHandCursor);
+    destPickBtn_->setToolTip(QStringLiteral("进入拾取模式，在地图上点一下指定终点"));
     dRow->addWidget(dDot);
-    dRow->addWidget(destLabel_, 1);
-    dRow->addWidget(clearBtn);
+    dRow->addWidget(destCombo_, 1);
+    dRow->addWidget(destPickBtn_);
     pinLayout->addLayout(dRow);
+
+    pickBanner_ = new QLabel(pinBox);
+    pickBanner_->setWordWrap(true);
+    pickBanner_->setStyleSheet(QStringLiteral(
+        "background:#eff6ff; color:#1d4ed8; border:1px dashed #93c5fd;"
+        "border-radius:6px; padding:5px 8px; font-size:12px; font-weight:700;"));
+    pickBanner_->setVisible(false);
+    pinLayout->addWidget(pickBanner_);
     rcLayout->addWidget(pinBox);
 
-    // 主操作按钮行
-    auto* planBtns = new QHBoxLayout();
-    auto* singleBtn = new QPushButton(QStringLiteral("开始单点导航"), routeCard);
-    singleBtn->setMinimumHeight(36);
-    auto* tripBtn = new QPushButton(QStringLiteral("多点回路游览"), routeCard);
-    tripBtn->setProperty("role", QStringLiteral("purple"));
-    tripBtn->setMinimumHeight(36);
-    planBtns->addWidget(singleBtn);
-    planBtns->addWidget(tripBtn);
-    rcLayout->addLayout(planBtns);
+    // 主操作按钮不放在这里：参数（时间/偏好）先于按钮，避免「点完才发现还能调」
     panelLayout->addWidget(routeCard);
 
     // 2. 高德风格 ETA 行程预计卡片
@@ -243,7 +274,29 @@ void MainWindow::buildUi() {
     etaSeqLabel_->setStyleSheet(QStringLiteral("font-size:12px; color:#334155;"));
     etaSeqLabel_->setWordWrap(true);
     etaLayout->addWidget(etaSeqLabel_);
-    panelLayout->addWidget(etaCard);
+
+    // 分步路段：默认收起，需要时点开看「先到哪、再走多远」
+    stepsToggle_ = new QToolButton(etaCard);
+    stepsToggle_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    stepsToggle_->setCheckable(true);
+    stepsToggle_->setChecked(false);
+    stepsToggle_->setCursor(Qt::PointingHandCursor);
+    stepsToggle_->setStyleSheet(QStringLiteral(
+        "QToolButton { background:transparent; border:none; color:#1d4ed8;"
+        "font-size:12px; font-weight:700; padding:2px 0; text-align:left; }"
+        "QToolButton:hover { color:#1e40af; }"));
+    stepsToggle_->setVisible(false);
+    etaLayout->addWidget(stepsToggle_);
+
+    stepsList_ = new QListWidget(etaCard);
+    stepsList_->setVisible(false);
+    stepsList_->setMaximumHeight(156);
+    stepsList_->setStyleSheet(QStringLiteral(
+        "QListWidget { background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; font-size:12px; }"
+        "QListWidget::item { padding:4px 8px; }"));
+    etaLayout->addWidget(stepsList_);
+    connect(stepsToggle_, &QToolButton::toggled, this, &MainWindow::setStepsExpanded);
+
 
     // 3. 出行策略与实时路况时间轴
     auto* condBox = new QGroupBox(QStringLiteral("出行策略与实时路况"), panel);
@@ -254,6 +307,41 @@ void MainWindow::buildUi() {
     timeSlider_->setRange(0, 239);  // 0.0h ~ 23.9h
     timeSlider_->setValue(80);      // 08:00
     condLayout->addWidget(timeLabel_);
+
+    // 快捷时段：不用拿鼠标去拖滑块找 08:00
+    auto* presetRow = new QHBoxLayout();
+    presetRow->setSpacing(6);
+    struct TimePreset {
+        QString label;
+        double hours;  // <0 表示「当前时刻」
+        QString tip;
+    };
+    const QList<TimePreset> presets = {
+        {QStringLiteral("现在"), -1.0, QStringLiteral("跳到当前时刻")},
+        {QStringLiteral("早高峰"), 8.0, QStringLiteral("08:00 上班高峰，主干道最拥挤")},
+        {QStringLiteral("午间"), 12.5, QStringLiteral("12:30 平峰，通行基本顺畅")},
+        {QStringLiteral("晚高峰"), 18.0, QStringLiteral("18:00 返程高峰")},
+    };
+    for (const TimePreset& p : presets) {
+        auto* chip = new QPushButton(p.label, condBox);
+        chip->setProperty("role", QStringLiteral("secondary"));
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setFixedHeight(24);
+        chip->setToolTip(p.tip);
+        chip->setStyleSheet(QStringLiteral("QPushButton { padding:2px 10px; font-size:12px; border-radius:12px; }"));
+        const double h = p.hours;
+        connect(chip, &QPushButton::clicked, this, [this, h]() {
+            double hours = h;
+            if (hours < 0.0) {
+                const QTime now = QTime::currentTime();
+                hours = static_cast<double>(now.hour()) + now.minute() / 60.0;
+            }
+            timeSlider_->setValue(static_cast<int>(hours * 10.0 + 0.5));
+        });
+        presetRow->addWidget(chip);
+    }
+    presetRow->addStretch(1);
+    condLayout->addLayout(presetRow);
     condLayout->addWidget(timeSlider_);
 
     auto* metricRow = new QHBoxLayout();
@@ -264,6 +352,24 @@ void MainWindow::buildUi() {
     metricCombo_->addItem(QStringLiteral("混合交通最快"), static_cast<int>(ts::Metric::MultimodalTime));
     metricRow->addWidget(metricCombo_, 1);
     condLayout->addLayout(metricRow);
+
+    // 算法与性能测试：默认收起，不打扰只想找条路的人
+    auto* advToggle = new QToolButton(condBox);
+    advToggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    advToggle->setCheckable(true);
+    advToggle->setChecked(false);
+    advToggle->setCursor(Qt::PointingHandCursor);
+    advToggle->setText(QStringLiteral("▸ 算法与性能测试（默认不用动）"));
+    advToggle->setToolTip(QStringLiteral("课程演示用：切换找路/排顺序算法，或跑算法对比与批量测速。"));
+    advToggle->setStyleSheet(QStringLiteral(
+        "QToolButton { background:transparent; border:none; color:#475569;"
+        "font-size:12px; font-weight:700; padding:2px 0; text-align:left; }"
+        "QToolButton:hover { color:#1d4ed8; }"));
+
+    auto* advBody = new QWidget(condBox);
+    auto* advLayout = new QVBoxLayout(advBody);
+    advLayout->setContentsMargins(0, 4, 0, 0);
+    advLayout->setSpacing(6);
 
     auto* algoRow = new QHBoxLayout();
 
@@ -321,7 +427,7 @@ void MainWindow::buildUi() {
 
     algoRow->addWidget(routerCombo_, 1);
     algoRow->addWidget(tspCombo_, 1);
-    condLayout->addLayout(algoRow);
+    advLayout->addLayout(algoRow);
 
     auto* cmpBtns = new QHBoxLayout();
     auto* cmpBtn = new QPushButton(QStringLiteral("三种算法比一比"), condBox);
@@ -334,17 +440,73 @@ void MainWindow::buildUi() {
     benchBtn->setProperty("role", QStringLiteral("secondary"));
     cmpBtns->addWidget(cmpBtn);
     cmpBtns->addWidget(benchBtn);
-    condLayout->addLayout(cmpBtns);
+    advLayout->addLayout(cmpBtns);
+    advBody->setVisible(false);
+    condLayout->addWidget(advToggle);
+    condLayout->addWidget(advBody);
+    connect(advToggle, &QToolButton::toggled, this, [advToggle, advBody](bool on) {
+        advBody->setVisible(on);
+        advToggle->setText(on ? QStringLiteral("▾ 算法与性能测试（默认不用动）")
+                              : QStringLiteral("▸ 算法与性能测试（默认不用动）"));
+    });
     panelLayout->addWidget(condBox);
 
+    // 主操作按钮：位于参数之后、结果之前，改完参数顺手就能点
+    auto* planBtns = new QHBoxLayout();
+    auto* singleBtn = new QPushButton(QStringLiteral("开始单点导航"), panel);
+    singleBtn->setMinimumHeight(38);
+    auto* tripBtn = new QPushButton(QStringLiteral("多点回路游览"), panel);
+    tripBtn->setProperty("role", QStringLiteral("purple"));
+    tripBtn->setMinimumHeight(38);
+    planBtns->addWidget(singleBtn, 1);
+    planBtns->addWidget(tripBtn, 1);
+    panelLayout->addLayout(planBtns);
+
+    auto* editRow = new QHBoxLayout();
+    editRow->setSpacing(6);
+    undoBtn_ = new QPushButton(QStringLiteral("撤销上一步"), panel);
+    undoBtn_->setProperty("role", QStringLiteral("secondary"));
+    undoBtn_->setFixedHeight(26);
+    undoBtn_->setEnabled(false);
+    undoBtn_->setToolTip(QStringLiteral("回退上一次选点（Ctrl+Z）"));
+    undoBtn_->setStyleSheet(QStringLiteral("QPushButton { font-size:12px; padding:1px 10px; }"));
+    auto* clearBtn = new QPushButton(QStringLiteral("清空选点"), panel);
+    clearBtn->setProperty("role", QStringLiteral("secondary"));
+    clearBtn->setFixedHeight(26);
+    clearBtn->setToolTip(QStringLiteral("清空起点与全部途经点"));
+    clearBtn->setStyleSheet(QStringLiteral("QPushButton { font-size:12px; padding:1px 10px; }"));
+    editRow->addStretch(1);
+    editRow->addWidget(undoBtn_);
+    editRow->addWidget(clearBtn);
+    panelLayout->addLayout(editRow);
+
+    // 结果卡紧跟按钮下方，点完就能看到
+    panelLayout->addWidget(etaCard);
+
+    // 空状态：三张热门路线，点一下直接出结果
+    quickBox_ = new QWidget(panel);
+    auto* quickOuter = new QVBoxLayout(quickBox_);
+    quickOuter->setContentsMargins(0, 0, 0, 0);
+    quickOuter->setSpacing(6);
+    auto* quickTitle = new QLabel(QStringLiteral("热门路线 · 点一下直接出发"), quickBox_);
+    quickTitle->setStyleSheet(
+        QStringLiteral("color:#0f172a; font-size:12px; font-weight:800; padding-left:2px;"));
+    quickOuter->addWidget(quickTitle);
+    quickLayout_ = new QVBoxLayout();
+    quickLayout_->setContentsMargins(0, 0, 0, 0);
+    quickLayout_->setSpacing(6);
+    quickOuter->addLayout(quickLayout_);
+    panelLayout->addWidget(quickBox_);
+
     // 4. 园区热门地点快捷列表
-    auto* pickBox = new QGroupBox(QStringLiteral("园区热门地点（双击添加为起终点）"), panel);
+    auto* pickBox = new QGroupBox(QStringLiteral("园区热门地点（选中后加入路线）"), panel);
     auto* pickLayout = new QVBoxLayout(pickBox);
     auto* pickTop = new QHBoxLayout();
     labelCheck_ = new QCheckBox(QStringLiteral("显示设施标签"), pickBox);
     labelCheck_->setChecked(false);
-    auto* poiBtn = new QPushButton(QStringLiteral("+ 设为起终点"), pickBox);
+    auto* poiBtn = new QPushButton(QStringLiteral("+ 加入路线"), pickBox);
     poiBtn->setProperty("role", QStringLiteral("secondary"));
+    poiBtn->setToolTip(QStringLiteral("第一个加入的地点作为起点，其余作为终点/途经点"));
     pickTop->addWidget(labelCheck_);
     pickTop->addStretch(1);
     pickTop->addWidget(poiBtn);
@@ -472,8 +634,30 @@ void MainWindow::buildUi() {
     connect(poiList_, &QListWidget::itemDoubleClicked, this,
             [this](QListWidgetItem* item) { (void)item; useSelectedPoiAsTarget(); });
 
+    // 起终点输入框：下拉选中或回车即生效
+    connect(originCombo_, &QComboBox::activated, this, [this](int) { applyPlaceFromCombo(1); });
+    connect(destCombo_, &QComboBox::activated, this, [this](int) { applyPlaceFromCombo(2); });
+    connect(originCombo_->lineEdit(), &QLineEdit::returnPressed, this,
+            [this]() { applyPlaceFromCombo(1); });
+    connect(destCombo_->lineEdit(), &QLineEdit::returnPressed, this,
+            [this]() { applyPlaceFromCombo(2); });
+
+    // 地图拾取与撤销
+    connect(originPickBtn_, &QPushButton::clicked, this, [this]() { beginPick(1); });
+    connect(destPickBtn_, &QPushButton::clicked, this, [this]() { beginPick(2); });
+    connect(undoBtn_, &QPushButton::clicked, this, &MainWindow::undoSelection);
+    auto* undoSc = new QShortcut(QKeySequence::Undo, this);
+    connect(undoSc, &QShortcut::activated, this, &MainWindow::undoSelection);
+    auto* escSc = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    connect(escSc, &QShortcut::activated, this, [this]() {
+        if (pickMode_ != 0) {
+            endPick();
+            log(QStringLiteral("已取消地图选点。"));
+        }
+    });
+
     onTimeChanged(timeSlider_->value());
-    log(QStringLiteral("就绪：点击地图上的任意节点设置起点，或点击右上角「一键体验示例路线」。"));
+    log(QStringLiteral("就绪：点「热门路线」一键出发，或在地图上选点、输入地点名规划路线。"));
 }
 
 void MainWindow::focusAttraction(const QString& name,
@@ -514,6 +698,14 @@ void MainWindow::focusAttraction(const QString& name,
         ts::ArrayList<ts::NodeId> empty;
         map_->setTargets(empty);
         map_->clearOverlay();
+        history_.clear();
+        hasPlanned_ = false;
+        if (undoBtn_ != nullptr) undoBtn_->setEnabled(false);
+        if (stepsToggle_ != nullptr) stepsToggle_->setVisible(false);
+        if (stepsList_ != nullptr) {
+            stepsList_->clear();
+            stepsList_->setVisible(false);
+        }
         updateEtaCard(
             QStringLiteral("已精准定位：%1").arg(name),
             QStringLiteral("GCJ-02 纠偏"),
@@ -638,9 +830,13 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
     map_->redrawGraphOverlay();
+    history_.clear();
+    hasPlanned_ = false;
+    rebuildPlaceLists();
     refreshPoiList();
     refreshStatus();
     refreshRoutePinsCard();
+    refreshQuickRoutes();
     if (!map_->focusLabel().isEmpty()) {
         updateEtaCard(
             QStringLiteral("已精准定位：%1").arg(map_->focusLabel()),
@@ -672,18 +868,23 @@ void MainWindow::onSiteChanged(int index) {
         }
     }
     if (!service_.selectSite(index)) return;
+    endPick();
+    history_.clear();
+    hasPlanned_ = false;
     map_->clearCustomGeoTarget();
     map_->setService(&service_);
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
+    rebuildPlaceLists();
     refreshPoiList();
     refreshStatus();
     refreshRoutePinsCard();
     updateEtaCard(QStringLiteral("尚未规划路线"), QStringLiteral("-- 分钟"), QStringLiteral("-- 米"),
-                  QStringLiteral("已切换至 %1，点击地图或右侧列表选点即可规划")
+                  QStringLiteral("已切换至 %1，点选起点和终点即可规划")
                       .arg(QString::fromStdString(service_.site().name)),
                   QStringLiteral("支持单点导航与多点回路游览"));
+    refreshQuickRoutes();
     onTimeChanged(timeSlider_->value());
     log(QStringLiteral("已加载：%1（%2）  节点 %3 · 有向边 %4 · POI %5")
             .arg(QString::fromStdString(service_.site().name))
@@ -715,30 +916,50 @@ void MainWindow::refreshStatus() {
 }
 
 void MainWindow::refreshRoutePinsCard() {
-    if (!originLabel_ || !destLabel_) return;
+    if (originCombo_ == nullptr || destCombo_ == nullptr) return;
     const ts::DirectedGraph& g = service_.graph();
+    syncingPins_ = true;
+
     const ts::NodeId s = map_->start();
     if (s >= 0 && s < g.nodeCount()) {
-        originLabel_->setText(QString::fromStdString(g.node(s).name));
-        originLabel_->setStyleSheet(QStringLiteral("color:#0f172a; font-weight:700;"));
+        const QString name = QString::fromStdString(g.node(s).name);
+        const int idx = originCombo_->findText(name, Qt::MatchExactly);
+        if (idx >= 0) {
+            originCombo_->setCurrentIndex(idx);
+        } else {
+            originCombo_->setCurrentIndex(-1);
+            originCombo_->setEditText(name);
+        }
     } else {
-        originLabel_->setText(QStringLiteral("点击地图或下方地点选择起点"));
-        originLabel_->setStyleSheet(QStringLiteral("color:#64748b;"));
+        originCombo_->setCurrentIndex(-1);
+        originCombo_->setEditText(QString());
     }
 
-    const auto& targets = map_->targets();
+    const ts::ArrayList<ts::NodeId>& targets = map_->targets();
     if (targets.empty()) {
-        destLabel_->setText(QStringLiteral("再次点击地图添加终点 / 途经点"));
-        destLabel_->setStyleSheet(QStringLiteral("color:#64748b;"));
+        destCombo_->setCurrentIndex(-1);
+        destCombo_->setEditText(QString());
     } else if (targets.size() == 1) {
-        destLabel_->setText(QString::fromStdString(g.node(targets[0]).name));
-        destLabel_->setStyleSheet(QStringLiteral("color:#0f172a; font-weight:700;"));
+        const ts::NodeId t = targets[0];
+        const QString name = (t >= 0 && t < g.nodeCount())
+                                 ? QString::fromStdString(g.node(t).name)
+                                 : QString();
+        const int idx = destCombo_->findText(name, Qt::MatchExactly);
+        if (idx >= 0) {
+            destCombo_->setCurrentIndex(idx);
+        } else {
+            destCombo_->setCurrentIndex(-1);
+            destCombo_->setEditText(name);
+        }
     } else {
-        QString summary = QString::fromStdString(g.node(targets[0]).name);
-        summary += QStringLiteral(" 等 %1 个途经点").arg(targets.size());
-        destLabel_->setText(summary);
-        destLabel_->setStyleSheet(QStringLiteral("color:#7c3aed; font-weight:700;"));
+        destCombo_->setCurrentIndex(-1);
+        destCombo_->setEditText(QStringLiteral("%1 等 %2 站")
+                                    .arg(QString::fromStdString(g.node(targets[0]).name))
+                                    .arg(targets.size()));
     }
+
+    syncingPins_ = false;
+    if (undoBtn_ != nullptr) undoBtn_->setEnabled(!history_.empty());
 }
 
 void MainWindow::updateEtaCard(const QString& title,
@@ -759,45 +980,413 @@ void MainWindow::log(const QString& text) {
 }
 
 void MainWindow::onMapClicked(int nodeId) {
-    if (map_->start() == ts::kInvalidNode) {
-        map_->setStart(nodeId);
-        refreshRoutePinsCard();
-        log(QStringLiteral("起点：%1")
-                .arg(QString::fromStdString(service_.graph().node(nodeId).name)));
+    if (nodeId < 0 || nodeId >= service_.graph().nodeCount()) return;
+    const QString name = QString::fromStdString(service_.graph().node(nodeId).name);
+
+    // 拾取模式：这一下专门用来设置起点或终点，设完自动退出
+    if (pickMode_ == 1) {
+        commitSelection(nodeId, map_->targets());
+        endPick();
+        log(QStringLiteral("起点已设为：%1").arg(name));
         return;
     }
+    if (pickMode_ == 2) {
+        const ts::NodeId s = map_->start();
+        if (s == ts::kInvalidNode) {
+            ts::ArrayList<ts::NodeId> none;
+            commitSelection(nodeId, none);
+            endPick();
+            log(QStringLiteral("已设为起点：%1（请再选终点）").arg(name));
+            return;
+        }
+        ts::ArrayList<ts::NodeId> targets = map_->targets();
+        if (targets.empty()) {
+            targets.pushBack(nodeId);
+        } else {
+            targets[targets.size() - 1] = nodeId;  // 已有终点则替换，避免越点越多
+        }
+        commitSelection(s, targets);
+        endPick();
+        log(QStringLiteral("终点已设为：%1").arg(name));
+        return;
+    }
+
+    if (map_->start() == ts::kInvalidNode) {
+        commitSelection(nodeId, map_->targets());
+        log(QStringLiteral("起点：%1").arg(name));
+        return;
+    }
+    addWaypoint(nodeId);
+}
+
+void MainWindow::addWaypoint(ts::NodeId nodeId) {
+    if (nodeId < 0 || nodeId >= service_.graph().nodeCount()) return;
     ts::ArrayList<ts::NodeId> targets = map_->targets();
     if (targets.size() >= 12) {
         log(QStringLiteral("途经点已达上限 12 个。"));
         return;
     }
     targets.pushBack(nodeId);
-    map_->setTargets(targets);
-    refreshRoutePinsCard();
+    commitSelection(map_->start(), targets);
     log(QStringLiteral("途经点 %1：%2")
             .arg(targets.size())
             .arg(QString::fromStdString(service_.graph().node(nodeId).name)));
 }
 
+void MainWindow::commitSelection(ts::NodeId start, const ts::ArrayList<ts::NodeId>& targets) {
+    if (map_ == nullptr) return;
+    // 记录回退点（最多保留 24 步）
+    if (history_.size() >= 24) {
+        for (int i = 1; i < history_.size(); ++i) history_[i - 1] = history_[i];
+        history_.popBack();
+    }
+    PinSnapshot snap;
+    snap.start = map_->start();
+    snap.targets = map_->targets();
+    history_.pushBack(snap);
+
+    map_->setStart(start);
+    map_->setTargets(targets);
+    refreshRoutePinsCard();
+    if (undoBtn_ != nullptr) undoBtn_->setEnabled(true);
+}
+
+void MainWindow::undoSelection() {
+    if (history_.empty()) {
+        log(QStringLiteral("没有可撤销的选点操作。"));
+        return;
+    }
+    const PinSnapshot snap = history_.back();
+    history_.popBack();
+    map_->setStart(snap.start);
+    map_->setTargets(snap.targets);
+    map_->clearOverlay();
+    refreshRoutePinsCard();
+    if (undoBtn_ != nullptr) undoBtn_->setEnabled(!history_.empty());
+    log(QStringLiteral("已撤销上一步选点。"));
+}
+
+void MainWindow::beginPick(int mode) {
+    if (mode != 1 && mode != 2) return;
+    pickMode_ = mode;
+    if (map_ != nullptr) map_->setPickMode(mode);
+    if (pickBanner_ != nullptr) {
+        pickBanner_->setText(mode == 1
+                                 ? QStringLiteral("现在在地图上点一下，即可指定【起点】（Esc 取消）")
+                                 : QStringLiteral("现在在地图上点一下，即可指定【终点】（Esc 取消）"));
+        pickBanner_->setVisible(true);
+    }
+    for (QPushButton* b : {originPickBtn_, destPickBtn_}) {
+        if (b == nullptr) continue;
+        b->setStyleSheet(QStringLiteral("QPushButton { padding:1px 5px; font-size:12px; }"));
+    }
+    QPushButton* active = (mode == 1) ? originPickBtn_ : destPickBtn_;
+    if (active != nullptr) {
+        active->setStyleSheet(
+            QStringLiteral("QPushButton { background:#1d4ed8; color:#ffffff; border:1px solid #1d4ed8;"
+                           "border-radius:8px; font-size:12px; padding:1px 6px; }"));
+    }
+}
+
+void MainWindow::endPick() {
+    pickMode_ = 0;
+    if (map_ != nullptr) map_->setPickMode(0);
+    if (pickBanner_ != nullptr) pickBanner_->setVisible(false);
+    for (QPushButton* b : {originPickBtn_, destPickBtn_}) {
+        if (b == nullptr) continue;
+        b->setStyleSheet(QStringLiteral("QPushButton { padding:1px 5px; font-size:12px; }"));
+    }
+}
+
+void MainWindow::rebuildPlaceLists() {
+    if (originCombo_ == nullptr || destCombo_ == nullptr) return;
+    syncingPins_ = true;
+    const auto& pois = service_.pois();
+    for (QComboBox* c : {originCombo_, destCombo_}) {
+        c->clear();
+        for (int i = 0; i < pois.size(); ++i) {
+            c->addItem(QString::fromStdString(pois[i].name), pois[i].nodeId);
+        }
+    }
+    syncingPins_ = false;
+}
+
+ts::NodeId MainWindow::resolvePlace(const QString& text) const {
+    const QString k = text.trimmed();
+    if (k.isEmpty()) return ts::kInvalidNode;
+
+    const auto& pois = service_.pois();
+    for (int i = 0; i < pois.size(); ++i) {
+        if (QString::fromStdString(pois[i].name).compare(k, Qt::CaseInsensitive) == 0) {
+            return pois[i].nodeId;
+        }
+    }
+    for (int i = 0; i < pois.size(); ++i) {
+        const QString n = QString::fromStdString(pois[i].name);
+        if (n.contains(k, Qt::CaseInsensitive) || k.contains(n, Qt::CaseInsensitive)) {
+            return pois[i].nodeId;
+        }
+    }
+
+    const ts::DirectedGraph& g = service_.graph();
+    for (int i = 0; i < g.nodeCount(); ++i) {
+        const QString n = QString::fromStdString(g.node(i).name);
+        if (n.isEmpty()) continue;
+        if (n.compare(k, Qt::CaseInsensitive) == 0) return i;
+    }
+    for (int i = 0; i < g.nodeCount(); ++i) {
+        const QString n = QString::fromStdString(g.node(i).name);
+        if (n.isEmpty()) continue;
+        if (n.contains(k, Qt::CaseInsensitive) || k.contains(n, Qt::CaseInsensitive)) return i;
+    }
+    return ts::kInvalidNode;
+}
+
+void MainWindow::applyPlaceFromCombo(int which) {
+    if (which != 1 && which != 2) return;
+    QComboBox* combo = (which == 1) ? originCombo_ : destCombo_;
+    if (combo == nullptr || syncingPins_) return;
+
+    const QString text = combo->currentText().trimmed();
+    const ts::NodeId id = resolvePlace(text);
+    if (id == ts::kInvalidNode) {
+        log(QStringLiteral("没找到地点「%1」，请从下拉列表里选，或直接点地图选点。").arg(text));
+        refreshRoutePinsCard();
+        return;
+    }
+    const QString name = QString::fromStdString(service_.graph().node(id).name);
+    if (which == 1) {
+        commitSelection(id, map_->targets());
+        log(QStringLiteral("起点已设为：%1").arg(name));
+    } else if (map_->start() == ts::kInvalidNode) {
+        ts::ArrayList<ts::NodeId> none;
+        commitSelection(id, none);
+        log(QStringLiteral("还没有起点，已把「%1」设为起点，请再选终点。").arg(name));
+    } else {
+        ts::ArrayList<ts::NodeId> targets = map_->targets();
+        if (targets.empty()) {
+            targets.pushBack(id);
+        } else {
+            targets[targets.size() - 1] = id;
+            for (int i = 0; i + 1 < targets.size(); ++i) {
+                if (targets[i] == id) {  // 去掉与新终点重复的前序点
+                    for (int k = i; k + 1 < targets.size(); ++k) targets[k] = targets[k + 1];
+                    targets.popBack();
+                    break;
+                }
+            }
+        }
+        commitSelection(map_->start(), targets);
+        log(QStringLiteral("终点已设为：%1").arg(name));
+    }
+    refreshRoutePinsCard();
+}
+
 void MainWindow::useSelectedPoiAsTarget() {
     QListWidgetItem* item = poiList_->currentItem();
     if (item == nullptr) {
-        log(QStringLiteral("请先在 POI 列表中选择一项。"));
+        log(QStringLiteral("请先在下方地点列表中选择一项。"));
         return;
     }
-    onMapClicked(item->data(Qt::UserRole).toInt());
+    const ts::NodeId id = item->data(Qt::UserRole).toInt();
+    if (map_->start() == ts::kInvalidNode) {
+        ts::ArrayList<ts::NodeId> none;
+        commitSelection(id, none);
+        log(QStringLiteral("起点：%1")
+                .arg(QString::fromStdString(service_.graph().node(id).name)));
+        return;
+    }
+    addWaypoint(id);
 }
 
 void MainWindow::clearSelection() {
+    endPick();
+    history_.clear();
+    hasPlanned_ = false;
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
     map_->clearOverlay();
     refreshRoutePinsCard();
+    if (stepsToggle_ != nullptr) stepsToggle_->setVisible(false);
+    if (stepsList_ != nullptr) {
+        stepsList_->clear();
+        stepsList_->setVisible(false);
+    }
     updateEtaCard(QStringLiteral("尚未规划路线"), QStringLiteral("-- 分钟"), QStringLiteral("-- 米"),
-                  QStringLiteral("已清空选点，请重新点击地图选择起点和终点"),
-                  QStringLiteral("提示：可点击右上角「一键体验示例路线」"));
+                  QStringLiteral("选好起点和终点后，点上方「开始单点导航」"),
+                  QStringLiteral("也可以直接点下面的「热门路线」，一步出结果"));
+    updateEmptyState();
     log(QStringLiteral("已清空选点。"));
+}
+
+void MainWindow::refreshQuickRoutes() {
+    quickRoutes_.clear();
+    if (quickLayout_ != nullptr) {
+        while (QLayoutItem* item = quickLayout_->takeAt(0)) {
+            if (QWidget* w = item->widget()) {
+                w->hide();
+                w->deleteLater();
+            }
+            delete item;
+        }
+    }
+    if (map_ == nullptr || service_.graph().nodeCount() < 4) {
+        updateEmptyState();
+        return;
+    }
+
+    const auto& pois = service_.pois();
+    ts::ArrayList<int> cand;
+    for (int i = 0; i < pois.size() && cand.size() < 8; ++i) {
+        if (pois[i].nodeId < 0) continue;
+        if (pois[i].kind == ts::NodeKind::Facility || pois[i].kind == ts::NodeKind::Intersection) continue;
+        cand.pushBack(i);
+    }
+    if (cand.size() < 2) {
+        for (int i = 0; i < pois.size() && cand.size() < 8; ++i) {
+            if (pois[i].nodeId >= 0) cand.pushBack(i);
+        }
+    }
+
+    for (int k = 0; k + 1 < cand.size() && quickRoutes_.size() < 3; k += 2) {
+        const ts::NodeId s = pois[cand[k]].nodeId;
+        const ts::NodeId t = pois[cand[k + 1]].nodeId;
+        if (s == t) continue;
+        const ts::RouteResult r = service_.planSingle(s, t, ts::Metric::Time, service_.allowedModes(),
+                                                      clockSeconds(), ts::RouterMode::AStarLandmark);
+        if (!r.found || r.distance < 30.0) continue;
+
+        QuickRoute q;
+        q.start = s;
+        q.dest = t;
+        q.meters = r.distance;
+        q.seconds = r.seconds;
+        quickRoutes_.pushBack(q);
+
+        if (quickLayout_ == nullptr) continue;
+        const int idx = quickRoutes_.size() - 1;
+        const QString metres = r.distance >= 1000.0
+                                   ? QStringLiteral("%1 公里").arg(r.distance / 1000.0, 0, 'f', 1)
+                                   : QStringLiteral("%1 米").arg(r.distance, 0, 'f', 0);
+        const int minutes = qMax(1, static_cast<int>(r.seconds / 60.0 + 0.5));
+        auto* btn = new QPushButton(quickBox_);
+        btn->setProperty("role", QStringLiteral("secondary"));
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(
+            QStringLiteral("QPushButton { text-align:left; padding:8px 12px; font-size:12px;"
+                           "font-weight:600; border-radius:9px; }"));
+        btn->setText(QStringLiteral("%1. %2 → %3\n      %4 · 约 %5 分钟")
+                         .arg(idx + 1)
+                         .arg(QString::fromStdString(service_.graph().node(s).name))
+                         .arg(QString::fromStdString(service_.graph().node(t).name))
+                         .arg(metres)
+                         .arg(minutes));
+        btn->setToolTip(QStringLiteral("一键把这两个地点设为起终点并规划路线"));
+        connect(btn, &QPushButton::clicked, this, [this, idx]() { applyQuickRoute(idx); });
+        quickLayout_->addWidget(btn);
+    }
+    updateEmptyState();
+}
+
+void MainWindow::applyQuickRoute(int index) {
+    if (index < 0 || index >= quickRoutes_.size()) return;
+    const QuickRoute q = quickRoutes_[index];
+    ts::ArrayList<ts::NodeId> targets;
+    targets.pushBack(q.dest);
+    commitSelection(q.start, targets);
+    planSingleRoute();
+}
+
+void MainWindow::updateEmptyState() {
+    if (quickBox_ != nullptr) {
+        quickBox_->setVisible(!hasPlanned_ && !quickRoutes_.empty());
+    }
+}
+
+void MainWindow::refreshStepsList(const ts::ArrayList<ts::NodeId>& path,
+                                  const ts::ArrayList<uint8_t>* modes) {
+    (void)modes;
+    if (stepsList_ == nullptr || stepsToggle_ == nullptr) return;
+    stepsList_->clear();
+    if (path.size() < 2) {
+        stepsToggle_->setVisible(false);
+        stepsList_->setVisible(false);
+        return;
+    }
+
+    const ts::DirectedGraph& g = service_.graph();
+    // 图里很多节点叫「道路节点_165」，对用户没有意义：只在真实地标处分段，
+    // 中间那些纯路口折成「途经 N 个路口」
+    auto displayName = [&g](ts::NodeId id) {
+        QString n = QString::fromStdString(g.node(id).name);
+        if (n.isEmpty() || n.startsWith(QStringLiteral("道路节点")) ||
+            n.startsWith(QStringLiteral("节点"))) {
+            return QStringLiteral("路口");
+        }
+        return n;
+    };
+    auto isLandmark = [&g](ts::NodeId id) {
+        if (g.node(id).kind == ts::NodeKind::Intersection) return false;
+        const QString n = QString::fromStdString(g.node(id).name);
+        return !n.isEmpty() && !n.startsWith(QStringLiteral("道路节点")) &&
+               !n.startsWith(QStringLiteral("节点"));
+    };
+
+    QString fromName = displayName(path[0]);
+    double acc = 0.0;
+    int junctions = 0;
+    int row = 0;
+    for (int i = 0; i + 1 < path.size(); ++i) {
+        const ts::NodeId u = path[i];
+        const ts::NodeId v = path[i + 1];
+        double len = 0.0;
+        for (int a = g.firstArc(u); a != -1; a = g.nextArc(a)) {
+            if (g.arcTarget(a) == v) {
+                len = g.arcLength(a);
+                break;
+            }
+        }
+        if (len <= 0.0) len = g.euclidean(u, v);
+        acc += len;
+
+        const bool last = (i + 2 == path.size());
+        if (!isLandmark(v)) {
+            ++junctions;
+            if (!last) continue;  // 纯路口并入下一段，只在真实地标处分行
+        }
+
+        QString line = QStringLiteral("%1. %2 → %3    %4")
+                           .arg(++row)
+                           .arg(fromName)
+                           .arg(displayName(v))
+                           .arg(fmtKm(acc));
+        if (junctions > 0) line += QStringLiteral(" · 途经 %1 个路口").arg(junctions);
+        stepsList_->addItem(line);
+
+        fromName = displayName(v);
+        acc = 0.0;
+        junctions = 0;
+    }
+
+    // 列表高度贴合行数，避免两行内容撑出大片空白
+    const int rows = stepsList_->count();
+    stepsList_->setFixedHeight(qMin(156, 18 + rows * 26));
+
+    const QString base = QStringLiteral("▸ 查看分步路段（共 %1 段）").arg(path.size() - 1);
+    stepsToggle_->setProperty("collapsedText", base);
+    stepsToggle_->setText(stepsToggle_->isChecked() ? QStringLiteral("▾ 收起分步路段") : base);
+    stepsToggle_->setVisible(true);
+    setStepsExpanded(stepsToggle_->isChecked());
+}
+
+void MainWindow::setStepsExpanded(bool expanded) {
+    if (stepsList_ == nullptr) return;
+    stepsList_->setVisible(expanded);
+    if (stepsToggle_ != nullptr) {
+        const QString base = stepsToggle_->property("collapsedText").toString();
+        stepsToggle_->setText(expanded ? QStringLiteral("▾ 收起分步路段") : base);
+    }
 }
 
 void MainWindow::planSingleRoute() {
@@ -820,6 +1409,9 @@ void MainWindow::planSingleRoute() {
         return;
     }
     map_->showSinglePath(r.path);
+    hasPlanned_ = true;
+    updateEmptyState();
+    refreshStepsList(r.path, &r.modes);
     const QString sName = QString::fromStdString(service_.graph().node(s).name);
     const QString tName = QString::fromStdString(service_.graph().node(t).name);
     updateEtaCard(
@@ -868,6 +1460,9 @@ void MainWindow::planRoundTrip() {
         return;
     }
     map_->showRoundTripPath(plan.path);
+    hasPlanned_ = true;
+    updateEmptyState();
+    refreshStepsList(plan.path, nullptr);
 
     QString order;
     for (int i = 0; i < plan.waypoints.size(); ++i) {

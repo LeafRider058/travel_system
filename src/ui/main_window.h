@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QString>
 
 #include "services/route_service.h"
 
@@ -11,8 +12,12 @@ class QComboBox;
 class QLabel;
 class QListWidget;
 class QPlainTextEdit;
+class QPushButton;
 class QSlider;
 class QSpinBox;
+class QToolButton;
+class QVBoxLayout;
+class QWidget;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -55,6 +60,27 @@ private:
     ts::Metric currentMetric() const;
     ts::TspAlgorithm currentTsp() const;
 
+    // --- 起终点可编辑 / 地图拾取 / 撤销 ---
+    void rebuildPlaceLists();                                  // 用当前园区的 POI 填充起终点下拉候选
+    ts::NodeId resolvePlace(const QString& text) const;         // 地点名 -> 节点号（模糊匹配）
+    void applyPlaceFromCombo(int which);                        // which: 1=起点 2=终点
+    void beginPick(int mode);                                   // 1=拾取起点 2=拾取终点
+    void endPick();
+    void commitSelection(ts::NodeId start,
+                         const ts::ArrayList<ts::NodeId>& targets);  // 记录历史并落图
+    void undoSelection();
+    void addWaypoint(ts::NodeId nodeId);
+
+    // --- 空状态热门路线 ---
+    void refreshQuickRoutes();
+    void applyQuickRoute(int index);
+    void updateEmptyState();
+
+    // --- 分步路段 ---
+    void refreshStepsList(const ts::ArrayList<ts::NodeId>& path,
+                          const ts::ArrayList<uint8_t>* modes);
+    void setStepsExpanded(bool expanded);
+
     ts::RouteService service_;
     MapView* map_ = nullptr;
     QComboBox* siteCombo_ = nullptr;
@@ -66,18 +92,44 @@ private:
     QListWidget* poiList_ = nullptr;
     QPlainTextEdit* log_ = nullptr;
     QLabel* statusLabel_ = nullptr;
-    QLabel* originLabel_ = nullptr;
-    QLabel* destLabel_ = nullptr;
+    QComboBox* originCombo_ = nullptr;
+    QComboBox* destCombo_ = nullptr;
+    QPushButton* originPickBtn_ = nullptr;
+    QPushButton* destPickBtn_ = nullptr;
+    QPushButton* undoBtn_ = nullptr;
+    QLabel* pickBanner_ = nullptr;
     QLabel* etaTitleLabel_ = nullptr;
     QLabel* etaTimeLabel_ = nullptr;
     QLabel* etaDistLabel_ = nullptr;
     QLabel* etaMetaLabel_ = nullptr;
     QLabel* etaSeqLabel_ = nullptr;
     QLabel* tileStatusLabel_ = nullptr;
+    QWidget* quickBox_ = nullptr;
+    QVBoxLayout* quickLayout_ = nullptr;
+    QToolButton* stepsToggle_ = nullptr;
+    QListWidget* stepsList_ = nullptr;
     class QPushButton* layer2dBtn_ = nullptr;
     class QPushButton* layerSatBtn_ = nullptr;
     class QPushButton* layerVecBtn_ = nullptr;
     class QCheckBox* labelCheck_ = nullptr;
     class QCheckBox* roadOverlayCheck_ = nullptr;
+
+    struct PinSnapshot {
+        ts::NodeId start = ts::kInvalidNode;
+        ts::ArrayList<ts::NodeId> targets;
+    };
+    ts::ArrayList<PinSnapshot> history_;
+
+    struct QuickRoute {
+        ts::NodeId start = ts::kInvalidNode;
+        ts::NodeId dest = ts::kInvalidNode;
+        double meters = 0.0;
+        double seconds = 0.0;
+    };
+    ts::ArrayList<QuickRoute> quickRoutes_;
+
+    int pickMode_ = 0;        // 0=普通点击 1=等待起点 2=等待终点
+    bool hasPlanned_ = false; // 是否已出过路线（控制空状态卡）
+    bool syncingPins_ = false;  // 程序回填起终点文本时抑制信号
     bool pendingDemoAfterExtract_ = false;
 };

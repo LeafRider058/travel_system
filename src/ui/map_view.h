@@ -46,6 +46,11 @@ public:
     MapLayerMode layerMode() const { return layerMode_; }
     void setRoadOverlayVisible(bool visible);
 
+    // 拾取模式：0=普通（点地图即追加途经点） 1=等待起点 2=等待终点
+    // 进入拾取模式后光标变十字，且点击吸附半径放宽到 60px，避免点不准
+    void setPickMode(int mode);
+    int pickMode() const { return pickMode_; }
+
     // 精准定位任意真实景点（自动执行 WGS-84 -> GCJ-02 纠偏并在精确像素位置高亮标注）
     void setCustomGeoTarget(const QString& name,
                             double lat,
@@ -120,6 +125,7 @@ private:
     bool userZoomed_ = false;
     bool showFacilityLabels_ = false;
     bool showRoadOverlay_ = true;
+    int pickMode_ = 0;
     MapLayerMode layerMode_ = MapLayerMode::Amap2D;
     int tileGen_ = 0;
     int pendingTiles_ = 0;
