@@ -10,7 +10,7 @@
 
 ```text
 [L0 原始数据层]
-  data/raw/attractions.csv 459x18   data/users/users.csv 12x7
+  data/raw/attractions.csv 459x18   data/users/users.csv 12x8
   attractions_sparql.json / attractions_enrich.json / attractions.meta.json
   站点路网 CSV  nodes.csv / edges.csv（契约见 2.3）
         |  AttractionCatalog::load / UserStore::loadUsers / Dataset::loadNodesCsv
@@ -100,6 +100,12 @@ UTF-8 无 BOM、LF、逗号分隔，首行为 `#` 开头的注释行（便于人
 | 5 | `interest_tags` | string | 是 | 兴趣标签，以竖线分隔 | 去重；标签取自真实 `category` / `tags` 词表 | `山\|湖泊` |
 | 6 | `favorites` | string | 是 | 收藏的 POI `uid`，以竖线分隔 | 整数列表，去重 | `5\|6` |
 | 7 | `history` | string | 是 | 浏览历史 POI `uid`，以竖线分隔，**最近的在前** | 去重后置顶，最多 20 条（`kHistoryLimit`） | `0\|10\|5` |
+| 8 | `role` | string | 是 | 用户角色（权限） | `admin` / `user`；缺省按 `user` 处理（兼容旧文件） | `admin` |
+
+`role` 列是后期追加的第 8 列，旧版 7 列文件可直接载入：缺该列时全部按普通用户处理，
+随后 `ensureDefaultAdmin()` 会把 uid 最小的用户提升为管理员，保证系统里始终有人能管理。
+权限规则：首个注册用户自动成为管理员；最后一个管理员不允许被降级（`setRole` 返回 false）；
+整表落盘（`onSaveUsersToDisk`）仅管理员可执行。
 
 口令摘要的构造路径（`src/services/user_service.cpp`，`makeSalt` 与 `hashPassword`）：
 
@@ -289,7 +295,7 @@ password_hash = hex(digest) + hex(fnv1a(salt + hex(digest)))   # 拼接为 32 �
 ### 4.2 关系图
 
 ```text
-  attractions.csv (459 x 18)              users.csv (12 x 7)
+  attractions.csv (459 x 18)              users.csv (12 x 8)
         |  AttractionCatalog::load              |  UserStore::loadUsers
         v                                       v
   PoiCandidate                            UserRecord

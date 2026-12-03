@@ -91,6 +91,7 @@ public:
     int arcSource(int a) const { return arcFrom_[a]; }
     EdgeId arcEdge(int a) const { return arcEdge_[a]; }
     double arcLength(int a) const { return arcLen_[a]; }
+    double arcIdealSpeed(int a) const { return arcSpeed_[a]; }  // 设计速度（不含拥挤度折减）
     uint8_t arcMask(int a) const { return arcMask_[a]; }
 
     double euclidean(NodeId u, NodeId v) const {

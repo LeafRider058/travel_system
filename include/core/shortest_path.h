@@ -10,6 +10,8 @@
 
 namespace ts {
 
+class LandmarkIndex;
+
 class ShortestPathSolver {
 public:
     explicit ShortestPathSolver(const DirectedGraph* graph = nullptr);
@@ -26,6 +28,12 @@ public:
     RouteResult astar(NodeId source, NodeId target, Metric metric, uint8_t modeMask,
                       double clockSeconds);
 
+    // ALT 地标 A*：启发值取「欧氏启发」与「地标三角不等式下界」的较大者。
+    // index 为空或未就绪时自动退化为普通 A*。结果代价与 Dijkstra 完全一致，
+    // 但出堆节点显著减少（尤其时间度量下，欧氏启发几乎没有区分度）。
+    RouteResult astarLandmark(NodeId source, NodeId target, Metric metric, uint8_t modeMask,
+                              double clockSeconds, const LandmarkIndex* index);
+
     // 半径剪枝版 Dijkstra：返回所有路网距离 <= radius 的节点（供周边设施查询复用）
     // 结果按距离升序写入 outNodes / outDist
     int dijkstraRadius(NodeId source, double radiusMeters, uint8_t modeMask,
@@ -37,6 +45,8 @@ public:
                       ArrayList<double>* outDist, ArrayList<int>* outPrevArc);
 
 private:
+    RouteResult astarImpl(NodeId source, NodeId target, Metric metric, uint8_t modeMask,
+                          double clockSeconds, const LandmarkIndex* index);
     double weightOfArc(int arc, Metric metric, uint8_t modeMask, double clockSeconds) const;
     double heuristic(NodeId from, NodeId to, Metric metric) const;
     void reconstruct(NodeId source, NodeId target, Metric metric, uint8_t modeMask,

@@ -45,6 +45,7 @@ public:
                                            double* elapsedMsOut = nullptr) const;
 
     // 5. 无损压缩持久化存储（二进制归档文件，正文使用 Huffman 或 LZ77 压缩）
+    //    写入采用「临时文件 + 原子替换 + 保留 .bak」，读取时主文件损坏会自动回退到 .bak
     bool saveToFile(const std::string& filePath, CompressionAlgo defaultAlgo = CompressionAlgo::Huffman) const;
     bool loadFromFile(const std::string& filePath);
 
@@ -59,6 +60,9 @@ public:
                                         const std::vector<std::string>& userInterests);
 
 private:
+    // 实际解析逻辑（loadFromFile 负责在失败时回退到 .bak）
+    bool loadFromFileOnce(const std::string& filePath);
+
     int nextId_ = 1;
     ds::HashTable<int, DiaryEntry> idIndex_;
     ds::HashTable<std::string, int> titleHashIndex_;

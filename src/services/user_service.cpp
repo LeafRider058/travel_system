@@ -222,6 +222,8 @@ UserResult UserService::registerUser(const std::string& name, const std::string&
     users_.pushBack(record);
     nameToIndex_.insertOrAssign(record.name, users_.size() - 1);
     uidToIndex_.insertOrAssign(record.uid, users_.size() - 1);
+    // 首个注册的用户自动成为管理员（系统总得有人能管理系统）
+    if (adminCount() == 0) users_[users_.size() - 1].role = UserRole::kAdmin;
     if (outUid != nullptr) *outUid = record.uid;
     return UserResult::Ok;
 }
@@ -297,6 +299,42 @@ bool UserService::removeInterest(int uid, const std::string& tag) {
 // ---------------------------------------------------------------------------
 // 收藏与历史
 // ---------------------------------------------------------------------------
+bool UserService::isAdmin(int uid) const {
+    const UserRecord* u = findByUid(uid);
+    return u != nullptr && u->role == UserRole::kAdmin;
+}
+
+int UserService::adminCount() const {
+    int count = 0;
+    for (int i = 0; i < users_.size(); ++i) {
+        if (users_[i].role == UserRole::kAdmin) ++count;
+    }
+    return count;
+}
+
+bool UserService::setRole(int uid, UserRole role) {
+    UserRecord* u = writableUser(users_, uidToIndex_, uid);
+    if (u == nullptr) return false;
+    // 不允许把最后一个管理员降级，否则没人能管理系统
+    if (u->role == UserRole::kAdmin && role != UserRole::kAdmin && adminCount() <= 1) {
+        return false;
+    }
+    u->role = role;
+    return true;
+}
+
+bool UserService::ensureDefaultAdmin() {
+    if (users_.empty()) return false;
+    if (adminCount() > 0) return false;
+    // 取 uid 最小的用户作为默认管理员
+    int best = 0;
+    for (int i = 1; i < users_.size(); ++i) {
+        if (users_[i].uid < users_[best].uid) best = i;
+    }
+    users_[best].role = UserRole::kAdmin;
+    return true;
+}
+
 bool UserService::addFavorite(int uid, int poiUid) {
     UserRecord* record = writableUser(users_, uidToIndex_, uid);
     if (record == nullptr || poiUid < 0) return false;
@@ -360,7 +398,7 @@ bool UserService::recordVisit(int uid, int poiUid) {
 ArrayList<std::string> UserService::toCsvLines() const {
     ArrayList<std::string> lines;
     lines.reserve(users_.size() + 1);
-    lines.pushBack("# uid,name,password_hash,salt,interest_tags,favorites,history");
+    lines.pushBack("# uid,name,password_hash,salt,interest_tags,favorites,history,role");
     for (int i = 0; i < users_.size(); ++i) {
         const UserRecord& record = users_[i];
         std::string line;
@@ -377,6 +415,8 @@ ArrayList<std::string> UserService::toCsvLines() const {
         line += joinInts(record.favorites);
         line.push_back(',');
         line += joinInts(record.history);
+        line.push_back(',');
+        line += userRoleTag(record.role);
         lines.pushBack(line);
     }
     return lines;
@@ -404,6 +444,8 @@ int UserService::loadCsvLines(const ArrayList<std::string>& lines) {
         splitTags(fields[4], &record.interestTags);
         splitInts(fields[5], &record.favorites);
         splitInts(fields[6], &record.history);
+        // role 是后加的列：旧文件没有这一列时按普通用户处理
+        if (fields.size() >= 8) record.role = parseUserRole(trim(fields[7]));
         while (record.history.size() > kHistoryLimit) record.history.popBack();
 
         users_.pushBack(record);
@@ -412,6 +454,9 @@ int UserService::loadCsvLines(const ArrayList<std::string>& lines) {
         if (record.uid >= nextUid_) nextUid_ = record.uid + 1;
         ++loaded;
     }
+    // 旧数据（没有 role 列）载入后若无人是管理员，把 uid 最小的用户提升为管理员，
+    // 保证权限模型总能正常工作，而不是所有人都是普通用户。
+    ensureDefaultAdmin();
     return loaded;
 }
 

@@ -3,10 +3,30 @@
 #include "storage/csv_reader.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <string>
+#include <system_error>
 
 namespace ts {
 namespace {
+
+// 原子替换：正式文件先备份为 .bak，再把临时文件改名顶上。
+// 任何时刻磁盘上都有一份完整文件，写到一半崩溃/断电不会丢掉原数据。
+bool atomicReplace(const std::string& tmpPath, const std::string& finalPath) {
+    std::error_code ec;
+    const std::string bakPath = finalPath + ".bak";
+    std::filesystem::remove(bakPath, ec);  // 旧备份丢弃（ec 忽略）
+    if (std::filesystem::exists(finalPath, ec)) {
+        std::filesystem::rename(finalPath, bakPath, ec);
+        if (ec) {
+            // 个别文件系统不支持覆盖改名：退化为直接删除，后面 rename 仍能成功
+            ec.clear();
+            std::filesystem::remove(finalPath, ec);
+        }
+    }
+    std::filesystem::rename(tmpPath, finalPath, ec);
+    return !ec;
+}
 
 // 解析一行（可能跨物理行，因为引号内允许换行）；返回消耗到的位置
 std::size_t parseRecord(const std::string& text, std::size_t pos, ArrayList<std::string>* fields) {
@@ -186,11 +206,22 @@ bool readTextFile(const std::string& path, std::string* out) {
 }
 
 bool writeTextFile(const std::string& path, const std::string& text) {
-    std::FILE* fp = std::fopen(path.c_str(), "wb");
+    // 先写临时文件，写完整后再原子替换，避免中途失败留下半截文件
+    const std::string tmpPath = path + ".tmp";
+    std::FILE* fp = std::fopen(tmpPath.c_str(), "wb");
     if (fp == nullptr) return false;
     const std::size_t written = std::fwrite(text.data(), 1, text.size(), fp);
-    std::fclose(fp);
-    return written == text.size();
+    const bool flushed = std::fflush(fp) == 0;
+    const bool closed = std::fclose(fp) == 0;
+    if (written != text.size() || !flushed || !closed) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    if (!atomicReplace(tmpPath, path)) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    return true;
 }
 
 }  // namespace ts

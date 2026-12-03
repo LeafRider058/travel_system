@@ -7,6 +7,7 @@
 #include <random>
 #include <vector>
 
+#include "core/landmark.h"
 #include "core/multimodal.h"
 #include "core/shortest_path.h"
 #include "core/tsp.h"
@@ -14,6 +15,7 @@
 #include "ds/binary_heap.h"
 #include "ds/directed_graph.h"
 #include "services/route_service.h"
+#include "services/user_service.h"
 #include "storage/dataset.h"
 
 using namespace ts;
@@ -238,6 +240,119 @@ void testAstar() {
     CHECK(settledA <= settledD);  // A* 不应扩展更多节点
 }
 
+void testLandmarkAstar() {
+    std::printf("[5b] ALT landmark A*: admissibility & equality with Dijkstra\n");
+    DirectedGraph g;
+    ArrayList<PoiInfo> pois;
+    Dataset::buildSite(3, &g, &pois);
+
+    LandmarkIndex index;
+    const TransportProfile prof;
+    CHECK(index.build(g, 8, prof, kModeWalk));
+    CHECK(index.ready());
+    CHECK(index.landmarkCount() >= 1);
+    CHECK(index.nodeCount() == g.nodeCount());
+    std::printf("  landmarks=%d build=%.1f us\n", index.landmarkCount(), index.buildMicros());
+
+    ShortestPathSolver solver(&g);
+    std::mt19937 rng(2024);
+    bool same = true;
+    bool admissible = true;
+    long long settledA = 0, settledL = 0, settledD = 0;
+    double lbSumD = 0.0, lbSumT = 0.0, costSumT = 0.0;
+    int nT = 0;
+
+    for (int t = 0; t < 80; ++t) {
+        const int s = static_cast<int>(rng() % static_cast<unsigned>(g.nodeCount()));
+        const int e = static_cast<int>(rng() % static_cast<unsigned>(g.nodeCount()));
+        const Metric metric = (t % 2 == 0) ? Metric::Distance : Metric::Time;
+        const RouteResult rd = solver.dijkstra(s, e, metric, kModeWalk, 9 * 3600.0);
+        const RouteResult ra = solver.astar(s, e, metric, kModeWalk, 9 * 3600.0);
+        const RouteResult rl =
+            solver.astarLandmark(s, e, metric, kModeWalk, 9 * 3600.0, &index);
+
+        if (rd.found != rl.found) same = false;
+        if (rd.found && std::fabs(rd.cost - rl.cost) > 1e-6) same = false;
+        settledD += rd.settled;
+        settledA += ra.settled;
+        settledL += rl.settled;
+
+        // 可采纳性：下界不得超过真实最优代价（全图所有起点终点都要满足）
+        for (NodeId v = 0; v < g.nodeCount(); ++v) {
+            if (v == e) continue;
+            const RouteResult rv = solver.dijkstra(v, e, metric, kModeWalk, 9 * 3600.0);
+            if (!rv.found) continue;
+            if (index.lowerBound(v, e, metric) > rv.cost + 1e-6) admissible = false;
+        }
+
+        if (metric == Metric::Time && rd.found) {
+            lbSumT += index.lowerBound(s, e, metric);
+            costSumT += rd.cost;
+            ++nT;
+        } else if (metric == Metric::Distance && rd.found) {
+            lbSumD += index.lowerBound(s, e, metric);
+        }
+    }
+
+    CHECK(same);
+    CHECK(admissible);
+    std::printf("  settled: dijkstra=%lld astar=%lld landmark=%lld\n", settledD, settledA,
+                settledL);
+    CHECK(settledL <= settledA);  // 地标启发更紧，出堆节点不应更多
+    if (nT > 0 && costSumT > 0.0) {
+        // 时间度量下地标下界应当有实际区分度（远高于 0）
+        const double ratio = lbSumT / costSumT;
+        std::printf("  time-metric lower bound / true cost = %.2f\n", ratio);
+        CHECK(ratio > 0.50);  // 下界至少要达到真实代价的 50%，否则启发无意义
+    }
+    if (lbSumD > 0.0) {
+        std::printf("  distance-metric lower bound total = %.1f m\n", lbSumD);
+    }
+}
+
+void testUserRoles() {
+    std::printf("[11] User roles / permissions\n");
+    UserService svc;
+    int uidAlice = -1;
+    int uidBob = -1;
+    CHECK(svc.registerUser("alice", "pass1234", &uidAlice) == UserResult::Ok);
+    CHECK(svc.registerUser("bob", "pass1234", &uidBob) == UserResult::Ok);
+
+    // 首个注册用户自动成为管理员
+    CHECK(svc.adminCount() == 1);
+    CHECK(svc.isAdmin(uidAlice));
+    CHECK(!svc.isAdmin(uidBob));
+
+    // 提升 bob 为管理员后，允许降级 alice
+    CHECK(svc.setRole(uidBob, UserRole::kAdmin));
+    CHECK(svc.adminCount() == 2);
+    CHECK(svc.setRole(uidAlice, UserRole::kUser));
+    CHECK(!svc.isAdmin(uidAlice));
+
+    // 最后一个管理员不能被降级，否则没人能管理系统
+    CHECK(!svc.setRole(uidBob, UserRole::kUser));
+    CHECK(svc.isAdmin(uidBob));
+    CHECK(svc.adminCount() == 1);
+
+    // 角色必须能持久化往返（CSV 第 8 列）
+    const ArrayList<std::string> lines = svc.toCsvLines();
+    UserService reloaded;
+    CHECK(reloaded.loadCsvLines(lines) == 2);
+    CHECK(reloaded.isAdmin(uidBob));
+    CHECK(!reloaded.isAdmin(uidAlice));
+    CHECK(reloaded.adminCount() == 1);
+
+    // 旧格式（没有 role 列）载入后应自动补一个管理员
+    ArrayList<std::string> legacy;
+    legacy.pushBack("# uid,name,password_hash,salt,interest_tags,favorites,history");
+    legacy.pushBack("7,olduser,deadbeef,salt1234,,,");
+    UserService fromLegacy;
+    CHECK(fromLegacy.loadCsvLines(legacy) == 1);
+    CHECK(fromLegacy.adminCount() == 1);
+    CHECK(fromLegacy.isAdmin(7));
+    std::printf("  roles ok: admin persistence + last-admin protection\n");
+}
+
 void testMultimodal() {
     std::printf("[6] Multimodal layered graph\n");
     DirectedGraph g;
@@ -432,11 +547,13 @@ int main() {
     testGraphScale();
     testDijkstra();
     testAstar();
+    testLandmarkAstar();
     testMultimodal();
     testTsp();
     testEdgeCases();
     testCongestion();
     testService();
+    testUserRoles();
 
     std::printf("\n=== result: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

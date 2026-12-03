@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/multimodal.h"
+#include "core/landmark.h"
 #include "core/shortest_path.h"
 #include "core/tsp.h"
 #include "ds/directed_graph.h"
@@ -71,13 +72,14 @@ void buildGridGraph(DirectedGraph* g, int rows, int cols, unsigned int seed) {
 }
 
 void benchRouteCompare(const std::string& dir) {
-    std::printf("\n== Dijkstra vs A* ==\n");
-    std::printf("%-14s %-10s %10s %10s %10s %10s %8s\n", "site", "metric", "dij(us)", "astar(us)",
-                "settledD", "settledA", "speedup");
+    std::printf("\n== Dijkstra vs A* vs A*(ALT landmarks) ==\n");
+    std::printf("%-14s %-10s %9s %9s %9s %8s %8s %8s %7s %7s\n", "site", "metric", "dij(us)",
+                "astar(us)", "landmrk", "settlD", "settlA", "settlL", "sp-A*", "sp-ALT");
     std::string path = dir + "/route_compare.csv";
     std::FILE* f = std::fopen(path.c_str(), "w");
-    if (f) std::fprintf(f, "site,metric,samples,dijkstra_us,astar_us,settled_dijkstra,"
-                           "settled_astar,speedup\n");
+    if (f) std::fprintf(f, "site,metric,samples,dijkstra_us,astar_us,landmark_us,"
+                           "settled_dijkstra,settled_astar,settled_landmark,"
+                           "speedup_astar,speedup_landmark,landmark_build_us\n");
 
     const int siteIds[] = {0, 40, 99, 120, 199};
     for (int si = 0; si < 5; ++si) {
@@ -87,11 +89,16 @@ void benchRouteCompare(const std::string& dir) {
         ShortestPathSolver solver(&g);
         std::mt19937 rng(4242u + static_cast<unsigned>(si));
 
+        // 地标索引按掩码构建一次，查询阶段不再计入建表开销
+        LandmarkIndex lmk;
+        const uint8_t mask = kModeWalk | kModeBike;
+        lmk.build(g, 8, svc.profile(), mask);
+
         for (int mi = 0; mi < 2; ++mi) {
             const Metric metric = (mi == 0) ? Metric::Distance : Metric::Time;
             const int samples = 300;
-            double td = 0.0, ta = 0.0;
-            long long sd = 0, sa = 0;
+            double td = 0.0, ta = 0.0, tl = 0.0;
+            long long sd = 0, sa = 0, sl = 0;
             for (int s = 0; s < samples; ++s) {
                 const int a = static_cast<int>(rng() % static_cast<unsigned>(g.nodeCount()));
                 const int b = static_cast<int>(rng() % static_cast<unsigned>(g.nodeCount()));
@@ -102,18 +109,28 @@ void benchRouteCompare(const std::string& dir) {
                 t0 = Clock::now();
                 const RouteResult ra = solver.astar(a, b, metric, kModeWalk | kModeBike, 8 * 3600.0);
                 ta += microsSince(t0);
+                t0 = Clock::now();
+                const RouteResult rl =
+                    solver.astarLandmark(a, b, metric, kModeWalk | kModeBike, 8 * 3600.0, &lmk);
+                tl += microsSince(t0);
                 sd += rd.settled;
                 sa += ra.settled;
+                sl += rl.settled;
             }
             const double avgD = td / samples;
             const double avgA = ta / samples;
-            std::printf("%-14s %-10s %10.2f %10.2f %10lld %10lld %7.2fx\n",
+            const double avgL = tl / samples;
+            std::printf("%-14s %-10s %9.2f %9.2f %9.2f %8lld %8lld %8lld %6.2fx %6.2fx\n",
                         svc.site().name.c_str(), metric == Metric::Distance ? "distance" : "time",
-                        avgD, avgA, sd / samples, sa / samples, avgA > 0 ? avgD / avgA : 0.0);
+                        avgD, avgA, avgL, sd / samples, sa / samples, sl / samples,
+                        avgA > 0 ? avgD / avgA : 0.0, avgL > 0 ? avgD / avgL : 0.0);
             if (f) {
-                std::fprintf(f, "%s,%s,%d,%.3f,%.3f,%lld,%lld,%.3f\n", svc.site().name.c_str(),
+                std::fprintf(f, "%s,%s,%d,%.3f,%.3f,%.3f,%lld,%lld,%lld,%.3f,%.3f,%.3f\n",
+                             svc.site().name.c_str(),
                              metric == Metric::Distance ? "distance" : "time", samples, avgD, avgA,
-                             sd / samples, sa / samples, avgA > 0 ? avgD / avgA : 0.0);
+                             avgL, sd / samples, sa / samples, sl / samples,
+                             avgA > 0 ? avgD / avgA : 0.0, avgL > 0 ? avgD / avgL : 0.0,
+                             lmk.buildMicros());
             }
         }
     }

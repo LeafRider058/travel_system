@@ -148,7 +148,26 @@ static void testDiaryServiceEndToEnd() {
     assert(loaded.count() == svc.count());
     const auto* loadedEntry = loaded.findByExactTitle("故宫红墙下的冬日初雪", ExactIndexAlgo::HashTable);
     assert(loadedEntry != nullptr && loadedEntry->content == dHash->content);
+
+    // 原子写 + 备份回退：再存一次应产生 .bak（旧文件被轮转为备份）
+    const std::string bakPath = tmpPath + ".bak";
+    std::remove(bakPath.c_str());
+    assert(svc.saveToFile(tmpPath, CompressionAlgo::Huffman));
+    assert(std::ifstream(bakPath, std::ios::binary).good());
+
+    // 模拟写到一半损坏：主文件只剩 3 字节，读取应自动回退到 .bak
+    {
+        std::FILE* fp = std::fopen(tmpPath.c_str(), "wb");
+        assert(fp != nullptr);
+        std::fwrite("TDA", 1, 3, fp);
+        std::fclose(fp);
+    }
+    services::DiaryService recovered;
+    assert(recovered.loadFromFile(tmpPath));
+    assert(recovered.count() == svc.count());
+
     std::remove(tmpPath.c_str());
+    std::remove(bakPath.c_str());
 
     std::cout << "[PASS] DiaryService end-to-end & persistence tests\n";
 }

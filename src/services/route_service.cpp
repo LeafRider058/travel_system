@@ -1,6 +1,8 @@
 // src/services/route_service.cpp
 #include "services/route_service.h"
 
+#include <chrono>
+
 namespace ts {
 
 RouteService::RouteService() { selectSite(0); }
@@ -9,15 +11,65 @@ bool RouteService::selectSite(int index) {
     if (!Dataset::buildSite(index, &graph_, &pois_)) return false;
     siteIndex_ = index;
     site_ = Dataset::siteInfo(index);
+    landmarkDirty_ = true;  // 换站点必须重建地标表
     return true;
 }
 
 void RouteService::applyCustomGraph(DirectedGraph&& graph, ArrayList<PoiInfo>&& pois) {
     graph_ = std::move(graph);
     pois_ = std::move(pois);
+    landmarkDirty_ = true;  // 换图必须重建地标表
 }
 
-void RouteService::setProfile(const TransportProfile& p) { profile_ = p; }
+void RouteService::setProfile(const TransportProfile& p) {
+    profile_ = p;
+    landmarkDirty_ = true;  // 乐观权重与出行参数相关（时间度量用设计速度，但仍保守重建）
+}
+
+const LandmarkIndex* RouteService::landmarkIndex(uint8_t modeMask) const {
+    if (modeMask == kModeNone) modeMask = kModeWalk;
+
+    // 站点/图/出行参数变化后，整批槽位作废
+    if (landmarkDirty_) {
+        for (int i = 0; i < kLandmarkSlots; ++i) {
+            landmarkSlots_[i].mask = 0;
+            landmarkSlots_[i].index.clear();
+            landmarkSlots_[i].buildMicros = 0.0;
+        }
+        landmarkSlotCursor_ = 0;
+        landmarkDirty_ = false;
+    }
+
+    for (int i = 0; i < kLandmarkSlots; ++i) {
+        if (landmarkSlots_[i].mask == modeMask && landmarkSlots_[i].index.ready()) {
+            return &landmarkSlots_[i].index;
+        }
+    }
+
+    int slot = -1;
+    for (int i = 0; i < kLandmarkSlots; ++i) {
+        if (landmarkSlots_[i].mask == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        slot = landmarkSlotCursor_;
+        landmarkSlotCursor_ = (landmarkSlotCursor_ + 1) % kLandmarkSlots;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!landmarkSlots_[slot].index.build(graph_, 8, profile_, modeMask)) {
+        return nullptr;
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+    landmarkSlots_[slot].mask = modeMask;
+    landmarkSlots_[slot].buildMicros = us;
+    landmarkBuildMicros_ = us;
+    landmarkCount_ = landmarkSlots_[slot].index.landmarkCount();
+    return &landmarkSlots_[slot].index;
+}
 
 uint8_t RouteService::allowedModes() const {
     return site_.kind == SiteKind::Campus ? (kModeWalk | kModeBike) : (kModeWalk | kModeShuttle);
@@ -28,7 +80,7 @@ uint8_t RouteService::fastMode() const {
 }
 
 RouteResult RouteService::planSingle(NodeId source, NodeId target, Metric metric, uint8_t modeMask,
-                                     double clockSeconds, bool useAstar) const {
+                                     double clockSeconds, RouterMode mode) const {
     ShortestPathSolver solver(&graph_);
     solver.setProfile(profile_);
     if (metric == Metric::MultimodalTime) {
@@ -37,8 +89,22 @@ RouteResult RouteService::planSingle(NodeId source, NodeId target, Metric metric
         mm.setFastMode(fastMode());
         return mm.solve(source, target, clockSeconds);
     }
-    if (useAstar) return solver.astar(source, target, metric, modeMask, clockSeconds);
+    switch (mode) {
+        case RouterMode::AStar:
+            return solver.astar(source, target, metric, modeMask, clockSeconds);
+        case RouterMode::AStarLandmark:
+            return solver.astarLandmark(source, target, metric, modeMask, clockSeconds,
+                                        landmarkIndex(modeMask));
+        case RouterMode::Dijkstra:
+            break;
+    }
     return solver.dijkstra(source, target, metric, modeMask, clockSeconds, true);
+}
+
+RouteResult RouteService::planSingle(NodeId source, NodeId target, Metric metric, uint8_t modeMask,
+                                     double clockSeconds, bool useAstar) const {
+    return planSingle(source, target, metric, modeMask, clockSeconds,
+                      useAstar ? RouterMode::AStar : RouterMode::Dijkstra);
 }
 
 RouteResult RouteService::planMultimodal(NodeId source, NodeId target,
@@ -57,6 +123,9 @@ RouteService::AlgoCompare RouteService::compareSingle(NodeId source, NodeId targ
     solver.setProfile(profile_);
     out.dijkstra = solver.dijkstra(source, target, metric, modeMask, clockSeconds, true);
     out.astar = solver.astar(source, target, metric, modeMask, clockSeconds);
+    out.astarLandmark = solver.astarLandmark(source, target, metric, modeMask, clockSeconds,
+                                             landmarkIndex(modeMask));
+    out.landmarkBuildMicros = landmarkBuildMicros_;
     return out;
 }
 

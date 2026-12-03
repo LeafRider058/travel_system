@@ -2,16 +2,36 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <system_error>
 
 #include "ds/min_heap.h"
 
 namespace travel::services {
 
 namespace {
+
+// 原子替换：正式文件先备份为 .bak，再把临时文件改名顶上。
+// 避免写到一半崩溃/断电把整份日记文件写坏（原来用 trunc 直接覆盖，风险很高）。
+bool replaceFileAtomically(const std::string& tmpPath, const std::string& finalPath) {
+    std::error_code ec;
+    const std::string bakPath = finalPath + ".bak";
+    std::filesystem::remove(bakPath, ec);
+    if (std::filesystem::exists(finalPath, ec)) {
+        std::filesystem::rename(finalPath, bakPath, ec);
+        if (ec) {
+            ec.clear();
+            std::filesystem::remove(finalPath, ec);
+        }
+    }
+    std::filesystem::rename(tmpPath, finalPath, ec);
+    return !ec;
+}
 
 void writeU32(std::ostream& os, uint32_t v) {
     os.write(reinterpret_cast<const char*>(&v), sizeof(v));
@@ -365,7 +385,9 @@ std::vector<DiaryEntry> DiaryService::fullTextSearch(const std::string& query,
 }
 
 bool DiaryService::saveToFile(const std::string& filePath, CompressionAlgo defaultAlgo) const {
-    std::ofstream ofs(filePath, std::ios::binary | std::ios::trunc);
+    // 先写 *.tmp，写完整并 flush 成功后再原子替换，保证任何时刻磁盘上都有一份完整数据
+    const std::string tmpPath = filePath + ".tmp";
+    std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
         return false;
     }
@@ -408,10 +430,27 @@ bool DiaryService::saveToFile(const std::string& filePath, CompressionAlgo defau
                       static_cast<std::streamsize>(compressed.size()));
         }
     }
-    return static_cast<bool>(ofs);
+    ofs.flush();
+    const bool ok = static_cast<bool>(ofs);
+    ofs.close();
+    if (!ok) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    if (!replaceFileAtomically(tmpPath, filePath)) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    return true;
 }
 
 bool DiaryService::loadFromFile(const std::string& filePath) {
+    // 主文件损坏或缺失时回退到上一次保存的备份，避免一次异常写导致数据全丢
+    if (loadFromFileOnce(filePath)) return true;
+    return loadFromFileOnce(filePath + ".bak");
+}
+
+bool DiaryService::loadFromFileOnce(const std::string& filePath) {
     std::ifstream ifs(filePath, std::ios::binary);
     if (!ifs.is_open()) {
         return false;

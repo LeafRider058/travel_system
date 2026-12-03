@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 
+#include "core/landmark.h"
+
 namespace ts {
 
 namespace {
@@ -101,10 +103,35 @@ RouteResult ShortestPathSolver::dijkstra(NodeId source, NodeId target, Metric me
 
 RouteResult ShortestPathSolver::astar(NodeId source, NodeId target, Metric metric,
                                       uint8_t modeMask, double clockSeconds) {
+    return astarImpl(source, target, metric, modeMask, clockSeconds, nullptr);
+}
+
+RouteResult ShortestPathSolver::astarLandmark(NodeId source, NodeId target, Metric metric,
+                                              uint8_t modeMask, double clockSeconds,
+                                              const LandmarkIndex* index) {
+    if (index == nullptr || !index->ready()) {
+        return astarImpl(source, target, metric, modeMask, clockSeconds, nullptr);
+    }
+    return astarImpl(source, target, metric, modeMask, clockSeconds, index);
+}
+
+RouteResult ShortestPathSolver::astarImpl(NodeId source, NodeId target, Metric metric,
+                                          uint8_t modeMask, double clockSeconds,
+                                          const LandmarkIndex* index) {
     RouteResult res;
     if (graph_ == nullptr) return res;
     const int n = graph_->nodeCount();
     if (source < 0 || target < 0 || source >= n || target >= n) return res;
+
+    // 启发值 = max(欧氏启发, 地标下界)。两者都可采纳且一致，取较大者仍然可采纳。
+    auto h = [&](NodeId v) -> double {
+        double base = heuristic(v, target, metric);
+        if (index != nullptr) {
+            const double lb = index->lowerBound(v, target, metric);
+            if (lb > base) base = lb;
+        }
+        return base;
+    };
 
     const double t0 = nowMicros();
     dist_.fill(kInf);
@@ -113,7 +140,7 @@ RouteResult ShortestPathSolver::astar(NodeId source, NodeId target, Metric metri
     heap_.reset(n);
 
     dist_[source] = 0.0;
-    heap_.insertOrDecrease(source, heuristic(source, target, metric));
+    heap_.insertOrDecrease(source, h(source));
 
     while (!heap_.empty()) {
         const NodeId u = heap_.popMin();
@@ -133,7 +160,7 @@ RouteResult ShortestPathSolver::astar(NodeId source, NodeId target, Metric metri
             if (ng < dist_[v]) {
                 dist_[v] = ng;
                 prevArc_[v] = a;
-                heap_.insertOrDecrease(v, ng + heuristic(v, target, metric));
+                heap_.insertOrDecrease(v, ng + h(v));
             }
         }
     }

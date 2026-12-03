@@ -1123,9 +1123,9 @@ QWidget* MemberBMainWindow::createUserTab() {
 
     auto* left = new QGroupBox(QStringLiteral("账号列表（点击一行切换当前用户）"));
     auto* leftLayout = new QVBoxLayout(left);
-    userTable_ = new QTableWidget(0, 4);
+    userTable_ = new QTableWidget(0, 5);
     setReadOnlyTable(userTable_,
-                     {QStringLiteral("uid"), QStringLiteral("用户名"),
+                     {QStringLiteral("uid"), QStringLiteral("用户名"), QStringLiteral("角色"),
                       QStringLiteral("兴趣标签"), QStringLiteral("收藏/历史")});
     leftLayout->addWidget(userTable_);
 
@@ -1264,13 +1264,14 @@ void MemberBMainWindow::refreshUserTable() {
         userTable_->insertRow(row);
         put(userTable_, row, 0, QString::number(user.uid));
         put(userTable_, row, 1, toQt(user.name));
+        put(userTable_, row, 2, QString::fromUtf8(ts::userRoleName(user.role)));
         QString tags;
         for (int t = 0; t < user.interestTags.size(); ++t) {
             if (t > 0) tags += QStringLiteral("、");
             tags += toQt(user.interestTags[t]);
         }
-        put(userTable_, row, 2, tags);
-        put(userTable_, row, 3, QStringLiteral("%1 / %2")
+        put(userTable_, row, 3, tags);
+        put(userTable_, row, 4, QStringLiteral("%1 / %2")
                                   .arg(user.favorites.size())
                                   .arg(user.history.size()));
     }
@@ -1324,7 +1325,10 @@ void MemberBMainWindow::refreshUserBadge() {
         int activeIdx = 0;
         for (int i = 0; i < users_.userCount(); ++i) {
             const auto& u = users_.users()[i];
-            quickUserCombo_->addItem(QStringLiteral("%1 (uid=%2)").arg(toQt(u.name)).arg(u.uid), u.uid);
+            const QString roleTag = (u.role == ts::UserRole::kAdmin) ? QStringLiteral("［管理员］")
+                                                                     : QString();
+            quickUserCombo_->addItem(
+                QStringLiteral("%1%2 (uid=%3)").arg(roleTag, toQt(u.name)).arg(u.uid), u.uid);
             if (u.uid == currentUserId_) activeIdx = i + 1;
         }
         quickUserCombo_->setCurrentIndex(activeIdx);
@@ -1333,8 +1337,10 @@ void MemberBMainWindow::refreshUserBadge() {
     if (userBadge_ == nullptr) return;
     if (currentUserId_ > 0) {
         const ts::UserRecord* me = users_.findByUid(currentUserId_);
-        userBadge_->setText(QStringLiteral("已登录：%1")
-                                .arg(me != nullptr ? toQt(me->name) : QStringLiteral("?")));
+        const bool admin = me != nullptr && me->role == ts::UserRole::kAdmin;
+        userBadge_->setText(QStringLiteral("已登录：%1%2")
+                                .arg(me != nullptr ? toQt(me->name) : QStringLiteral("?"),
+                                     admin ? QStringLiteral("（管理员）") : QString()));
         userBadge_->setStyleSheet(QStringLiteral(
             "background:#dcfce7; color:#166534; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;"));
     } else {
@@ -1438,6 +1444,12 @@ void MemberBMainWindow::onSaveInterests() {
 }
 
 void MemberBMainWindow::onSaveUsersToDisk() {
+    // 权限控制：整表落盘属于管理操作，只有管理员可以执行
+    if (currentUserId_ <= 0 || !users_.isAdmin(currentUserId_)) {
+        userStatusLabel_->setText(
+            QStringLiteral("权限不足：只有管理员可以保存用户表（当前账号不是管理员）"));
+        return;
+    }
     if (usersPath_.isEmpty()) {
         userStatusLabel_->setText(QStringLiteral("未找到 data/users/users.csv，无法保存"));
         return;

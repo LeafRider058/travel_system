@@ -34,9 +34,16 @@
 namespace {
 
 // 把算法名翻译成用户看得懂的大白话（只影响界面文案，不影响算法本身）
-QString routerFriendlyName(bool useAstar) {
-    return useAstar ? QStringLiteral("A*（朝目标方向优先搜索）")
-                    : QStringLiteral("Dijkstra（从起点一圈圈向外搜索）");
+QString routerFriendlyName(ts::RouterMode mode) {
+    switch (mode) {
+        case ts::RouterMode::AStarLandmark:
+            return QStringLiteral("A* 地标加速（先算好几个「地标」到各处的距离，估得更准）");
+        case ts::RouterMode::AStar:
+            return QStringLiteral("A*（朝目标方向优先搜索）");
+        case ts::RouterMode::Dijkstra:
+            break;
+    }
+    return QStringLiteral("Dijkstra（从起点一圈圈向外搜索）");
 }
 
 QString tspShortName(ts::TspAlgorithm algo) {
@@ -274,9 +281,17 @@ void MainWindow::buildUi() {
         QStringLiteral("在 Dijkstra 基础上，先估一下每个路口离终点还有多远，\n"
                        "优先往终点方向找。路径一样是最短的，但查的路口更少、更快。"),
         Qt::ToolTipRole);
+    routerCombo_->addItem(QStringLiteral("A* 地标加速"), 2);
+    routerCombo_->setItemData(
+        2,
+        QStringLiteral("先预存 8 个「地标」路口到全图各处的距离，用三角不等式估出\n"
+                       "当前位置离终点至少还有多远。估得比直线距离准得多，\n"
+                       "所以查的路口更少。结果同样是最短路径，绝不走远路。"),
+        Qt::ToolTipRole);
     routerCombo_->setToolTip(QStringLiteral(
         "选一种找路的方法。\n"
-        "Dijkstra 稳但慢；A* 同样最短，通常快 1.5～3 倍。"));
+        "三种都能找到最短路径，区别只在「查了多少路口」。\n"
+        "Dijkstra 全查；A* 朝终点方向查；A* 地标加速估得最准、查得最少。"));
 
     tspCombo_ = new QComboBox(condBox);
     tspCombo_->addItem(QStringLiteral("分支限界 精确"),
@@ -309,8 +324,10 @@ void MainWindow::buildUi() {
     condLayout->addLayout(algoRow);
 
     auto* cmpBtns = new QHBoxLayout();
-    auto* cmpBtn = new QPushButton(QStringLiteral("两种算法比一比"), condBox);
-    cmpBtn->setToolTip(QStringLiteral("用同一组起终点各跑一遍，看谁查的路口少、谁更快。"));
+    auto* cmpBtn = new QPushButton(QStringLiteral("三种算法比一比"), condBox);
+    cmpBtn->setToolTip(QStringLiteral(
+        "用同一组起终点各跑一遍 Dijkstra / A* / A* 地标加速，\n"
+        "看谁查的路口少、谁更快，以及三条路是否一样长。"));
     cmpBtn->setProperty("role", QStringLiteral("secondary"));
     auto* benchBtn = new QPushButton(QStringLiteral("随机测 200 次"), condBox);
     benchBtn->setToolTip(QStringLiteral("随机抽 200 组起终点连续测速，结果更稳，可导出 CSV。"));
@@ -793,9 +810,10 @@ void MainWindow::planSingleRoute() {
     }
     const ts::NodeId t = targets[targets.size() - 1];
     const ts::Metric metric = currentMetric();
-    const bool useAstar = routerCombo_->currentData().toInt() == 1;
+    const ts::RouterMode routerMode =
+        static_cast<ts::RouterMode>(routerCombo_->currentData().toInt());
     const ts::RouteResult r =
-        service_.planSingle(s, t, metric, service_.allowedModes(), clockSeconds(), useAstar);
+        service_.planSingle(s, t, metric, service_.allowedModes(), clockSeconds(), routerMode);
 
     if (!r.found) {
         log(QStringLiteral("未找到可行路径（可能受通行方式限制或路网不连通）。"));
@@ -808,7 +826,7 @@ void MainWindow::planSingleRoute() {
         QStringLiteral("单点导航 · %1").arg(QString::fromUtf8(ts::metricName(metric))),
         fmtTime(r.seconds), fmtKm(r.distance),
         QStringLiteral("%1 · 沿途 %2 个地点 · 用时 %3 μs")
-            .arg(routerFriendlyName(useAstar))
+            .arg(routerFriendlyName(routerMode))
             .arg(r.path.size())
             .arg(r.micros, 0, 'f', 1),
         QStringLiteral("路线：%1 → %2").arg(sName, tName));
@@ -826,7 +844,7 @@ void MainWindow::planSingleRoute() {
                          .arg(fmtTime(r.seconds))
                          .arg(r.cost, 0, 'f', 1)
                          .arg(r.path.size())
-                         .arg(routerFriendlyName(useAstar))
+                         .arg(routerFriendlyName(routerMode))
                          .arg(r.settled)
                          .arg(r.relaxed)
                          .arg(r.micros, 0, 'f', 1);
@@ -894,15 +912,19 @@ void MainWindow::runAlgorithmCompare() {
     const ts::NodeId t = targets[targets.size() - 1];
     const ts::Metric metric = currentMetric();
     const auto cmp = service_.compareSingle(s, t, metric, service_.allowedModes(), clockSeconds());
-    if (!cmp.dijkstra.found || !cmp.astar.found) {
+    if (!cmp.dijkstra.found || !cmp.astar.found || !cmp.astarLandmark.found) {
         log(QStringLiteral("对比失败：路径不可达。"));
         return;
     }
+    const bool sameL =
+        std::fabs(cmp.dijkstra.cost - cmp.astarLandmark.cost) < 1e-6;
     log(QStringLiteral(
-            "两种找路算法比一比（按「%1」）\n"
+            "三种找路算法比一比（按「%1」）\n"
             "  Dijkstra（全向搜索）：路径评分 %2，查了 %3 个路口，用时 %4 μs\n"
             "  A*（朝目标搜索）    ：路径评分 %5，查了 %6 个路口，用时 %7 μs\n"
-            "  结果：两条路%8，A* 少查 %9% 的路口，快 %10 倍")
+            "  A* 地标加速         ：路径评分 %8，查了 %9 个路口，用时 %10 μs\n"
+            "  结果：三条路%11；A* 少查 %12% 的路口，地标版少查 %13%；地标版比 A* 再快 %14 倍\n"
+            "  备注：地标表建一次约 %15 μs（%16 个地标），之后所有查询共用")
             .arg(QString::fromUtf8(ts::metricName(metric)))
             .arg(cmp.dijkstra.cost, 0, 'f', 1)
             .arg(cmp.dijkstra.settled)
@@ -910,14 +932,27 @@ void MainWindow::runAlgorithmCompare() {
             .arg(cmp.astar.cost, 0, 'f', 1)
             .arg(cmp.astar.settled)
             .arg(cmp.astar.micros, 0, 'f', 1)
-            .arg(std::fabs(cmp.dijkstra.cost - cmp.astar.cost) < 1e-6
-                     ? QStringLiteral("一样长（都找到了最短路径）")
-                     : QStringLiteral("不一样长（说明实现有问题）"))
+            .arg(cmp.astarLandmark.cost, 0, 'f', 1)
+            .arg(cmp.astarLandmark.settled)
+            .arg(cmp.astarLandmark.micros, 0, 'f', 1)
+            .arg(sameL ? QStringLiteral("一样长（都拿到了最短路径）")
+                       : QStringLiteral("不一样长（说明实现有问题）"))
             .arg(cmp.dijkstra.settled > 0
                      ? (1.0 - static_cast<double>(cmp.astar.settled) / cmp.dijkstra.settled) * 100.0
                      : 0.0,
                  0, 'f', 1)
-            .arg(cmp.astar.micros > 0 ? cmp.dijkstra.micros / cmp.astar.micros : 0.0, 0, 'f', 2));
+            .arg(cmp.dijkstra.settled > 0
+                     ? (1.0 - static_cast<double>(cmp.astarLandmark.settled) /
+                                cmp.dijkstra.settled) *
+                           100.0
+                     : 0.0,
+                 0, 'f', 1)
+            .arg(cmp.astarLandmark.micros > 0
+                     ? cmp.astar.micros / cmp.astarLandmark.micros
+                     : 0.0,
+                 0, 'f', 2)
+            .arg(cmp.landmarkBuildMicros, 0, 'f', 0)
+            .arg(service_.landmarkCount()));
 }
 
 void MainWindow::runDemo() {

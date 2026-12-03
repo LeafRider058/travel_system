@@ -53,6 +53,7 @@ target_include_directories(travel_diary_core PUBLIC
 # 成员 A：有向图、最短路、分层图多交通工具、TSP
 add_library(ts_core STATIC
     src/core/shortest_path.cpp
+    src/core/landmark.cpp
     src/core/multimodal.cpp
     src/core/tsp.cpp
     src/storage/dataset.cpp
@@ -91,7 +92,8 @@ endif()
 
 # 成员 A：核心算法正确性（90 项断言）与多算法性能对比
 add_executable(ts_tests tests/test_core.cpp)
-target_link_libraries(ts_tests PRIVATE ts_core)
+# 核心算法测试同时覆盖成员 B 的用户/权限模型，因此也链接推荐查询库
+target_link_libraries(ts_tests PRIVATE ts_core ts_recommend_core)
 
 add_executable(ts_bench tests/bench_routing.cpp)
 target_link_libraries(ts_bench PRIVATE ts_core)

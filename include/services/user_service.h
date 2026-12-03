@@ -5,7 +5,8 @@
 // 但**不存明文密码**：用「每用户独立盐 + 自研 FNV-1a 迭代哈希」保存摘要，
 // 登录时比对摘要，避免把明文密码写进 CSV。
 //
-// 存储：data/users/users.csv（uid,name,password_hash,salt,interest_tags,favorites,history）
+// 存储：data/users/users.csv（uid,name,password_hash,salt,interest_tags,favorites,history,role）
+//       role 列是后加的，旧文件缺这一列时按普通用户处理（向后兼容）。
 //      兴趣/收藏/历史用 '|' 分隔，配合成员 B 的 CSV 读写层可无损往返。
 //
 // 复杂度：注册/登录 均摊 O(1)（哈希表按用户名索引）；
@@ -43,11 +44,29 @@ inline const char* userResultMessage(UserResult r) {
     return "未知结果";
 }
 
+// 用户角色（课程要求「支持多用户；注册、登录、权限与兴趣标签持久化」）
+enum class UserRole {
+    kUser = 0,   // 普通用户：浏览、推荐、收藏、写日记
+    kAdmin = 1,  // 管理员：额外可管理用户表 / 删除他人内容
+};
+
+inline const char* userRoleName(UserRole r) {
+    return r == UserRole::kAdmin ? "管理员" : "普通用户";
+}
+
+// CSV 中的角色字段编码：admin / user（兼容旧文件：缺该列时一律按普通用户处理）
+inline const char* userRoleTag(UserRole r) { return r == UserRole::kAdmin ? "admin" : "user"; }
+
+inline UserRole parseUserRole(const std::string& tag) {
+    return tag == "admin" || tag == "Admin" || tag == "1" ? UserRole::kAdmin : UserRole::kUser;
+}
+
 struct UserRecord {
     int uid = -1;
     std::string name;
     std::string passwordHash;
     std::string salt;
+    UserRole role = UserRole::kUser;       // 权限
     ArrayList<std::string> interestTags;  // 兴趣画像
     ArrayList<int> favorites;             // 收藏的 POI uid
     ArrayList<int> history;               // 浏览历史（POI uid，最近的在前）
@@ -73,6 +92,14 @@ public:
     bool setInterests(int uid, const ArrayList<std::string>& tags);
     bool addInterest(int uid, const std::string& tag);
     bool removeInterest(int uid, const std::string& tag);
+
+    // 权限
+    bool isAdmin(int uid) const;
+    int adminCount() const;
+    // 设置角色；保证最后一个管理员不会被降级（返回 false）
+    bool setRole(int uid, UserRole role);
+    // 若系统里没有任何管理员，把 uid 最小的用户提升为管理员（首次启动/旧数据升级用）
+    bool ensureDefaultAdmin();
 
     // 收藏
     bool addFavorite(int uid, int poiUid);
