@@ -30,6 +30,7 @@
 #include <cmath>
 #include <string>
 
+#include "app_theme.h"
 #include "common/poi_types.h"
 #include "storage/user_store.h"
 
@@ -61,8 +62,9 @@ void setReadOnlyTable(QTableWidget* table, const QStringList& headers) {
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setAlternatingRowColors(true);
+    table->setShowGrid(false);
     table->verticalHeader()->setVisible(false);
-    table->verticalHeader()->setDefaultSectionSize(32);
+    table->verticalHeader()->setDefaultSectionSize(38);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
 }
 
@@ -254,8 +256,9 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     auto* spotCard = new QFrame(rightPanel);
     spotCard->setObjectName(QStringLiteral("SpotDetailCard"));
     spotCard->setStyleSheet(QStringLiteral(
-        "QFrame#SpotDetailCard { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #1e3a8a, stop:1 #2563eb);"
-        "border-radius:12px; border:none; }"));
+        "QFrame#SpotDetailCard { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #0f172a, stop:0.45 #1d4ed8, stop:1 #0284c7);"
+        "border-radius:14px; border:none; }"));
+    applyCardShadow(spotCard, 20, 4, 24);
     auto* spotLayout = new QHBoxLayout(spotCard);
     spotLayout->setContentsMargins(20, 14, 20, 14);
     spotLayout->setSpacing(16);
@@ -304,8 +307,16 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     recommendTable_ = new QTableWidget(0, 7);
     setReadOnlyTable(recommendTable_,
                      {QStringLiteral("排名"), QStringLiteral("名称"), QStringLiteral("类别"),
-                      QStringLiteral("地区"), QStringLiteral("得分"), QStringLiteral("评分"),
+                      QStringLiteral("地区"), QStringLiteral("综合得分"), QStringLiteral("评分"),
                       QStringLiteral("热度")});
+    recommendTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+    recommendTable_->setColumnWidth(0, 68);
+    recommendTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    recommendTable_->setColumnWidth(4, 92);
+    recommendTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    recommendTable_->setColumnWidth(5, 80);
+    recommendTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Fixed);
+    recommendTable_->setColumnWidth(6, 86);
     rightLayout->addWidget(recommendTable_);
     rightVBox->addWidget(right, 1);
     layout->addWidget(rightPanel, 1);
@@ -364,13 +375,41 @@ void MemberBMainWindow::fillRecommendTable(const ts::ArrayList<ts::RecommendItem
         const ts::RecommendItem& item = items[i];
         const int row = recommendTable_->rowCount();
         recommendTable_->insertRow(row);
-        put(recommendTable_, row, 0, QString::number(item.rank));
-        put(recommendTable_, row, 1, toQt(item.name));
+
+        auto* rankItem = new QTableWidgetItem(QStringLiteral("#%1").arg(item.rank));
+        rankItem->setTextAlignment(Qt::AlignCenter);
+        QFont rf = rankItem->font();
+        rf.setBold(true);
+        rankItem->setFont(rf);
+        if (item.rank == 1) rankItem->setForeground(QColor(217, 119, 6));
+        else if (item.rank == 2) rankItem->setForeground(QColor(71, 85, 105));
+        else if (item.rank == 3) rankItem->setForeground(QColor(180, 83, 9));
+        else rankItem->setForeground(QColor(100, 116, 139));
+        recommendTable_->setItem(row, 0, rankItem);
+
+        auto* nameItem = new QTableWidgetItem(toQt(item.name));
+        QFont nf = nameItem->font();
+        nf.setBold(true);
+        nameItem->setFont(nf);
+        recommendTable_->setItem(row, 1, nameItem);
+
         put(recommendTable_, row, 2, toQt(item.category));
         put(recommendTable_, row, 3, toQt(item.region));
-        put(recommendTable_, row, 4, QString::number(item.score, 'f', 4));
-        put(recommendTable_, row, 5, QString::number(item.rating, 'f', 2));
-        put(recommendTable_, row, 6, QString::number(item.heat, 'f', 0));
+
+        auto* scoreItem = new QTableWidgetItem(QString::number(item.score, 'f', 4));
+        scoreItem->setTextAlignment(Qt::AlignCenter);
+        scoreItem->setForeground(QColor(37, 99, 235));
+        recommendTable_->setItem(row, 4, scoreItem);
+
+        auto* ratingItem = new QTableWidgetItem(QStringLiteral("★ %1").arg(item.rating, 0, 'f', 2));
+        ratingItem->setTextAlignment(Qt::AlignCenter);
+        ratingItem->setForeground(QColor(217, 119, 6));
+        recommendTable_->setItem(row, 5, ratingItem);
+
+        auto* heatItem = new QTableWidgetItem(QString::number(item.heat, 'f', 0));
+        heatItem->setTextAlignment(Qt::AlignCenter);
+        recommendTable_->setItem(row, 6, heatItem);
+
         recommendUids_.append(item.uid);
     }
     if (recommendTable_->rowCount() > 0) {
@@ -385,13 +424,22 @@ void MemberBMainWindow::updateSpotlightCard(int row) {
     const QString cat = recommendTable_->item(row, 2)->text();
     const QString region = recommendTable_->item(row, 3)->text();
     const QString score = recommendTable_->item(row, 4)->text();
-    const QString rating = recommendTable_->item(row, 5)->text();
+    const QString rating = recommendTable_->item(row, 5)->text().remove(QStringLiteral("★ ")).trimmed();
     const QString heat = recommendTable_->item(row, 6)->text();
 
     currentSpotName_ = name;
     currentSpotUid_ = (row < recommendUids_.size()) ? recommendUids_[row] : -1;
     spotCardTitle_->setText(QStringLiteral("#%1  %2").arg(row + 1).arg(name));
-    spotCardMeta_->setText(QStringLiteral("类别：%1   ·   地区：%2   ·   综合推荐分：%3").arg(cat, region, score));
+    QString geoTxt;
+    if (const ts::PoiCandidate* poi = (currentSpotUid_ >= 0) ? catalog_.byUid(currentSpotUid_) : nullptr) {
+        if (poi->latitude > 15.0 && poi->longitude > 70.0) {
+            geoTxt = QStringLiteral("  ·  %1°N, %2°E")
+                         .arg(poi->latitude, 0, 'f', 2)
+                         .arg(poi->longitude, 0, 'f', 2);
+        }
+    }
+    spotCardMeta_->setText(QStringLiteral("%1  ·  %2  ·  推荐分 %3%4")
+                               .arg(cat, region, score, geoTxt));
     spotCardRating_->setText(QStringLiteral("★ %1").arg(rating));
     spotCardHeat_->setText(QStringLiteral("热度 %1").arg(heat));
     if (spotFavBtn_ && row < recommendUids_.size()) {

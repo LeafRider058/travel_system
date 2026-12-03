@@ -1,5 +1,5 @@
 // src/ui/unified_app_window.h
-// 全局一体化主窗口：左侧现代导航栏 + 首页概览 + 旅游前/中/后三大子系统无缝切换
+// 全局一体化主窗口：左侧现代图标导航栏 + 首页概览 + 热门实景直达 + 旅游前/中/后三大子系统无缝切换
 #pragma once
 
 #include <QList>
@@ -36,8 +36,17 @@ private:
                                const QString& ctaText,
                                const QString& badgeBg,
                                const QString& badgeFg,
+                               const QString& btnRole,
                                int targetPageIndex,
                                bool triggerRouteDemo = false);
+    QWidget* createQuickSpotCard(const QString& name,
+                                 const QString& city,
+                                 const QString& tag,
+                                 const QString& rating,
+                                 const QString& accentColor,
+                                 double wgsLat,
+                                 double wgsLon,
+                                 bool isCampus = false);
     void updateNavSelection(int index);
 
     QStackedWidget* stack_ = nullptr;

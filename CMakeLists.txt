@@ -126,9 +126,37 @@ if(TS_BUILD_GUI)
 
         # 两个子系统共用一个可执行文件：src/ui/main.cpp 提供模块选择器，
         # 也可通过 --module=route|diary 直接进入。
+        set(_TS_WIN_RES "")
+        if(WIN32)
+            if(MINGW)
+                set(_cc_dir "")
+                if(CMAKE_CXX_COMPILER)
+                    get_filename_component(_cc_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+                endif()
+                find_program(_WINDRES_EXE windres HINTS "${_cc_dir}")
+                if(_WINDRES_EXE)
+                    set(_TS_RES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/travel_system_icon.o")
+                    add_custom_command(
+                        OUTPUT "${_TS_RES_OBJ}"
+                        COMMAND "${_WINDRES_EXE}" --use-temp-file -O coff
+                                -i "travel_system.rc"
+                                -o "${_TS_RES_OBJ}"
+                        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+                        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/travel_system.rc"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/resources/app_icon.ico"
+                        COMMENT "windres: 嵌入定制应用图标 app_icon.ico"
+                        VERBATIM)
+                    set(_TS_WIN_RES "${_TS_RES_OBJ}")
+                endif()
+            else()
+                set(_TS_WIN_RES "${CMAKE_CURRENT_SOURCE_DIR}/resources/travel_system.rc")
+            endif()
+        endif()
+
         add_executable(travel_system WIN32
             src/ui/main.cpp
             src/ui/app_theme.h
+            src/ui/app_icons.h
             src/ui/unified_app_window.cpp
             src/ui/unified_app_window.h
             src/ui/main_window.cpp
@@ -142,6 +170,7 @@ if(TS_BUILD_GUI)
             src/ui/member_b_main_window.cpp
             src/ui/member_b_main_window.h
             src/aigc/aigc_animator.cpp
+            ${_TS_WIN_RES}
         )
 
         target_include_directories(travel_system PRIVATE
@@ -203,6 +232,16 @@ if(TS_BUILD_GUI)
                             VERBATIM)
                     endif()
                 endforeach()
+            endif()
+
+            # 在项目根目录自动生成带自定义图标的原生快捷方式「智游·个性化旅游系统.lnk」
+            if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/create_root_shortcut.ps1")
+                add_custom_command(TARGET travel_system POST_BUILD
+                    COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+                            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/create_root_shortcut.ps1"
+                            -ProjectRoot "${CMAKE_CURRENT_SOURCE_DIR}"
+                    COMMENT "create root launcher shortcut -> 智游·个性化旅游系统.lnk"
+                    VERBATIM)
             endif()
         endif()
     else()

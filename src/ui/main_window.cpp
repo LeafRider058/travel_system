@@ -27,6 +27,7 @@
 #include <cmath>
 #include <random>
 
+#include "app_theme.h"
 #include "map_road_extractor.h"
 #include "map_view.h"
 
@@ -96,6 +97,7 @@ void MainWindow::buildUi() {
     routeCard->setObjectName(QStringLiteral("RouteSearchCard"));
     routeCard->setStyleSheet(QStringLiteral(
         "QFrame#RouteSearchCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; }"));
+    travel::ui::applyCardShadow(routeCard, 14, 3, 14);
     auto* rcLayout = new QVBoxLayout(routeCard);
     rcLayout->setContentsMargins(14, 12, 14, 12);
     rcLayout->setSpacing(8);
@@ -394,17 +396,30 @@ void MainWindow::focusAttraction(const QString& name,
     if (!map_) return;
     // 若坐标有效（中国境内真实经纬度），直接精准纠偏落图并高亮标出该景点
     if (wgsLat > 15.0 && wgsLat < 55.0 && wgsLon > 70.0 && wgsLon < 140.0) {
-        // 若该景点恰好匹配预置园区列表，同步左侧下拉框显示，避免显示滞留在上一个园区名
+        // 同步左侧「当前园区」下拉框显示：匹配预置园区则选中，否则显示临时「★ 实时定位」项，绝不滞留旧园区名
         if (siteCombo_) {
+            const QSignalBlocker blocker(siteCombo_);
+            while (siteCombo_->count() > ts::Dataset::siteCount()) {
+                siteCombo_->removeItem(siteCombo_->count() - 1);
+            }
             const QString k = name.trimmed();
+            int matched = -1;
             for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
                 const QString sName = QString::fromStdString(ts::Dataset::siteInfo(i).name);
                 if (sName.contains(k, Qt::CaseInsensitive) || k.contains(sName, Qt::CaseInsensitive)) {
-                    const QSignalBlocker blocker(siteCombo_);
-                    siteCombo_->setCurrentIndex(i);
-                    service_.selectSite(i);
+                    matched = i;
                     break;
                 }
+            }
+            if (matched >= 0) {
+                siteCombo_->setCurrentIndex(matched);
+                service_.selectSite(matched);
+            } else {
+                const QString customLabel = region.isEmpty()
+                                                ? QStringLiteral("★ 实时定位：%1").arg(name)
+                                                : QStringLiteral("★ 实时定位：%1（%2）").arg(name, region);
+                siteCombo_->addItem(customLabel);
+                siteCombo_->setCurrentIndex(siteCombo_->count() - 1);
             }
         }
         map_->setStart(ts::kInvalidNode);
@@ -561,7 +576,15 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
 }
 
 void MainWindow::onSiteChanged(int index) {
+    if (index < 0 || index >= ts::Dataset::siteCount()) return;
+    if (siteCombo_ && siteCombo_->count() > ts::Dataset::siteCount()) {
+        const QSignalBlocker blocker(siteCombo_);
+        while (siteCombo_->count() > ts::Dataset::siteCount()) {
+            siteCombo_->removeItem(siteCombo_->count() - 1);
+        }
+    }
     if (!service_.selectSite(index)) return;
+    map_->clearCustomGeoTarget();
     map_->setService(&service_);
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;

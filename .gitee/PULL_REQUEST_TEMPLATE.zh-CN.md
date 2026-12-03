@@ -1,30 +1,29 @@
 ### 相关的Issue
 
-全面升级应用三（真实游记与游客评价社区 + 真实大模型 AIGC 旅游动画）并修复应用一全部 459 个景点在高德地图中的精确纠偏定位与醒目标注问题。
+全面升级「智游 · TravelAI」桌面端全局 UI 视觉质感，并将项目的无黑窗快捷打开方式直接部署在文件夹最外层。
 
 ### 原因（目的、解决的问题等）
 
-1. 让应用三具备真实的旅游攻略、正反面游客实评和实时点评互动体验；
-2. 让 AIGC 分区真正对接大模型视觉生成接口（支持免 Key 实时扩散生图 + 智谱 CogVideoX 真视频 MP4 / 阿里云通义万相 / 硅基流动 FLUX / OpenAI 兼容接口），结合电影级 Ken Burns 运镜、交叉淡入转场与真视频导出；
-3. 让应用一全部 459 个景点跳转至高德平面图/卫星图时实现米级 GCJ-02 精准居中定位、醒目地标徽标与真实周边路网提取。
+1. 让用户在项目最外层即可像原生桌面软件一样一键零黑窗打开系统，并拥有定制应用图标；
+2. 统一并提升全应用 4 个核心视图的现代视觉层次、控件辨识度与交互便捷性。
 
 ### 描述（做了什么，变更了什么）
 
-1. **应用一 → 应用二精准坐标纠偏与全量景点支持**：
-   - `src/ui/map_view.h` / `src/ui/map_view.cpp`：实现中国区精确 `wgs84ToGcj02` 火星坐标纠偏（误差 < 2 米）与亚瓦片精确像素定位 `latLonToFracTileXY`；新增 `setCustomGeoTarget(...)` 支持任意经纬度精准居中；新增 `drawFocusLandmark()` 绘制金色定位光环与深红 `★ 景点名` 地标徽标并规避邻近路口文字叠压。
-   - `src/ui/member_b_main_window.h` / `.cpp`、`src/ui/unified_app_window.cpp`、`src/ui/main_window.h` / `.cpp`：跳转信号携带真实 WGS-84 经纬度直达地图核心定位，并在提取高德真实纯路网后自动将最近路口设为 `<景点名>（核心入口）` 与同步更新状态卡。
-2. **应用三真实长篇游记与多用户真实点评系统**：
-   - `include/common/diary_types.h`、`include/services/diary_service.h` / `src/services/diary_service.cpp`：新增 `DiaryComment` 结构、`sourceInfo` 来源标注与 `addComment(...)` 接口，升级 `.tdat` 二进制归档至 v2 格式；重写预置库为 14 篇结合马蜂窝/携程真实攻略与多用户避坑评价的详实游记（覆盖故宫、西湖、颐和园、黄山、九寨沟、兵马俑、乌镇、张家界、北邮、清华/北大、鼓浪屿、丽江、平遥、慕田峪长城）。
-   - `include/ui/diary_main_window.h` / `src/ui/diary_main_window.cpp`：Tab 1 展示游记来源卡片、多条真实游客星级点评及底部实时发表评价与评分表单。
-3. **应用三真大模型 AIGC 旅游动画管线**：
-   - `include/aigc/aigc_animator.h` / `src/aigc/aigc_animator.cpp`：接入 5 种真实 AI 视觉引擎（免 Key 实时扩散生图 `Pollinations.ai`、智谱 `CogVideoX` 真实云端 MP4 视频生成、阿里云百炼通义万相 `Wanx`、硅基流动 `FLUX`、OpenAI `/v1/images/generations` 兼容接口）；自动去除角标、磁盘缓存、支持免 Key 频控下的多景别电影级时段调色分镜，结合 25fps Ken Burns 推拉摇移运镜、18% 交叉淡入淡出转场与漂浮光斑粒子；支持 `ffmpeg` 导出 MP4 及自研零依赖 MJPEG `.avi` 真视频导出。
-   - `src/ui/main.cpp`、`.gitignore`、`tests/test_member_c.cpp`：补充 `--focus` 精准定位测试参数与 `--module=diary --demo` 自动演示参数，补充游客点评与 v2 持久化单元测试。
+1. **最外层打开方式与定制应用图标**：
+   - 生成多分辨率定制应用图标 [resources/app_icon.ico](resources/app_icon.ico) 与 [resources/travel_system.rc](resources/travel_system.rc)，在 [CMakeLists.txt](CMakeLists.txt) 中兼容含空格目录的 MinGW `windres` 嵌入图标并在构建后自动调用 [scripts/create_root_shortcut.ps1](scripts/create_root_shortcut.ps1) 于项目最外层生成带图标的原生快捷方式 `智游·个性化旅游系统.lnk`（`*.lnk` 已加入 `.gitignore`）。
+   - 在项目最外层新增零黑窗一键启动器 [启动智游系统.vbs](启动智游系统.vbs)（已编译时静默直启 GUI，未编译时自动触发构建），并升级 [run.bat](run.bat) 支持 `E:\Qt` 自动发现与无参数双击后台直启。
+   - 更新 [README.md](README.md) 快速启动说明。
+2. **全局视觉主题与矢量图标系统**：
+   - 新增 [src/ui/app_icons.h](src/ui/app_icons.h) 自绘 2x 超采样品牌 Logo 与侧边导航矢量图标，并在 [src/ui/main.cpp](src/ui/main.cpp) 设置窗口/任务栏应用图标。
+   - 升级 [src/ui/app_theme.h](src/ui/app_theme.h)：自动生成高分抗锯齿下拉/微调箭头图标彻底修复全部 `QComboBox`/`QSpinBox` 箭头显示；新增现代胶囊分段标签页、柔和卡片阴影 `applyCardShadow`、渐变主按钮、通透浅色画布与细腻滚动条。
+3. **首页与三大应用模块界面精修**：
+   - [src/ui/unified_app_window.h](src/ui/unified_app_window.h) / [src/ui/unified_app_window.cpp](src/ui/unified_app_window.cpp)：深海蓝侧边栏升级品牌锁屏与矢量图标；Hero 横幅按钮扩容并新增「体验 AI 旅游动画」直达；新增 4 张顶部彩条数据卡与 6 张「精选实景地标 · 一键直达高德精准定位」快捷卡（故宫、西湖、天坛、黄山、九寨沟、北邮）。
+   - [src/ui/member_b_main_window.cpp](src/ui/member_b_main_window.cpp)：排行榜行高与列宽优化、Top 3 金银铜高亮与坐标精准展示。
+   - [src/ui/main_window.cpp](src/ui/main_window.cpp)：聚焦任意 459 个真实景点时左侧园区下拉框同步显示 `★ 实时定位：<景点名>`，切换回预置园区自动清理。
+   - [src/ui/diary_main_window.cpp](src/ui/diary_main_window.cpp)：加宽用户下拉框消除文字裁切，优化游记列表列宽/行高，消除 AIGC 分镜列表横向滚动条与裁切。
 
 ### 测试用例（新增、改动、可能影响的功能）
 
-1. 全量重新编译 `ts_core`、`ts_recommend_core`、`travel_diary_core`、`travel_system.exe` 及全部测试目标，零错误零警告。
-2. 运行 `ctest --test-dir build --output-on-failure`，`core_tests`、`member_c_unit_and_benchmark`（含新增游客评论与 v2 归档校验）、`member_b_unit_and_benchmark` 3/3 全部 100% PASS。
-3. 实机运行程序并人工检查截屏验收：
-   - `--module=route --layer=2d/sat --focus=故宫,39.915833,116.390833` 与 `--focus=天坛,39.882200,116.406600`：实测红色 `★ 故宫` 精准落在高德平面图与卫星图太和殿正中央，`★ 天坛` 精准落在祈年殿正中央，周边真实路网提取正常；
-   - `--module=diary`：实测 14 篇真实长篇游记、来源标注、多用户避坑点评卡片及评论输入框渲染清晰；
-   - `--module=diary --demo`：实测调用 Pollinations AI 实时生成故宫红墙初雪动画风高清画幅，4/4 幕实图、动态光影粒子与电影运镜播放正常。
+1. 全量编译（含 `windres` 嵌入定制图标 + 自动生成最外层快捷方式）零错误零警告通过。
+2. 运行 `ctest --test-dir build --output-on-failure`，3/3 单元测试（成员 A/B/C）100% PASS。
+3. 实机截屏人工逐像素复核：首页概览、景点推荐、高德实景导航、旅游日记与 AIGC 动画全部界面均清晰美观，下拉/微调箭头锐利、卡片按钮与快捷地标卡完整无裁切；根目录 `智游·个性化旅游系统.lnk`、`启动智游系统.vbs` 与 `run.bat` 就绪。

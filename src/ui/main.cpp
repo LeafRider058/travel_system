@@ -14,6 +14,7 @@
 #include <QFont>
 #include <QTimer>
 
+#include "app_icons.h"
 #include "app_theme.h"
 #include "main_window.h"              // 路网导航与地图
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
@@ -43,6 +44,7 @@ int main(int argc, char** argv) {
 
     QFont font(QStringLiteral("Microsoft YaHei UI"), 9);
     app.setFont(font);
+    app.setWindowIcon(travel::ui::makeAppWindowIcon());
     app.setStyleSheet(travel::ui::globalStyleSheet());
 
     QCommandLineParser parser;

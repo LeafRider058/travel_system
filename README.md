@@ -190,14 +190,14 @@ cmake --build build
 
 #### 一键运行（推荐）
 
-仓库根目录自带两个启动脚本，**不需要手动配置 PATH，也不需要把 Qt 加进系统环境变量**：
+仓库最外层根目录自带多种一键打开方式，**无需深入 `build/bin/`，也不需要手动配置 PATH 或系统环境变量**：
 
-| 场景 | 命令 | 效果 |
+| 场景 | 文件 / 命令 | 效果 |
 | :--- | :--- | :--- |
-| Windows 双击 | `run.bat` | 打开模块选择器（路网导航 / 推荐查询 / 日记社区） |
-| Windows 命令行 | `run.bat memberb` | 直接进入成员 B 的推荐 / 查询 / 周边 / 多用户 |
-| Git Bash / Linux / macOS | `./run.sh memberb` | 同上 |
-| 透传任意参数 | `run.bat --module=diary --demo` | 参数原样转给 `travel_system.exe`，支持 `--shot`、`--shot-dir` 等 |
+| Windows 最外层快捷方式（最推荐） | 双击根目录 `智游·个性化旅游系统.lnk` | 带定制应用图标，零黑窗直启一体化桌面端（构建时自动生成） |
+| Windows 无黑窗一键启动器 | 双击根目录 `启动智游系统.vbs` | 跨机器免配置静默启动 GUI；未编译时自动完成构建后启动 |
+| Windows 脚本 / 命令行 | `run.bat` / `run.bat --module=memberb` | 单独运行一体化界面或透传参数直达指定模块 |
+| Git Bash / Linux / macOS | `./run.sh` / `./run.sh memberb` | 同上 |
 
 脚本做三件事：
 

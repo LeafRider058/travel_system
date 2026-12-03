@@ -15,6 +15,7 @@
 #include <QVBoxLayout>
 #include <sstream>
 
+#include "app_theme.h"
 #include "core/compression.h"
 
 namespace travel::ui {
@@ -75,7 +76,7 @@ void DiaryMainWindow::setupUi() {
 
     topBar->addWidget(new QLabel("当前用户:"));
     userCombo_ = new QComboBox();
-    userCombo_->setMinimumWidth(165);
+    userCombo_->setMinimumWidth(190);
     userCombo_->addItems({"RobyYoung (u02)", "陈烨翔 (u01)", "林晓晴 (u03)", "周子涵 (u04)", "赵明轩 (u05)"});
     topBar->addWidget(userCombo_);
 
@@ -169,12 +170,20 @@ QWidget* DiaryMainWindow::createCommunityTab() {
 
     diaryTable_ = new QTableWidget(0, 7);
     diaryTable_->setHorizontalHeaderLabels({"ID", "日记标题", "目的地", "作者", "热度", "评分", "压缩方式/大小"});
+    diaryTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     diaryTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    diaryTable_->setColumnWidth(0, 38);
+    diaryTable_->setColumnWidth(2, 88);
+    diaryTable_->setColumnWidth(3, 82);
+    diaryTable_->setColumnWidth(4, 58);
+    diaryTable_->setColumnWidth(5, 56);
+    diaryTable_->setColumnWidth(6, 132);
     diaryTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     diaryTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     diaryTable_->setAlternatingRowColors(true);
+    diaryTable_->setShowGrid(false);
     diaryTable_->verticalHeader()->setVisible(false);
-    diaryTable_->verticalHeader()->setDefaultSectionSize(32);
+    diaryTable_->verticalHeader()->setDefaultSectionSize(38);
     connect(diaryTable_, &QTableWidget::cellClicked, this, &DiaryMainWindow::onDiarySelected);
     splitter->addWidget(diaryTable_);
 
@@ -336,7 +345,8 @@ QWidget* DiaryMainWindow::createAigcTab() {
     aigcCanvasLabel_ = new QLabel("点击上方「生成真实 AI 旅游动画」\n将实时调用扩散模型绘制 4 幕高清景区画面并播放 25fps 运镜动画");
     aigcCanvasLabel_->setFixedSize(760, 420);
     aigcCanvasLabel_->setAlignment(Qt::AlignCenter);
-    aigcCanvasLabel_->setStyleSheet("background:#0f172a; color:#cbd5e1; border-radius:12px; font-size:14px; border:2px solid #1e293b;");
+    aigcCanvasLabel_->setStyleSheet("background:#0b1324; color:#cbd5e1; border-radius:14px; font-size:14px; border:2px solid #1e293b;");
+    applyCardShadow(aigcCanvasLabel_, 22, 5, 28);
     leftCol->addWidget(aigcCanvasLabel_);
 
     auto* playRow = new QHBoxLayout();
@@ -368,6 +378,8 @@ QWidget* DiaryMainWindow::createAigcTab() {
     auto* rightLayout = new QVBoxLayout(rightBox);
     storyboardList_ = new QListWidget();
     storyboardList_->setWordWrap(true);
+    storyboardList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    storyboardList_->setSpacing(4);
     connect(storyboardList_, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < static_cast<int>(currentAnim_.frames.size()) && row != animFrameIdx_) {
             animFrameIdx_ = row;

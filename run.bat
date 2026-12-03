@@ -41,6 +41,11 @@ rem ----------------------------- 2. fallback: add Qt to PATH if DLLs are missin
 if not exist "build\bin\Qt6Core.dll" call :add_qt_path
 
 rem ---------------------------------------------------------------- 3. launch
+if "%~1"=="" (
+    echo [run] starting %EXE% ...
+    start "" "%EXE%"
+    endlocal & exit /b 0
+)
 echo [run] starting %EXE% %*
 echo.
 "%EXE%" %*
@@ -92,16 +97,19 @@ set "QT_ROOT="
 
 where cmake >nul 2>&1
 if not errorlevel 1 set "CMAKE_EXE=cmake"
+if not defined CMAKE_EXE if exist "E:\Qt\Tools\CMake_64\bin\cmake.exe" set "CMAKE_EXE=E:\Qt\Tools\CMake_64\bin\cmake.exe"
 if not defined CMAKE_EXE if exist "D:\Qt\Tools\CMake_64\bin\cmake.exe" set "CMAKE_EXE=D:\Qt\Tools\CMake_64\bin\cmake.exe"
 if not defined CMAKE_EXE if exist "C:\Program Files\CMake\bin\cmake.exe" set "CMAKE_EXE=C:\Program Files\CMake\bin\cmake.exe"
 if not defined CMAKE_EXE if exist "C:\Program Files (x86)\CMake\bin\cmake.exe" set "CMAKE_EXE=C:\Program Files (x86)\CMake\bin\cmake.exe"
 
 where ninja >nul 2>&1
 if not errorlevel 1 set "NINJA_EXE=ninja"
+if not defined NINJA_EXE if exist "E:\Qt\Tools\Ninja\ninja.exe" set "NINJA_EXE=E:\Qt\Tools\Ninja\ninja.exe"
 if not defined NINJA_EXE if exist "D:\Qt\Tools\Ninja\ninja.exe" set "NINJA_EXE=D:\Qt\Tools\Ninja\ninja.exe"
 if not defined NINJA_EXE if exist "C:\Qt\Tools\Ninja\ninja.exe" set "NINJA_EXE=C:\Qt\Tools\Ninja\ninja.exe"
 
-if exist "D:\Qt\Tools\mingw1310_64\bin\g++.exe" set "MINGW_BIN=D:\Qt\Tools\mingw1310_64\bin"
+if exist "E:\Qt\Tools\mingw1310_64\bin\g++.exe" set "MINGW_BIN=E:\Qt\Tools\mingw1310_64\bin"
+if not defined MINGW_BIN if exist "D:\Qt\Tools\mingw1310_64\bin\g++.exe" set "MINGW_BIN=D:\Qt\Tools\mingw1310_64\bin"
 if not defined MINGW_BIN if exist "D:\Qt\Tools\mingw1120_64\bin\g++.exe" set "MINGW_BIN=D:\Qt\Tools\mingw1120_64\bin"
 if not defined MINGW_BIN if exist "D:\mingw64\bin\g++.exe" set "MINGW_BIN=D:\mingw64\bin"
 if not defined MINGW_BIN if exist "C:\mingw64\bin\g++.exe" set "MINGW_BIN=C:\mingw64\bin"
@@ -111,7 +119,8 @@ if not defined MINGW_BIN (
     if not errorlevel 1 set "MINGW_BIN=."
 )
 
-if exist "D:\Qt\6.11.1\mingw_64\lib\cmake\Qt6" set "QT_ROOT=D:\Qt\6.11.1\mingw_64"
+if exist "E:\Qt\6.8.3\mingw_64\lib\cmake\Qt6" set "QT_ROOT=E:\Qt\6.8.3\mingw_64"
+if not defined QT_ROOT if exist "D:\Qt\6.11.1\mingw_64\lib\cmake\Qt6" set "QT_ROOT=D:\Qt\6.11.1\mingw_64"
 if not defined QT_ROOT if exist "E:\Qt\6.11.1\mingw_64\lib\cmake\Qt6" set "QT_ROOT=E:\Qt\6.11.1\mingw_64"
 if not defined QT_ROOT if exist "C:\Qt\6.11.1\mingw_64\lib\cmake\Qt6" set "QT_ROOT=C:\Qt\6.11.1\mingw_64"
 if not defined QT_ROOT if exist "D:\Qt\6.8.3\mingw_64\lib\cmake\Qt6" set "QT_ROOT=D:\Qt\6.8.3\mingw_64"

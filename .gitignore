@@ -113,6 +113,7 @@ temp/
 shots/
 data/diaries.tdat
 *.avi
+*.lnk
 
 # ==========================================
 # Python 数据脚本产物

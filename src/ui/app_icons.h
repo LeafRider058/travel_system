@@ -1,0 +1,133 @@
+// src/ui/app_icons.h
+// 自绘高分矢量应用图标与导航图标（跨平台无乱码、支持 HiDPI、零外部资源依赖）
+#pragma once
+
+#include <QColor>
+#include <QIcon>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
+#include <QPolygonF>
+#include <cmath>
+
+namespace travel::ui {
+
+inline QPixmap makeBrandLogoPixmap(int size = 44) {
+    const int S = size * 2;  // 2x 超采样抗锯齿
+    QPixmap pm(S, S);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    // 渐变圆角底板
+    QLinearGradient bg(0, 0, S, S);
+    bg.setColorAt(0.0, QColor(37, 99, 235));
+    bg.setColorAt(0.55, QColor(14, 165, 233));
+    bg.setColorAt(1.0, QColor(6, 182, 212));
+    p.setPen(Qt::NoPen);
+    p.setBrush(bg);
+    p.drawRoundedRect(QRectF(S * 0.04, S * 0.04, S * 0.92, S * 0.92), S * 0.24, S * 0.24);
+
+    // 白色水滴定位针
+    const double cx = S * 0.5;
+    const double cy = S * 0.43;
+    const double r = S * 0.24;
+    QPainterPath pin;
+    pin.moveTo(cx, S * 0.82);
+    pin.cubicTo(cx - r * 1.15, cy + r * 0.68, cx - r * 1.08, cy - r * 0.35, cx, cy - r);
+    pin.cubicTo(cx + r * 1.08, cy - r * 0.35, cx + r * 1.15, cy + r * 0.68, cx, S * 0.82);
+    pin.closeSubpath();
+    p.setBrush(QColor(255, 255, 255, 248));
+    p.drawPath(pin);
+
+    // 中心深蓝罗盘圆与金色星芒
+    const double ir = r * 0.54;
+    p.setBrush(QColor(29, 78, 216));
+    p.drawEllipse(QPointF(cx, cy), ir, ir);
+
+    const double sr = ir * 0.72;
+    const double si = ir * 0.28;
+    QPolygonF star;
+    star << QPointF(cx, cy - sr) << QPointF(cx + si, cy - si)
+         << QPointF(cx + sr, cy) << QPointF(cx + si, cy + si)
+         << QPointF(cx, cy + sr) << QPointF(cx - si, cy + si)
+         << QPointF(cx - sr, cy) << QPointF(cx - si, cy - si);
+    p.setBrush(QColor(253, 224, 71));
+    p.drawPolygon(star);
+    p.end();
+
+    pm.setDevicePixelRatio(2.0);
+    return pm;
+}
+
+inline QIcon makeAppWindowIcon() {
+    QIcon icon;
+    icon.addPixmap(makeBrandLogoPixmap(16));
+    icon.addPixmap(makeBrandLogoPixmap(32));
+    icon.addPixmap(makeBrandLogoPixmap(64));
+    return icon;
+}
+
+enum class NavIconKind { Home, Discover, RouteMap, DiaryAi };
+
+inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 232, 240)) {
+    const int S = 40;
+    QPixmap pm(S, S);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(stroke, 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+
+    if (kind == NavIconKind::Home) {
+        // 精致四宫格 / 首页屋檐
+        QPainterPath roof;
+        roof.moveTo(8, 19);
+        roof.lineTo(20, 8);
+        roof.lineTo(32, 19);
+        p.drawPath(roof);
+        p.drawRoundedRect(QRectF(11, 18, 18, 14), 2.5, 2.5);
+        p.drawLine(QPointF(20, 24), QPointF(20, 32));
+    } else if (kind == NavIconKind::Discover) {
+        // 指南针圆盘 + 菱形指针
+        p.drawEllipse(QPointF(20, 20), 12.5, 12.5);
+        QPolygonF needle;
+        needle << QPointF(25, 15) << QPointF(22, 22) << QPointF(15, 25) << QPointF(18, 18);
+        p.setBrush(stroke);
+        p.setPen(Qt::NoPen);
+        p.drawPolygon(needle);
+    } else if (kind == NavIconKind::RouteMap) {
+        // 定位针 + 折线轨迹
+        QPainterPath pin;
+        pin.moveTo(20, 33);
+        pin.cubicTo(10, 24, 10, 14, 20, 9);
+        pin.cubicTo(30, 14, 30, 24, 20, 33);
+        p.drawPath(pin);
+        p.setBrush(stroke);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(20, 18), 3.4, 3.4);
+    } else {
+        // 日记书页 + AI 星光
+        p.drawRoundedRect(QRectF(9, 8, 22, 24), 3.5, 3.5);
+        p.drawLine(QPointF(14, 15), QPointF(26, 15));
+        p.drawLine(QPointF(14, 21), QPointF(22, 21));
+        QPolygonF spark;
+        const double sx = 27.5, sy = 26.5;
+        spark << QPointF(sx, sy - 5.5) << QPointF(sx + 1.8, sy - 1.8)
+              << QPointF(sx + 5.5, sy) << QPointF(sx + 1.8, sy + 1.8)
+              << QPointF(sx, sy + 5.5) << QPointF(sx - 1.8, sy + 1.8)
+              << QPointF(sx - 5.5, sy) << QPointF(sx - 1.8, sy - 1.8);
+        p.setBrush(QColor(253, 224, 71));
+        p.setPen(Qt::NoPen);
+        p.drawPolygon(spark);
+    }
+
+    p.end();
+    pm.setDevicePixelRatio(2.0);
+    return QIcon(pm);
+}
+
+}  // namespace travel::ui
