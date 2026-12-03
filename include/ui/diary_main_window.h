@@ -6,6 +6,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -27,6 +28,7 @@ class DiaryMainWindow : public QMainWindow {
 public:
     explicit DiaryMainWindow(QWidget* parent = nullptr);
     ~DiaryMainWindow() override;
+    void runAigcDemo();  // 自动切换到 AIGC 页并生成真实 AI 旅游动画（用于演示与截图验收）
 
 private slots:
     void onRefreshRecommend();
@@ -81,7 +83,9 @@ private:
     QLabel* searchStatsLabel_ = nullptr;
     QTableWidget* diaryTable_ = nullptr;
     QTextBrowser* detailBrowser_ = nullptr;
+    QLineEdit* commentInput_ = nullptr;
     QDoubleSpinBox* rateSpin_ = nullptr;
+    QTabWidget* mainTabs_ = nullptr;
 
     // Tab 2: 撰写与无损压缩
     QLineEdit* writeTitleInput_ = nullptr;
@@ -96,12 +100,16 @@ private:
 
     // Tab 3: AIGC 旅游动画
     QComboBox* aigcDiaryCombo_ = nullptr;
+    QComboBox* aigcProviderCombo_ = nullptr;
     QComboBox* aigcStyleCombo_ = nullptr;
     QLineEdit* aigcApiKeyInput_ = nullptr;
+    QProgressBar* aigcProgressBar_ = nullptr;
     QLabel* aigcCanvasLabel_ = nullptr;
     QLabel* aigcProviderLabel_ = nullptr;
     QListWidget* storyboardList_ = nullptr;
     QPushButton* playPauseBtn_ = nullptr;
+    QPushButton* openVideoBtn_ = nullptr;
+    QPushButton* generateBtn_ = nullptr;
     QTimer* animTimer_ = nullptr;
     AigcAnimationResult currentAnim_;
     std::string currentAnimDest_;

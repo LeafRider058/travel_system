@@ -111,6 +111,8 @@ runtime_data/
 aigc_output/
 temp/
 shots/
+data/diaries.tdat
+*.avi
 
 # ==========================================
 # Python 数据脚本产物

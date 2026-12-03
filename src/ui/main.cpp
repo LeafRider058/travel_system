@@ -63,11 +63,15 @@ int main(int argc, char** argv) {
     QCommandLineOption layerOption(QStringLiteral("layer"),
                                    QStringLiteral("route 模块地图图层：2d / sat / vec"),
                                    QStringLiteral("mode"));
+    QCommandLineOption focusOption(QStringLiteral("focus"),
+                                   QStringLiteral("route 模块精准定位指定坐标：名称,lat,lon"),
+                                   QStringLiteral("spec"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
     parser.addOption(shotDirOption);
     parser.addOption(layerOption);
+    parser.addOption(focusOption);
     parser.process(app);
 
     const QString module = parser.value(moduleOption).trimmed().toLower();
@@ -76,8 +80,12 @@ int main(int argc, char** argv) {
     if (module == QStringLiteral("diary")) {
         travel::ui::DiaryMainWindow window;
         window.show();
+        if (parser.isSet(demoOption)) {
+            QTimer::singleShot(300, &window, &travel::ui::DiaryMainWindow::runAigcDemo);
+        }
         if (parser.isSet(shotOption)) {
-            scheduleScreenshot(&window, parser.value(shotOption), 1400);
+            const int delay = parser.isSet(demoOption) ? 13000 : 1400;
+            scheduleScreenshot(&window, parser.value(shotOption), delay);
         }
         return app.exec();
     }
@@ -105,6 +113,13 @@ int main(int argc, char** argv) {
             window.setMapLayer(1);
         } else if (layer == QStringLiteral("vec")) {
             window.setMapLayer(2);
+        }
+        const QString focusSpec = parser.value(focusOption).trimmed();
+        if (!focusSpec.isEmpty()) {
+            const QStringList parts = focusSpec.split(QLatin1Char(','));
+            if (parts.size() >= 3) {
+                window.focusAttraction(parts[0], QString(), parts[1].toDouble(), parts[2].toDouble(), false);
+            }
         }
         window.show();
         if (parser.isSet(demoOption)) {

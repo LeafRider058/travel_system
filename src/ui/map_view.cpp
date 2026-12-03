@@ -1,5 +1,5 @@
 // src/ui/map_view.cpp
-// 高德真实平面图 / 高德真实卫星图 + 高德纯路网图层（style=8&ltype=2）骨架提取与 1:1 贴路渲染
+// 高德真实平面图 / 卫星图 + 精确 WGS-84->GCJ-02 火星坐标纠偏 + 高德纯路网骨架 1:1 贴路渲染
 #include "map_view.h"
 
 #include <QBrush>
@@ -38,6 +38,56 @@ constexpr int kGridY = 3;
 
 QPointF mapPoint(double x, double y) { return QPointF(x, -y); }
 
+// 精确中国国测局坐标系纠偏：WGS-84 -> GCJ-02（高德/腾讯地图底图标准，精度 < 2 米）
+bool outOfChina(double lat, double lon) {
+    return (lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271);
+}
+
+double transformLat(double x, double y) {
+    double ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y +
+                 0.2 * std::sqrt(std::fabs(x));
+    ret += (20.0 * std::sin(6.0 * x * kPi) + 20.0 * std::sin(2.0 * x * kPi)) * 2.0 / 3.0;
+    ret += (20.0 * std::sin(y * kPi) + 40.0 * std::sin(y / 3.0 * kPi)) * 2.0 / 3.0;
+    ret += (160.0 * std::sin(y / 12.0 * kPi) + 320.0 * std::sin(y * kPi / 30.0)) * 2.0 / 3.0;
+    return ret;
+}
+
+double transformLon(double x, double y) {
+    double ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y +
+                 0.1 * std::sqrt(std::fabs(x));
+    ret += (20.0 * std::sin(6.0 * x * kPi) + 20.0 * std::sin(2.0 * x * kPi)) * 2.0 / 3.0;
+    ret += (20.0 * std::sin(x * kPi) + 40.0 * std::sin(x / 3.0 * kPi)) * 2.0 / 3.0;
+    ret += (150.0 * std::sin(x / 12.0 * kPi) + 300.0 * std::sin(x / 30.0 * kPi)) * 2.0 / 3.0;
+    return ret;
+}
+
+void wgs84ToGcj02(double wgsLat, double wgsLon, double& gcjLat, double& gcjLon) {
+    if (outOfChina(wgsLat, wgsLon)) {
+        gcjLat = wgsLat;
+        gcjLon = wgsLon;
+        return;
+    }
+    constexpr double a = 6378245.0;
+    constexpr double ee = 0.00669342162296594323;
+    double dLat = transformLat(wgsLon - 105.0, wgsLat - 35.0);
+    double dLon = transformLon(wgsLon - 105.0, wgsLat - 35.0);
+    const double radLat = wgsLat / 180.0 * kPi;
+    double magic = std::sin(radLat);
+    magic = 1.0 - ee * magic * magic;
+    const double sqrtMagic = std::sqrt(magic);
+    dLat = (dLat * 180.0) / ((a * (1.0 - ee)) / (magic * sqrtMagic) * kPi);
+    dLon = (dLon * 180.0) / (a / sqrtMagic * std::cos(radLat) * kPi);
+    gcjLat = wgsLat + dLat;
+    gcjLon = wgsLon + dLon;
+}
+
+void latLonToFracTileXY(double lat, double lon, int zoom, double& fx, double& fy) {
+    const double n = std::pow(2.0, zoom);
+    fx = (lon + 180.0) / 360.0 * n;
+    const double rad = lat * kPi / 180.0;
+    fy = (1.0 - std::log(std::tan(rad) + 1.0 / std::cos(rad)) / kPi) / 2.0 * n;
+}
+
 QPainterPath makePinPath(double radius) {
     QPainterPath p;
     const double cy = -radius * 1.45;
@@ -50,76 +100,76 @@ QPainterPath makePinPath(double radius) {
 }
 
 struct GeoCenter {
-    double lat;
+    double lat;  // 统一存标准 WGS-84，加载时自动精确转 GCJ-02 对齐高德瓦片
     double lon;
     int zoom;
 };
 
 GeoCenter lookupRealSiteGeo(const ts::SiteInfo& info) {
     static const GeoCenter kScenicCoords[30] = {
-        {30.2565, 120.1455, 16},  // 0 西湖（孤山/白堤/北山街核心区）
-        {30.1325, 118.1695, 16},  // 1 黄山
-        {39.9999, 116.2755, 16},  // 2 颐和园
-        {36.2561, 117.1008, 16},  // 3 泰山
-        {29.3256, 110.4342, 16},  // 4 张家界
-        {33.2000, 103.9170, 16},  // 5 九寨沟
+        {30.2528, 120.1415, 16},  // 0 西湖（孤山/白堤/北山街核心区）
+        {30.1333, 118.1667, 15},  // 1 黄山
+        {39.9999, 116.2705, 16},  // 2 颐和园
+        {36.2561, 117.1008, 15},  // 3 泰山
+        {29.3256, 110.4342, 15},  // 4 张家界
+        {33.2000, 103.9170, 15},  // 5 九寨沟
         {26.8721, 100.2345, 17},  // 6 丽江古城
-        {24.4475, 118.0672, 17},  // 7 鼓浪屿
-        {42.0061, 128.0558, 15},  // 8 长白山
+        {24.4475, 118.0622, 17},  // 7 鼓浪屿
+        {42.0061, 128.0558, 14},  // 8 长白山
         {29.2481, 117.8619, 16},  // 9 婺源
-        {29.5205, 103.3370, 16},  // 10 峨眉山
-        {34.4793, 110.0890, 16},  // 11 华山
+        {29.5205, 103.3370, 15},  // 10 峨眉山
+        {34.4793, 110.0890, 15},  // 11 华山
         {29.6050, 119.0420, 15},  // 12 千岛湖
-        {27.6410, 117.9530, 16},  // 13 武夷山
+        {27.6410, 117.9530, 15},  // 13 武夷山
         {30.0085, 122.3885, 16},  // 14 普陀山
-        {35.4245, 113.3685, 16},  // 15 云台山
-        {48.7070, 87.0120, 15},   // 16 喀纳斯
+        {35.4245, 113.3685, 15},  // 15 云台山
+        {48.7070, 87.0120, 14},   // 16 喀纳斯
         {40.0360, 94.8090, 16},   // 17 莫高窟
         {37.2025, 112.1825, 17},  // 18 平遥古城
-        {30.7460, 120.4875, 17},  // 19 乌镇
-        {31.1160, 120.8510, 17},  // 20 周庄
+        {30.7460, 120.4830, 17},  // 19 乌镇
+        {31.1160, 120.8465, 17},  // 20 周庄
         {27.7050, 100.7850, 15},  // 21 泸沽湖
-        {27.0990, 100.1760, 15},  // 22 玉龙雪山
+        {27.0990, 100.1760, 14},  // 22 玉龙雪山
         {27.8190, 99.7060, 16},   // 23 香格里拉
         {31.4820, 110.3510, 15},  // 24 神农架
-        {28.3740, 121.0840, 16},  // 25 雁荡山
-        {43.8860, 88.1340, 16},   // 26 天山天池
-        {36.8900, 100.1900, 14},  // 27 青海湖
-        {25.9918, 105.6660, 17},  // 28 黄果树
+        {28.3740, 121.0840, 15},  // 25 雁荡山
+        {43.8860, 88.1340, 15},   // 26 天山天池
+        {36.8900, 100.1900, 13},  // 27 青海湖
+        {25.9918, 105.6660, 16},  // 28 黄果树
         {25.2740, 110.2960, 16},  // 29 桂林漓江
     };
 
     static const GeoCenter kCampusCoords[30] = {
-        {39.9929, 116.3109, 17},  // 0 北京大学
-        {40.0005, 116.3267, 17},  // 1 清华大学
-        {39.9616, 116.3583, 17},  // 2 北京邮电大学
-        {31.2989, 121.5015, 17},  // 3 复旦大学
-        {31.0256, 121.4368, 17},  // 4 上海交通大学
-        {30.3025, 120.0865, 17},  // 5 浙江大学
-        {32.0566, 118.7785, 17},  // 6 南京大学
-        {30.5363, 114.3643, 17},  // 7 武汉大学
-        {23.0968, 113.2985, 17},  // 8 中山大学
-        {24.4375, 118.0972, 17},  // 9 厦门大学
-        {30.6305, 104.0840, 17},  // 10 四川大学
-        {34.2465, 108.9835, 17},  // 11 西安交通大学
-        {45.7432, 126.6326, 17},  // 12 哈尔滨工业大学
-        {30.5135, 114.4138, 17},  // 13 华中科技大学
-        {31.2830, 121.5018, 17},  // 14 同济大学
-        {39.1030, 117.1670, 17},  // 15 南开大学
-        {39.1095, 117.1665, 17},  // 16 天津大学
-        {36.6750, 117.0585, 17},  // 17 山东大学
-        {43.8220, 125.2760, 17},  // 18 吉林大学
-        {28.1800, 112.9440, 17},  // 19 湖南大学
-        {29.5665, 106.4635, 17},  // 20 重庆大学
-        {36.0465, 103.8580, 17},  // 21 兰州大学
-        {34.8170, 113.5355, 17},  // 22 郑州大学
-        {31.3075, 120.6425, 17},  // 23 苏州大学
-        {22.5335, 113.9365, 17},  // 24 深圳大学
-        {39.9815, 116.3475, 17},  // 25 北京航空航天大学
-        {39.9595, 116.3160, 17},  // 26 北京理工大学
-        {39.9705, 116.3135, 17},  // 27 中国人民大学
-        {31.8385, 117.2695, 17},  // 28 中国科学技术大学
-        {32.0580, 118.7950, 17},  // 29 东南大学
+        {39.9915, 116.3045, 17},  // 0 北京大学（未名湖）
+        {40.0018, 116.3205, 17},  // 1 清华大学
+        {39.9602, 116.3522, 17},  // 2 北京邮电大学（西土城主楼）
+        {31.2989, 121.4970, 17},  // 3 复旦大学
+        {31.0256, 121.4320, 17},  // 4 上海交通大学
+        {30.3025, 120.0815, 17},  // 5 浙江大学
+        {32.0566, 118.7735, 17},  // 6 南京大学
+        {30.5363, 114.3590, 17},  // 7 武汉大学
+        {23.0968, 113.2935, 17},  // 8 中山大学
+        {24.4375, 118.0922, 17},  // 9 厦门大学
+        {30.6305, 104.0790, 17},  // 10 四川大学
+        {34.2465, 108.9785, 17},  // 11 西安交通大学
+        {45.7432, 126.6260, 17},  // 12 哈尔滨工业大学
+        {30.5135, 114.4085, 17},  // 13 华中科技大学
+        {31.2830, 121.4970, 17},  // 14 同济大学
+        {39.1030, 117.1610, 17},  // 15 南开大学
+        {39.1095, 117.1605, 17},  // 16 天津大学
+        {36.6750, 117.0530, 17},  // 17 山东大学
+        {43.8220, 125.2700, 17},  // 18 吉林大学
+        {28.1800, 112.9390, 17},  // 19 湖南大学
+        {29.5665, 106.4590, 17},  // 20 重庆大学
+        {36.0465, 103.8540, 17},  // 21 兰州大学
+        {34.8170, 113.5305, 17},  // 22 郑州大学
+        {31.3075, 120.6380, 17},  // 23 苏州大学
+        {22.5335, 113.9315, 17},  // 24 深圳大学
+        {39.9800, 116.3415, 17},  // 25 北京航空航天大学
+        {39.9580, 116.3100, 17},  // 26 北京理工大学
+        {39.9690, 116.3075, 17},  // 27 中国人民大学
+        {31.8385, 117.2645, 17},  // 28 中国科学技术大学
+        {32.0580, 118.7900, 17},  // 29 东南大学
     };
 
     const bool scenic = info.index < 100;
@@ -132,14 +182,6 @@ GeoCenter lookupRealSiteGeo(const ts::SiteInfo& info) {
         g.lon += ((zoneRound / 3) - 1) * 0.0030;
     }
     return g;
-}
-
-void latLonToTileXY(double lat, double lon, int zoom, int& tx, int& ty) {
-    const double n = std::pow(2.0, zoom);
-    tx = static_cast<int>(std::floor((lon + 180.0) / 360.0 * n));
-    const double rad = lat * kPi / 180.0;
-    ty = static_cast<int>(
-        std::floor((1.0 - std::log(std::tan(rad) + 1.0 / std::cos(rad)) / kPi) / 2.0 * n));
 }
 
 }  // namespace
@@ -162,7 +204,35 @@ MapView::MapView(QWidget* parent) : QGraphicsView(parent) {
 
 void MapView::setService(const ts::RouteService* service) {
     service_ = service;
-    extractedSiteIndex_ = -1;
+    customGeoActive_ = false;
+    extractedKey_ = -1;
+    rebuild();
+}
+
+void MapView::setCustomGeoTarget(const QString& name,
+                                 double lat,
+                                 double lon,
+                                 bool isCampus,
+                                 bool isWgs84) {
+    customGeoActive_ = true;
+    customGeoName_ = name;
+    if (isWgs84) {
+        wgs84ToGcj02(lat, lon, customGcjLat_, customGcjLon_);
+    } else {
+        customGcjLat_ = lat;
+        customGcjLon_ = lon;
+    }
+    customGeoZoom_ = isCampus ? 17 : 16;
+    ++customExtractCounter_;
+    extractedKey_ = -1;
+    rebuild();
+}
+
+void MapView::clearCustomGeoTarget() {
+    if (!customGeoActive_) return;
+    customGeoActive_ = false;
+    customGeoName_.clear();
+    extractedKey_ = -1;
     rebuild();
 }
 
@@ -190,6 +260,7 @@ void MapView::clearGraphItems() {
     removeList(roadItems_);
     removeList(roadCasingItems_);
     removeList(nodeItems_);
+    removeList(focusItems_);
     removeList(selectionItems_);
     removeList(pathItems_);
 }
@@ -199,6 +270,7 @@ void MapView::redrawGraphOverlay() {
     clearGraphItems();
     drawRoads();
     drawNodes();
+    drawFocusLandmark();
     drawSelection();
 }
 
@@ -209,18 +281,40 @@ void MapView::rebuild() {
     scene_->clear();
     tileItems_.clear();
     nodeItems_.clear();
+    focusItems_.clear();
     selectionItems_.clear();
     pathItems_.clear();
     roadItems_.clear();
     roadCasingItems_.clear();
     if (service_ == nullptr) return;
 
-    const GeoCenter geo = lookupRealSiteGeo(service_->site());
-    metersPerPx_ = 156543.03392 * std::cos(geo.lat * kPi / 180.0) / std::pow(2.0, geo.zoom);
+    double gcjLat = 0.0;
+    double gcjLon = 0.0;
+    int zoom = 16;
+    if (customGeoActive_) {
+        gcjLat = customGcjLat_;
+        gcjLon = customGcjLon_;
+        zoom = customGeoZoom_;
+    } else {
+        const GeoCenter raw = lookupRealSiteGeo(service_->site());
+        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
+        zoom = raw.zoom;
+    }
+
+    metersPerPx_ = 156543.03392 * std::cos(gcjLat * kPi / 180.0) / std::pow(2.0, zoom);
 
     const double worldW = kGridX * 256.0 * metersPerPx_;
     const double worldH = kGridY * 256.0 * metersPerPx_;
     mapBounds_ = QRectF(0.0, 0.0, worldW, worldH);
+
+    // 精确亚瓦片定位：计算目标景点的准确像素坐标，确保景区/地标始终落在视野正中央！
+    double fracX = 0.0, fracY = 0.0;
+    latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
+    const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
+    const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
+    focusScenePos_ = QPointF((fracX - startX) * 256.0 * metersPerPx_,
+                             (fracY - startY) * 256.0 * metersPerPx_);
+    hasFocusPos_ = true;
 
     if (layerMode_ == MapLayerMode::Schematic) {
         setBackgroundBrush(QColor(242, 245, 240));
@@ -232,11 +326,14 @@ void MapView::rebuild() {
         loadRealMapTiles();
     }
 
-    // 若该站点已完成真实道路提取，则直接绘制真实提取路网；未提取完成前不绘制旧网格以免闪现假路网
-    if (layerMode_ == MapLayerMode::Schematic || extractedSiteIndex_ == service_->siteIndex()) {
+    const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+    if (layerMode_ == MapLayerMode::Schematic || extractedKey_ == curKey) {
         drawRoads();
         drawNodes();
+        drawFocusLandmark();
         drawSelection();
+    } else {
+        drawFocusLandmark();
     }
     scene_->setSceneRect(mapBounds_);
     userZoomed_ = false;
@@ -252,17 +349,29 @@ void MapView::drawBackdrop() {
 }
 
 void MapView::loadRealMapTiles() {
-    const GeoCenter geo = lookupRealSiteGeo(service_->site());
-    int centerX = 0;
-    int centerY = 0;
-    latLonToTileXY(geo.lat, geo.lon, geo.zoom, centerX, centerY);
+    double gcjLat = 0.0;
+    double gcjLon = 0.0;
+    int zoom = 16;
+    if (customGeoActive_) {
+        gcjLat = customGcjLat_;
+        gcjLon = customGcjLon_;
+        zoom = customGeoZoom_;
+    } else {
+        const GeoCenter raw = lookupRealSiteGeo(service_->site());
+        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
+        zoom = raw.zoom;
+    }
 
-    const int startX = centerX - (kGridX / 2);
-    const int startY = centerY - (kGridY / 2);
+    double fracX = 0.0, fracY = 0.0;
+    latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
+    const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
+    const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
+
     const double cellW = 256.0 * metersPerPx_;
     const double cellH = 256.0 * metersPerPx_;
     const int gen = tileGen_;
-    const bool needExtract = (extractedSiteIndex_ != service_->siteIndex());
+    const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+    const bool needExtract = (extractedKey_ != curKey);
 
     if (needExtract) {
         stitchedRoadImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
@@ -276,11 +385,12 @@ void MapView::loadRealMapTiles() {
     const bool isSat = (layerMode_ == MapLayerMode::AmapSatellite);
     pendingTiles_ = isSat ? (kGridX * kGridY * 2) : (kGridX * kGridY);
     if (needExtract) {
-        pendingTiles_ += kGridX * kGridY;  // 拉取高德纯路网透明图层（style=8&ltype=2）用于骨架提取
+        pendingTiles_ += kGridX * kGridY;
     }
     loadedTiles_ = 0;
-    emit tileStatusChanged(isSat ? QStringLiteral("正在加载高德高清卫星图与真实道路骨架...")
-                                 : QStringLiteral("正在加载高德高清平面图与真实道路骨架..."));
+    const QString targetTag = customGeoActive_ ? customGeoName_ : QString::fromStdString(service_->site().name);
+    emit tileStatusChanged(isSat ? QStringLiteral("正在定位「%1」高德卫星图与真实路网...").arg(targetTag)
+                                 : QStringLiteral("正在定位「%1」高德平面图与真实路网...").arg(targetTag));
 
     for (int gy = 0; gy < kGridY; ++gy) {
         for (int gx = 0; gx < kGridX; ++gx) {
@@ -289,7 +399,6 @@ void MapView::loadRealMapTiles() {
             const QPointF cellPos(gx * cellW, gy * cellH);
             const int serverIdx = ((tx + ty) & 3) + 1;
 
-            // 1. 视觉底图瓦片（平面图或卫星图+标注）
             if (!isSat) {
                 auto* item = new QGraphicsPixmapItem();
                 item->setPos(cellPos);
@@ -301,8 +410,8 @@ void MapView::loadRealMapTiles() {
                 const QString url2d = QStringLiteral(
                                           "https://webrd0%1.is.autonavi.com/appmaptile?"
                                           "lang=zh_cn&size=1&scale=1&style=8&x=%2&y=%3&z=%4")
-                                          .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
-                fetchSingleTile(QStringLiteral("amap2d"), url2d, tx, ty, geo.zoom, gx, gy,
+                                          .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
+                fetchSingleTile(QStringLiteral("amap2d"), url2d, tx, ty, zoom, gx, gy,
                                 false, item, gen);
             } else {
                 auto* satItem = new QGraphicsPixmapItem();
@@ -315,8 +424,8 @@ void MapView::loadRealMapTiles() {
                 const QString satUrl = QStringLiteral(
                                            "https://webst0%1.is.autonavi.com/appmaptile?"
                                            "style=6&x=%2&y=%3&z=%4")
-                                           .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
-                fetchSingleTile(QStringLiteral("amapsat"), satUrl, tx, ty, geo.zoom, gx, gy,
+                                           .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
+                fetchSingleTile(QStringLiteral("amapsat"), satUrl, tx, ty, zoom, gx, gy,
                                 false, satItem, gen);
 
                 auto* lblItem = new QGraphicsPixmapItem();
@@ -329,18 +438,17 @@ void MapView::loadRealMapTiles() {
                 const QString lblUrl = QStringLiteral(
                                            "https://webst0%1.is.autonavi.com/appmaptile?"
                                            "style=8&x=%2&y=%3&z=%4")
-                                           .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
-                fetchSingleTile(QStringLiteral("amaplbl"), lblUrl, tx, ty, geo.zoom, gx, gy,
+                                           .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
+                fetchSingleTile(QStringLiteral("amaplbl"), lblUrl, tx, ty, zoom, gx, gy,
                                 false, lblItem, gen);
             }
 
-            // 2. 纯道路透明图层（style=8&ltype=2）：零文字/零建筑/零水系，100% 精准真实道路！
             if (needExtract) {
                 const QString roadUrl = QStringLiteral(
                                             "https://webst0%1.is.autonavi.com/appmaptile?"
                                             "style=8&ltype=2&x=%2&y=%3&z=%4")
-                                            .arg(serverIdx).arg(tx).arg(ty).arg(geo.zoom);
-                fetchSingleTile(QStringLiteral("amaproad"), roadUrl, tx, ty, geo.zoom, gx, gy,
+                                            .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
+                fetchSingleTile(QStringLiteral("amaproad"), roadUrl, tx, ty, zoom, gx, gy,
                                 true, nullptr, gen);
             }
         }
@@ -372,22 +480,25 @@ void MapView::fetchSingleTile(const QString& layerKey,
                 painter.end();
                 ++stitchedRoadDone_;
                 if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
-                    extractedSiteIndex_ = service_->siteIndex();
-                    emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, extractedSiteIndex_);
+                    const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+                    extractedKey_ = curKey;
+                    emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, service_->siteIndex());
                 }
             }
         } else if (feedExtractor) {
             ++stitchedRoadDone_;
             if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
-                extractedSiteIndex_ = service_->siteIndex();
-                emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, extractedSiteIndex_);
+                const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+                extractedKey_ = curKey;
+                emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, service_->siteIndex());
             }
         }
         ++loadedTiles_;
         if (loadedTiles_ >= pendingTiles_) {
+            const QString targetTag = customGeoActive_ ? customGeoName_ : QString::fromStdString(service_->site().name);
             const QString modeName = (layerMode_ == MapLayerMode::AmapSatellite)
-                                         ? QStringLiteral("高德真实卫星图 · 实时贴路路网已就绪")
-                                         : QStringLiteral("高德真实平面图 · 实时贴路路网已就绪");
+                                         ? QStringLiteral("「%1」高德卫星图 · GCJ-02 精准定位").arg(targetTag)
+                                         : QStringLiteral("「%1」高德平面图 · GCJ-02 精准定位").arg(targetTag);
             emit tileStatusChanged(modeName);
         }
     };
@@ -452,7 +563,6 @@ void MapView::drawRoads() {
             roadCasingItems_.append(casing);
         }
 
-        // 贴合在真实高德道路中心线的轻盈路况着色线
         QPen fillPen(roadColor(g.congestion(e, clock_)));
         fillPen.setWidthF((mainRoad ? 2.5 : 1.5) * s);
         fillPen.setCapStyle(Qt::RoundCap);
@@ -471,7 +581,6 @@ void MapView::drawNodes() {
 
     for (int i = 0; i < g.nodeCount(); ++i) {
         const auto& n = g.node(i);
-        // 真实折线拐点与普通路口不画杂乱灰点，保持商业地图级干净画面（仍可通过点击吸附选中！）
         if (n.kind == ts::NodeKind::Intersection) continue;
         if (n.kind == ts::NodeKind::Facility && !showFacilityLabels_) continue;
 
@@ -500,6 +609,11 @@ void MapView::drawNodes() {
         nodeItems_.append(dot);
 
         const QString text = QString::fromStdString(n.name);
+        // 若与顶部醒目的红色星标目标景点重合，仅保留可点击节点圆点，避免文字叠压
+        if (hasFocusPos_ &&
+            std::hypot(p.x() - focusScenePos_.x(), p.y() - focusScenePos_.y()) < 58.0 * s) {
+            continue;
+        }
         const QRectF tr = fm.boundingRect(text);
         const QPointF pos(p.x() + radius + 3.5 * s, p.y() - tr.height() * 0.55);
 
@@ -519,6 +633,62 @@ void MapView::drawNodes() {
         label->setData(kNodeRole, i);
         nodeItems_.append(label);
     }
+}
+
+void MapView::drawFocusLandmark() {
+    for (QGraphicsItem* it : focusItems_) {
+        scene_->removeItem(it);
+        delete it;
+    }
+    focusItems_.clear();
+    if (!hasFocusPos_ || service_ == nullptr) return;
+
+    const QString labelText = customGeoActive_
+                                  ? (QStringLiteral("★ ") + customGeoName_)
+                                  : (QStringLiteral("★ ") + QString::fromStdString(service_->site().name));
+    const double s = std::max(0.85, metersPerPx_ * 0.95);
+    const QPointF p = focusScenePos_;
+
+    // 醒目的高德目标景点发光定位圆环
+    auto* outerRing = scene_->addEllipse(p.x() - 18 * s, p.y() - 18 * s, 36 * s, 36 * s,
+                                         QPen(QColor(245, 158, 11, 210), 2.0 * s),
+                                         QBrush(QColor(245, 158, 11, 45)));
+    outerRing->setZValue(6.0);
+    focusItems_.append(outerRing);
+
+    auto* pin = scene_->addPath(makePinPath(13.5 * s), QPen(QColor(255, 255, 255), 2.4 * s),
+                                QBrush(QColor(220, 38, 38)));
+    pin->setPos(p);
+    pin->setZValue(8.0);
+    focusItems_.append(pin);
+
+    QFont starFont(QStringLiteral("Microsoft YaHei UI"), std::max(9, static_cast<int>(9.5 * s)), QFont::Bold);
+    auto* star = scene_->addSimpleText(QStringLiteral("★"), starFont);
+    star->setBrush(QColor(254, 240, 138));
+    const QRectF sr = star->boundingRect();
+    star->setPos(p.x() - sr.width() * 0.5, p.y() - 19.5 * s - sr.height() * 0.5);
+    star->setZValue(8.2);
+    focusItems_.append(star);
+
+    // 醒目深红底白字地标铭牌
+    QFont badgeFont(QStringLiteral("Microsoft YaHei UI"), std::max(9, static_cast<int>(9.2 * s)), QFont::Bold);
+    QFontMetricsF fm(badgeFont);
+    const QRectF tr = fm.boundingRect(labelText);
+    const QPointF bPos(p.x() - tr.width() * 0.5, p.y() + 10.0 * s);
+
+    QPainterPath pill;
+    pill.addRoundedRect(bPos.x() - 8.0 * s, bPos.y() - 3.0 * s,
+                        tr.width() + 16.0 * s, tr.height() + 6.0 * s, 6.0 * s, 6.0 * s);
+    auto* bg = scene_->addPath(pill, QPen(QColor(255, 255, 255, 240), 1.8 * s),
+                               QBrush(QColor(185, 28, 28, 238)));
+    bg->setZValue(8.1);
+    focusItems_.append(bg);
+
+    auto* lbl = scene_->addSimpleText(labelText, badgeFont);
+    lbl->setBrush(QColor(255, 255, 255));
+    lbl->setPos(bPos);
+    lbl->setZValue(8.3);
+    focusItems_.append(lbl);
 }
 
 void MapView::drawSelection() {
@@ -604,7 +774,6 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
     core->setZValue(5.0);
     pathItems_.append(core);
 
-    // 沿真实弯曲道路每隔一定距离绘制方向箭头
     double accDist = 0.0;
     const double arrowStep = 45.0 * s;
     for (int i = 0; i + 1 < path.size(); ++i) {
@@ -676,9 +845,8 @@ void MapView::fitAll() {
     if (scene_ == nullptr || mapBounds_.isEmpty()) return;
     if (viewport()->width() < 50 || viewport()->height() < 50) return;
     resetTransform();
-    // 铺满整个右侧地图视口，杜绝两侧灰边/黑边，让真实道路与地标最大最清晰
     fitInView(mapBounds_, Qt::KeepAspectRatioByExpanding);
-    centerOn(mapBounds_.center());
+    centerOn(hasFocusPos_ ? focusScenePos_ : mapBounds_.center());
     userZoomed_ = false;
 }
 
@@ -712,7 +880,6 @@ void MapView::wheelEvent(QWheelEvent* event) {
 void MapView::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && service_ != nullptr && !(event->modifiers() & Qt::ShiftModifier)) {
         const QPointF scenePos = mapToScene(event->pos());
-        // 1. 优先命中地标圆点或标签
         const QList<QGraphicsItem*> hits = scene_->items(scenePos);
         for (QGraphicsItem* item : hits) {
             const QVariant v = item->data(kNodeRole);
@@ -722,7 +889,6 @@ void MapView::mousePressEvent(QMouseEvent* event) {
                 return;
             }
         }
-        // 2. 点击地图上任意真实道路附近时，自动吸附到最近真实道路节点（高德式交互）
         const ts::DirectedGraph& g = service_->graph();
         double bestDist = 28.0 * metersPerPx_;
         int bestNode = -1;

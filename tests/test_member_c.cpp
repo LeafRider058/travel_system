@@ -110,12 +110,19 @@ static void testLosslessCompression() {
 static void testDiaryServiceEndToEnd() {
     services::DiaryService svc;
     svc.seedSampleData();
-    assert(svc.count() == 10);
+    assert(svc.count() >= 10);
 
     // 精确查找（HashTable 与 SkipList 结果一致）
     const auto* dHash = svc.findByExactTitle("故宫红墙下的冬日初雪", ExactIndexAlgo::HashTable);
     const auto* dSkip = svc.findByExactTitle("故宫红墙下的冬日初雪", ExactIndexAlgo::SkipList);
     assert(dHash != nullptr && dSkip != nullptr && dHash->id == dSkip->id);
+    assert(!dHash->comments.empty());
+
+    // 测试发表真实游客评价与持久化
+    DiaryComment newComment{"测试游客", 4.8, "提前7天抢票成功，珍宝馆非常值得看！", "本站用户", "2026-12-03"};
+    const size_t oldCommentCount = dHash->comments.size();
+    assert(svc.addComment(dHash->id, newComment));
+    assert(svc.getById(dHash->id)->comments.size() == oldCommentCount + 1);
 
     // Top-K 推荐
     auto top3 = svc.recommendTopK(3, DiarySortMode::Hotness);

@@ -46,6 +46,16 @@ public:
     MapLayerMode layerMode() const { return layerMode_; }
     void setRoadOverlayVisible(bool visible);
 
+    // 精准定位任意真实景点（自动执行 WGS-84 -> GCJ-02 纠偏并在精确像素位置高亮标注）
+    void setCustomGeoTarget(const QString& name,
+                            double lat,
+                            double lon,
+                            bool isCampus,
+                            bool isWgs84 = true);
+    void clearCustomGeoTarget();
+    QPointF focusScenePos() const { return focusScenePos_; }
+    QString focusLabel() const { return customGeoActive_ ? customGeoName_ : QString(); }
+
 signals:
     void nodeClicked(int nodeId);
     void tileStatusChanged(const QString& status);
@@ -73,6 +83,7 @@ private:
     void clearGraphItems();
     void drawRoads();
     void drawNodes();
+    void drawFocusLandmark();
     void drawSelection();
     void drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
                          const QColor& coreColor,
@@ -84,6 +95,7 @@ private:
     QNetworkAccessManager* net_ = nullptr;
     QList<QGraphicsItem*> tileItems_;
     QList<QGraphicsItem*> nodeItems_;
+    QList<QGraphicsItem*> focusItems_;
     QList<QGraphicsItem*> selectionItems_;
     QList<QGraphicsItem*> pathItems_;
     QList<QGraphicsItem*> roadItems_;
@@ -93,10 +105,18 @@ private:
     double clock_ = 8 * 3600.0;
     double metersPerPx_ = 2.0;
     QRectF mapBounds_;
+    QPointF focusScenePos_;
+    bool hasFocusPos_ = false;
+    bool customGeoActive_ = false;
+    QString customGeoName_;
+    double customGcjLat_ = 0.0;
+    double customGcjLon_ = 0.0;
+    int customGeoZoom_ = 16;
     QImage stitchedRoadImage_;
     int stitchedRoadDone_ = 0;
     int stitchedRoadTotal_ = 0;
-    int extractedSiteIndex_ = -1;
+    int extractedKey_ = -1;
+    int customExtractCounter_ = 10000;
     bool userZoomed_ = false;
     bool showFacilityLabels_ = false;
     bool showRoadOverlay_ = true;

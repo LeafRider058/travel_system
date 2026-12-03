@@ -386,6 +386,50 @@ void MainWindow::buildUi() {
     log(QStringLiteral("就绪：点击地图上的任意节点设置起点，或点击右上角「一键体验示例路线」。"));
 }
 
+void MainWindow::focusAttraction(const QString& name,
+                                 const QString& region,
+                                 double wgsLat,
+                                 double wgsLon,
+                                 bool isCampus) {
+    if (!map_) return;
+    // 若坐标有效（中国境内真实经纬度），直接精准纠偏落图并高亮标出该景点
+    if (wgsLat > 15.0 && wgsLat < 55.0 && wgsLon > 70.0 && wgsLon < 140.0) {
+        // 若该景点恰好匹配预置园区列表，同步左侧下拉框显示，避免显示滞留在上一个园区名
+        if (siteCombo_) {
+            const QString k = name.trimmed();
+            for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
+                const QString sName = QString::fromStdString(ts::Dataset::siteInfo(i).name);
+                if (sName.contains(k, Qt::CaseInsensitive) || k.contains(sName, Qt::CaseInsensitive)) {
+                    const QSignalBlocker blocker(siteCombo_);
+                    siteCombo_->setCurrentIndex(i);
+                    service_.selectSite(i);
+                    break;
+                }
+            }
+        }
+        map_->setStart(ts::kInvalidNode);
+        ts::ArrayList<ts::NodeId> empty;
+        map_->setTargets(empty);
+        map_->clearOverlay();
+        updateEtaCard(
+            QStringLiteral("已精准定位：%1").arg(name),
+            QStringLiteral("GCJ-02 纠偏"),
+            region.isEmpty() ? QStringLiteral("真实坐标") : region,
+            QStringLiteral("WGS-84 (%1, %2) 已纠偏至高德火星坐标，正在提取周边真实道路")
+                .arg(wgsLat, 0, 'f', 4)
+                .arg(wgsLon, 0, 'f', 4),
+            QStringLiteral("点击地图上任意道路或地标即可开始导航规划"));
+        map_->setCustomGeoTarget(name, wgsLat, wgsLon, isCampus, true);
+        refreshRoutePinsCard();
+        log(QStringLiteral("精准定位真实景点：%1（%2）WGS-84(%3, %4) -> GCJ-02")
+                .arg(name, region)
+                .arg(wgsLat, 0, 'f', 5)
+                .arg(wgsLon, 0, 'f', 5));
+        return;
+    }
+    selectSiteByKeyword(name);
+}
+
 bool MainWindow::selectSiteByKeyword(const QString& keyword) {
     const QString k = keyword.trimmed();
     if (k.isEmpty() || !siteCombo_) return false;
@@ -457,6 +501,36 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
         return;
     }
     service_.applyCustomGraph(std::move(extractedGraph), std::move(extractedPois));
+    // 若当前聚焦在应用一传来的真实景点，自动把距该景点最近的真实路口重命名为该景点名，方便直接选为起终点！
+    if (!map_->focusLabel().isEmpty() && service_.graph().nodeCount() > 0) {
+        const QPointF fp = map_->focusScenePos();
+        int nearestId = -1;
+        double bestD = 1e18;
+        for (int i = 0; i < service_.graph().nodeCount(); ++i) {
+            const auto& n = service_.graph().node(i);
+            const double d = std::hypot(n.x - fp.x(), -n.y - fp.y());
+            if (d < bestD) {
+                bestD = d;
+                nearestId = i;
+            }
+        }
+        if (nearestId >= 0) {
+            ts::DirectedGraph gCopy = service_.graph();
+            ts::ArrayList<ts::PoiInfo> pCopy = service_.pois();
+            const std::string focusName = map_->focusLabel().toStdString();
+            gCopy.mutableNode(nearestId).name = focusName + "（核心入口）";
+            gCopy.mutableNode(nearestId).kind = ts::NodeKind::Attraction;
+            ts::PoiInfo centerPoi;
+            centerPoi.nodeId = nearestId;
+            centerPoi.name = focusName + "（核心入口）";
+            centerPoi.category = "当前目标景点";
+            centerPoi.kind = ts::NodeKind::Attraction;
+            centerPoi.rating = 4.9;
+            centerPoi.heat = 9999;
+            pCopy.pushBack(centerPoi);
+            service_.applyCustomGraph(std::move(gCopy), std::move(pCopy));
+        }
+    }
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
@@ -464,6 +538,17 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     refreshPoiList();
     refreshStatus();
     refreshRoutePinsCard();
+    if (!map_->focusLabel().isEmpty()) {
+        updateEtaCard(
+            QStringLiteral("已精准定位：%1").arg(map_->focusLabel()),
+            QStringLiteral("真实路网就绪"),
+            QStringLiteral("%1 节点 · %2 边")
+                .arg(service_.graph().nodeCount())
+                .arg(service_.graph().arcCount()),
+            QStringLiteral("已沿高德纯路网图层提取周边真实道路，路线 100% 贴合实地街道"),
+            QStringLiteral("点击地图或左下角「%1（核心入口）」即可设置起终点规划路线")
+                .arg(map_->focusLabel()));
+    }
     onTimeChanged(timeSlider_->value());
     log(QStringLiteral("已从高德纯路网图层提取真实道路骨架：节点 %1 · 有向边 %2 · 地标 %3（100% 沿真实道路）")
             .arg(service_.graph().nodeCount())

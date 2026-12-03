@@ -46,7 +46,11 @@ public:
     void runDemo(const QString& outDir);
 
 signals:
-    void navigateToSiteRequested(const QString& siteName);
+    void navigateToSiteRequested(const QString& siteName,
+                                 const QString& region,
+                                 double wgsLat,
+                                 double wgsLon,
+                                 bool isCampus);
 
 private slots:
     // Tab 1：推荐
@@ -132,6 +136,7 @@ private:
     QPushButton* spotFavBtn_ = nullptr;
     QPushButton* spotNavBtn_ = nullptr;
     QString currentSpotName_;
+    int currentSpotUid_ = -1;
 
     // ---- Tab 2：查询 ----
     QLineEdit* queryKeywordInput_ = nullptr;
@@ -148,6 +153,7 @@ private:
     QLabel* queryDetailTitle_ = nullptr;
     QLabel* queryDetailInfo_ = nullptr;
     QString currentQuerySpotName_;
+    int currentQuerySpotUid_ = -1;
     QLineEdit* autocompleteInput_ = nullptr;
     QListWidget* autocompleteList_ = nullptr;
 

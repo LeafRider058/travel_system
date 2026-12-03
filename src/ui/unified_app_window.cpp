@@ -54,12 +54,12 @@ void UnifiedAppWindow::setupUi() {
     diaryPage_->setWindowFlags(Qt::Widget);
     stack_->addWidget(diaryPage_);
 
-    // 跨模块丝滑联动：在「景点推荐与查询」点击「去地图导航」自动切到真实高德地图并定位
+    // 跨模块丝滑联动：在「景点推荐与查询」点击「去地图导航」精准纠偏定位全部 459 个真实景点
     connect(recommendPage_, &MemberBMainWindow::navigateToSiteRequested, this,
-            [this](const QString& siteName) {
+            [this](const QString& siteName, const QString& region, double wgsLat, double wgsLon, bool isCampus) {
                 switchToPage(2);
                 if (routePage_) {
-                    routePage_->selectSiteByKeyword(siteName);
+                    routePage_->focusAttraction(siteName, region, wgsLat, wgsLon, isCampus);
                 }
             });
 

@@ -310,12 +310,24 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     rightVBox->addWidget(right, 1);
     layout->addWidget(rightPanel, 1);
 
+    auto emitNavigateForUid = [this](int uid, const QString& fallbackName) {
+        const ts::PoiCandidate* poi = (uid >= 0) ? catalog_.byUid(uid) : nullptr;
+        if (poi != nullptr) {
+            const bool isCampus = toQt(poi->category).contains(QStringLiteral("大学")) ||
+                                  toQt(poi->name).contains(QStringLiteral("大学"));
+            emit navigateToSiteRequested(toQt(poi->name), toQt(poi->region),
+                                         poi->latitude, poi->longitude, isCampus);
+        } else if (!fallbackName.isEmpty()) {
+            emit navigateToSiteRequested(fallbackName, QString(), 0.0, 0.0, false);
+        }
+    };
+
     connect(recBtn, &QPushButton::clicked, this, &MemberBMainWindow::onRecommend);
     connect(heatBtn, &QPushButton::clicked, this, &MemberBMainWindow::onBumpHeat);
     connect(favBtn, &QPushButton::clicked, this, &MemberBMainWindow::onToggleFavorite);
     connect(spotFavBtn_, &QPushButton::clicked, this, &MemberBMainWindow::onToggleFavorite);
-    connect(spotNavBtn_, &QPushButton::clicked, this, [this]() {
-        if (!currentSpotName_.isEmpty()) emit navigateToSiteRequested(currentSpotName_);
+    connect(spotNavBtn_, &QPushButton::clicked, this, [this, emitNavigateForUid]() {
+        emitNavigateForUid(currentSpotUid_, currentSpotName_);
     });
     connect(recommendInterestInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onRecommend);
     connect(recommendKSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { onRecommend(); });
@@ -323,9 +335,9 @@ QWidget* MemberBMainWindow::createRecommendTab() {
             [this](int) { onRecommend(); });
     connect(recommendTable_, &QTableWidget::cellClicked, this,
             &MemberBMainWindow::onRecommendRowClicked);
-    connect(recommendTable_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+    connect(recommendTable_, &QTableWidget::cellDoubleClicked, this, [this, emitNavigateForUid](int row, int) {
         updateSpotlightCard(row);
-        if (!currentSpotName_.isEmpty()) emit navigateToSiteRequested(currentSpotName_);
+        emitNavigateForUid(currentSpotUid_, currentSpotName_);
     });
 
     return page;
@@ -377,6 +389,7 @@ void MemberBMainWindow::updateSpotlightCard(int row) {
     const QString heat = recommendTable_->item(row, 6)->text();
 
     currentSpotName_ = name;
+    currentSpotUid_ = (row < recommendUids_.size()) ? recommendUids_[row] : -1;
     spotCardTitle_->setText(QStringLiteral("#%1  %2").arg(row + 1).arg(name));
     spotCardMeta_->setText(QStringLiteral("类别：%1   ·   地区：%2   ·   综合推荐分：%3").arg(cat, region, score));
     spotCardRating_->setText(QStringLiteral("★ %1").arg(rating));
@@ -645,10 +658,20 @@ QWidget* MemberBMainWindow::createQueryTab() {
             &MemberBMainWindow::onQueryRowClicked);
     connect(queryTable_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
         updateQueryDetailCard(row);
-        if (!currentQuerySpotName_.isEmpty()) emit navigateToSiteRequested(currentQuerySpotName_);
+        const ts::PoiCandidate* poi = (currentQuerySpotUid_ >= 0) ? catalog_.byUid(currentQuerySpotUid_) : nullptr;
+        if (poi != nullptr) {
+            const bool isCampus = toQt(poi->name).contains(QStringLiteral("大学"));
+            emit navigateToSiteRequested(toQt(poi->name), toQt(poi->region),
+                                         poi->latitude, poi->longitude, isCampus);
+        }
     });
     connect(qNavBtn, &QPushButton::clicked, this, [this]() {
-        if (!currentQuerySpotName_.isEmpty()) emit navigateToSiteRequested(currentQuerySpotName_);
+        const ts::PoiCandidate* poi = (currentQuerySpotUid_ >= 0) ? catalog_.byUid(currentQuerySpotUid_) : nullptr;
+        if (poi != nullptr) {
+            const bool isCampus = toQt(poi->name).contains(QStringLiteral("大学"));
+            emit navigateToSiteRequested(toQt(poi->name), toQt(poi->region),
+                                         poi->latitude, poi->longitude, isCampus);
+        }
     });
     connect(qFavBtn, &QPushButton::clicked, this, [this]() {
         const int row = queryTable_->currentRow();
@@ -747,6 +770,7 @@ void MemberBMainWindow::updateQueryDetailCard(int row) {
     const ts::PoiCandidate* poi = catalog_.byUid(queryUids_[row]);
     if (poi == nullptr) return;
     currentQuerySpotName_ = toQt(poi->name);
+    currentQuerySpotUid_ = poi->uid;
     queryDetailTitle_->setText(QStringLiteral("%1   ★ %2")
                                    .arg(toQt(poi->name))
                                    .arg(poi->rating, 0, 'f', 2));

@@ -30,16 +30,26 @@ enum class DiarySortMode : uint8_t {
     CompositeInterest = 2
 };
 
+struct DiaryComment {
+    std::string author;
+    double rating = 5.0;
+    std::string content;
+    std::string source;  // 如：携程游客点评 / 马蜂窝游记评论 / 本站用户
+    std::string date;
+};
+
 struct DiaryEntry {
     int id = 0;
     std::string title;
     std::string authorId;
     std::string authorName;
     std::string destination;
+    std::string sourceInfo;  // 游记来源说明（如马蜂窝/携程真实游记整理）
     std::vector<std::string> tags;
     std::string content;
     std::vector<std::string> imagePaths;
     std::vector<std::string> videoPaths;
+    std::vector<DiaryComment> comments;
     int views = 0;              // 浏览量即热度
     double ratingSum = 0.0;     // 评分总和
     int ratingCount = 0;        // 评分人数
@@ -84,16 +94,27 @@ struct BenchmarkRow {
     std::string extraMetric;
 };
 
+enum class AigcProvider : uint8_t {
+    PollinationsFreeAI = 0,  // 免 Key 实时 AI 扩散生图（Pollinations / FLUX）+ 运镜合成动画
+    ZhipuCogVideoX = 1,      // 智谱 BigModel CogVideoX 真实文生视频 MP4 API
+    DashScopeWanx = 2,       // 阿里云百炼 通义万相 Wanx 真实生图/生视频 API
+    SiliconFlowFlux = 3,     // 硅基流动 FLUX.1-schnell / Kolors 生图 API
+    OpenAICompatible = 4     // OpenAI DALL-E 3 / 兼容 /v1/images/generations API
+};
+
 struct StoryboardFrame {
     int index = 0;
     std::string sceneTitle;
     std::string narration;
-    std::string imagePath;
-    int durationMs = 2600;
+    std::string imagePrompt;  // 发送给大模型的英文/多模态生图提示词
+    std::string imagePath;    // 本地用户照片或 AI 生成后缓存的真实图片路径
+    bool generatedByAi = false;
+    int durationMs = 3000;
 };
 
 struct AigcAnimationResult {
-    bool usedRemoteLlm = false;
+    bool usedRemoteAi = false;
+    bool hasRealVideo = false;
     std::string providerSummary;
     std::string overallTheme;
     std::vector<StoryboardFrame> frames;

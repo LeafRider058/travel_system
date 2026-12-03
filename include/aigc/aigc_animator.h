@@ -2,6 +2,7 @@
 
 #include <QImage>
 #include <QString>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -10,30 +11,36 @@
 namespace travel::aigc {
 
 struct LlmEndpointConfig {
-    std::string apiBaseUrl = "https://api.openai.com/v1/chat/completions";
-    std::string modelName = "gpt-4o-mini";
-    std::string apiKey;  // 优先从环境变量 LLM_API_KEY / OPENAI_API_KEY 或 config/secrets.json 读取
+    AigcProvider provider = AigcProvider::PollinationsFreeAI;
+    std::string apiBaseUrl;
+    std::string modelName;
+    std::string apiKey;  // 优先从环境变量或 config/secrets.json 读取；Pollinations 模式免 Key
 };
 
 class AigcAnimator {
 public:
+    using ProgressCallback = std::function<void(int currentStep, int totalSteps, const QString& statusText)>;
+
     // 读取本地环境变量或 config/secrets.json（不硬编码密钥）
     static LlmEndpointConfig loadDefaultConfig();
 
-    // 根据日记内容与拍摄照片生成旅游动画分镜（若配置了 API Key 则调用大模型 API，否则平滑降级到本地智能分镜引擎）
-    static AigcAnimationResult generateStoryboard(const DiaryEntry& diary,
-                                                  const std::string& visualStyle,
-                                                  const LlmEndpointConfig& config);
+    // 根据日记内容与拍摄照片，调用真实 AI 生成模型产出每个分镜的真实 AI 画面或真实 AI MP4 视频
+    static AigcAnimationResult generateAiAnimation(const DiaryEntry& diary,
+                                                   const std::string& visualStyle,
+                                                   const LlmEndpointConfig& config,
+                                                   ProgressCallback onProgress = nullptr);
 
-    // 将任意一帧分镜渲染为高颜值动画画面（支持 Ken Burns 缩放平移动画进度 progress in [0, 1]）
-    static QImage renderFrame(const StoryboardFrame& frame,
-                              const std::string& destination,
-                              const std::string& visualStyle,
-                              double progress,
-                              int width = 760,
-                              int height = 420);
+    // 25fps 流畅电影运镜渲染：支持真实 AI 图像 Ken Burns 缩放平移、双分镜交叉淡入淡出转场与光斑粒子
+    static QImage renderAnimatedFrame(const StoryboardFrame& currentFrame,
+                                      const StoryboardFrame* nextFrame,
+                                      const std::string& destination,
+                                      const std::string& visualStyle,
+                                      double progress,
+                                      int totalFrames,
+                                      int width = 760,
+                                      int height = 420);
 
-    // 若本机已安装 ffmpeg，可将分镜序列导出为 MP4 旅游短视频；否则导出分镜 PNG 序列目录
+    // 导出动画：若已由 CogVideoX/Wanx 生成真实 MP4 则直接返回，否则将 AI 运镜序列合成为 MP4 或高清帧序列
     static std::string exportAnimation(const AigcAnimationResult& result,
                                        const std::string& destination,
                                        const std::string& visualStyle,

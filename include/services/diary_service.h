@@ -20,6 +20,7 @@ public:
     bool removeDiary(int diaryId);
     bool recordView(int diaryId);
     bool rateDiary(int diaryId, double score);  // score in [1.0, 5.0]
+    bool addComment(int diaryId, DiaryComment comment);
     const DiaryEntry* getById(int diaryId) const;
     std::vector<DiaryEntry> getAllDiaries() const;
     size_t count() const noexcept { return idIndex_.size(); }
