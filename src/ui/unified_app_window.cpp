@@ -160,7 +160,7 @@ QWidget* UnifiedAppWindow::createSidebar() {
         {QStringLiteral("  景点推荐与检索"), QStringLiteral("旅游前：459 景点 Top-K 推荐、多关键字查询、周边设施"), NavIconKind::Discover},
         {QStringLiteral("  实景地图与导航"), QStringLiteral("旅游中：高德平面/卫星实景、GCJ-02 精准定位与智能寻路"), NavIconKind::RouteMap},
         {QStringLiteral("  旅游日记与 AIGC"), QStringLiteral("旅游后：真实游记与评价社区、无损压缩、大模型 AI 动画"), NavIconKind::DiaryAi},
-        {QStringLiteral("  AI 智游对话"), QStringLiteral("Google Gemini / DeepSeek / 通义千问多轮对话行程规划顾问"), NavIconKind::AiChat}
+        {QStringLiteral("  AI 智游对话"), QStringLiteral("兼容 Gemini / Claude / GPT / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 文心 / 本地 Ollama"), NavIconKind::AiChat}
     };
 
     navButtons_.clear();
@@ -421,7 +421,7 @@ QWidget* UnifiedAppWindow::createHomePage() {
         }
     });
 
-    auto* startChatBtn = new QPushButton(QStringLiteral("Gemini AI 对话规划"), hero);
+    auto* startChatBtn = new QPushButton(QStringLiteral("AI 全模型对话规划"), hero);
     startChatBtn->setCursor(Qt::PointingHandCursor);
     startChatBtn->setStyleSheet(QStringLiteral(
         "QPushButton { background:rgba(16,185,129,0.38); color:#ffffff; border:1px solid rgba(110,231,183,0.55);"

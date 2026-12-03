@@ -11,6 +11,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
@@ -28,6 +29,11 @@ QString trimTrailingSlash(QString s) {
     return s;
 }
 
+bool endsWithVersionSegment(const QString& base) {
+    static const QRegularExpression kVerRe(QStringLiteral("/v\\d+$"));
+    return kVerRe.match(base).hasMatch();
+}
+
 QString extractApiErrorText(const QByteArray& body) {
     if (body.isEmpty()) return QString();
     QJsonParseError perr{};
@@ -39,7 +45,8 @@ QString extractApiErrorText(const QByteArray& body) {
             if (ev.isObject()) {
                 QJsonObject eo = ev.toObject();
                 const QString msg = eo["message"].toString();
-                const QString status = eo["status"].toString();
+                const QString status = eo["status"].toString().isEmpty() ? eo["type"].toString()
+                                                                         : eo["status"].toString();
                 if (!msg.isEmpty()) {
                     return status.isEmpty() ? msg : (status + QStringLiteral(": ") + msg);
                 }
@@ -101,11 +108,22 @@ HttpResult runHttpSync(const QNetworkRequest& req, const QByteArray* postPayload
 QString providerKeyName(ChatProvider p) {
     switch (p) {
         case ChatProvider::GoogleGemini: return QStringLiteral("gemini");
+        case ChatProvider::AnthropicClaude: return QStringLiteral("anthropic");
+        case ChatProvider::OpenAI: return QStringLiteral("openai");
         case ChatProvider::DeepSeek: return QStringLiteral("deepseek");
         case ChatProvider::DashScopeQwen: return QStringLiteral("dashscope");
+        case ChatProvider::VolcengineDoubao: return QStringLiteral("doubao");
+        case ChatProvider::MoonshotKimi: return QStringLiteral("moonshot");
         case ChatProvider::ZhipuGlm: return QStringLiteral("zhipu");
+        case ChatProvider::TencentHunyuan: return QStringLiteral("hunyuan");
+        case ChatProvider::BaiduQianfan: return QStringLiteral("qianfan");
+        case ChatProvider::MiniMax: return QStringLiteral("minimax");
+        case ChatProvider::LingyiYi: return QStringLiteral("yi");
         case ChatProvider::SiliconFlow: return QStringLiteral("siliconflow");
-        case ChatProvider::OpenAICompatible: return QStringLiteral("openai");
+        case ChatProvider::XaiGrok: return QStringLiteral("grok");
+        case ChatProvider::OpenRouter: return QStringLiteral("openrouter");
+        case ChatProvider::OllamaLocal: return QStringLiteral("ollama");
+        case ChatProvider::OpenAICompatible: return QStringLiteral("custom");
     }
     return QStringLiteral("gemini");
 }
@@ -113,27 +131,86 @@ QString providerKeyName(ChatProvider p) {
 ChatProvider parseProviderKey(const QString& raw) {
     const QString s = raw.trimmed().toLower();
     if (s.contains("gemini") || s.contains("google")) return ChatProvider::GoogleGemini;
+    if (s.contains("anthropic") || s.contains("claude")) return ChatProvider::AnthropicClaude;
+    if (s == QStringLiteral("openai") || s.contains("chatgpt")) return ChatProvider::OpenAI;
     if (s.contains("deepseek")) return ChatProvider::DeepSeek;
     if (s.contains("dashscope") || s.contains("qwen") || s.contains("wanx")) return ChatProvider::DashScopeQwen;
+    if (s.contains("doubao") || s.contains("volc") || s.contains("ark")) return ChatProvider::VolcengineDoubao;
+    if (s.contains("moonshot") || s.contains("kimi")) return ChatProvider::MoonshotKimi;
     if (s.contains("zhipu") || s.contains("glm")) return ChatProvider::ZhipuGlm;
+    if (s.contains("hunyuan") || s.contains("tencent")) return ChatProvider::TencentHunyuan;
+    if (s.contains("qianfan") || s.contains("baidu") || s.contains("ernie")) return ChatProvider::BaiduQianfan;
+    if (s.contains("minimax")) return ChatProvider::MiniMax;
+    if (s == QStringLiteral("yi") || s.contains("lingyi")) return ChatProvider::LingyiYi;
     if (s.contains("silicon")) return ChatProvider::SiliconFlow;
+    if (s.contains("grok") || s.contains("xai")) return ChatProvider::XaiGrok;
+    if (s.contains("openrouter")) return ChatProvider::OpenRouter;
+    if (s.contains("ollama")) return ChatProvider::OllamaLocal;
     return ChatProvider::OpenAICompatible;
 }
 
 }  // namespace
 
+std::vector<ChatProvider> LlmClient::allChatProviders() {
+    return {
+        ChatProvider::GoogleGemini,
+        ChatProvider::AnthropicClaude,
+        ChatProvider::OpenAI,
+        ChatProvider::DeepSeek,
+        ChatProvider::DashScopeQwen,
+        ChatProvider::VolcengineDoubao,
+        ChatProvider::MoonshotKimi,
+        ChatProvider::ZhipuGlm,
+        ChatProvider::TencentHunyuan,
+        ChatProvider::BaiduQianfan,
+        ChatProvider::MiniMax,
+        ChatProvider::LingyiYi,
+        ChatProvider::SiliconFlow,
+        ChatProvider::XaiGrok,
+        ChatProvider::OpenRouter,
+        ChatProvider::OllamaLocal,
+        ChatProvider::OpenAICompatible,
+    };
+}
+
+bool LlmClient::providerRequiresApiKey(ChatProvider provider) {
+    return provider != ChatProvider::OllamaLocal;
+}
+
 QString LlmClient::defaultBaseUrl(ChatProvider provider) {
     switch (provider) {
         case ChatProvider::GoogleGemini:
             return QStringLiteral("https://generativelanguage.googleapis.com");
+        case ChatProvider::AnthropicClaude:
+            return QStringLiteral("https://api.anthropic.com");
+        case ChatProvider::OpenAI:
+            return QStringLiteral("https://api.openai.com/v1");
         case ChatProvider::DeepSeek:
             return QStringLiteral("https://api.deepseek.com/v1");
         case ChatProvider::DashScopeQwen:
             return QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1");
+        case ChatProvider::VolcengineDoubao:
+            return QStringLiteral("https://ark.cn-beijing.volces.com/api/v3");
+        case ChatProvider::MoonshotKimi:
+            return QStringLiteral("https://api.moonshot.cn/v1");
         case ChatProvider::ZhipuGlm:
             return QStringLiteral("https://open.bigmodel.cn/api/paas/v4");
+        case ChatProvider::TencentHunyuan:
+            return QStringLiteral("https://api.hunyuan.cloud.tencent.com/v1");
+        case ChatProvider::BaiduQianfan:
+            return QStringLiteral("https://qianfan.baidubce.com/v2");
+        case ChatProvider::MiniMax:
+            return QStringLiteral("https://api.minimax.chat/v1");
+        case ChatProvider::LingyiYi:
+            return QStringLiteral("https://api.lingyiwanwu.com/v1");
         case ChatProvider::SiliconFlow:
             return QStringLiteral("https://api.siliconflow.cn/v1");
+        case ChatProvider::XaiGrok:
+            return QStringLiteral("https://api.x.ai/v1");
+        case ChatProvider::OpenRouter:
+            return QStringLiteral("https://openrouter.ai/api/v1");
+        case ChatProvider::OllamaLocal:
+            return QStringLiteral("http://localhost:11434/v1");
         case ChatProvider::OpenAICompatible:
             return QStringLiteral("https://api.openai.com/v1");
     }
@@ -141,15 +218,8 @@ QString LlmClient::defaultBaseUrl(ChatProvider provider) {
 }
 
 QString LlmClient::defaultModel(ChatProvider provider) {
-    switch (provider) {
-        case ChatProvider::GoogleGemini: return QStringLiteral("gemini-2.5-flash");
-        case ChatProvider::DeepSeek: return QStringLiteral("deepseek-chat");
-        case ChatProvider::DashScopeQwen: return QStringLiteral("qwen-plus");
-        case ChatProvider::ZhipuGlm: return QStringLiteral("glm-4-flash");
-        case ChatProvider::SiliconFlow: return QStringLiteral("Qwen/Qwen2.5-7B-Instruct");
-        case ChatProvider::OpenAICompatible: return QStringLiteral("gpt-4o-mini");
-    }
-    return QStringLiteral("gemini-2.5-flash");
+    const QStringList list = presetModels(provider);
+    return list.isEmpty() ? QStringLiteral("gemini-2.5-flash") : list.first();
 }
 
 QStringList LlmClient::presetModels(ChatProvider provider) {
@@ -160,18 +230,64 @@ QStringList LlmClient::presetModels(ChatProvider provider) {
                     QStringLiteral("gemini-3.5-flash-lite"),
                     QStringLiteral("gemini-3.1-flash-lite"),
                     QStringLiteral("gemini-2.0-flash")};
+        case ChatProvider::AnthropicClaude:
+            return {QStringLiteral("claude-sonnet-4-5"),
+                    QStringLiteral("claude-opus-4-1"),
+                    QStringLiteral("claude-3-7-sonnet-latest"),
+                    QStringLiteral("claude-3-5-haiku-latest")};
+        case ChatProvider::OpenAI:
+            return {QStringLiteral("gpt-4o-mini"),
+                    QStringLiteral("gpt-4o"),
+                    QStringLiteral("gpt-4.1-mini"),
+                    QStringLiteral("gpt-4.1"),
+                    QStringLiteral("o4-mini")};
         case ChatProvider::DeepSeek:
             return {QStringLiteral("deepseek-chat"), QStringLiteral("deepseek-reasoner")};
         case ChatProvider::DashScopeQwen:
-            return {QStringLiteral("qwen-plus"), QStringLiteral("qwen-turbo"), QStringLiteral("qwen-max")};
+            return {QStringLiteral("qwen-plus"), QStringLiteral("qwen-max"),
+                    QStringLiteral("qwen-turbo"), QStringLiteral("qwen-long")};
+        case ChatProvider::VolcengineDoubao:
+            return {QStringLiteral("doubao-1-5-pro-32k-250115"),
+                    QStringLiteral("doubao-1-5-lite-32k-250115"),
+                    QStringLiteral("deepseek-r1-250120")};
+        case ChatProvider::MoonshotKimi:
+            return {QStringLiteral("moonshot-v1-8k"),
+                    QStringLiteral("moonshot-v1-32k"),
+                    QStringLiteral("moonshot-v1-128k"),
+                    QStringLiteral("kimi-latest")};
         case ChatProvider::ZhipuGlm:
-            return {QStringLiteral("glm-4-flash"), QStringLiteral("glm-4-air"), QStringLiteral("glm-4-plus")};
+            return {QStringLiteral("glm-4-flash"), QStringLiteral("glm-4-plus"),
+                    QStringLiteral("glm-4-air"), QStringLiteral("glm-z1-flash")};
+        case ChatProvider::TencentHunyuan:
+            return {QStringLiteral("hunyuan-turbos-latest"),
+                    QStringLiteral("hunyuan-pro"),
+                    QStringLiteral("hunyuan-lite")};
+        case ChatProvider::BaiduQianfan:
+            return {QStringLiteral("ernie-4.5-turbo-128k"),
+                    QStringLiteral("ernie-4.0-8k"),
+                    QStringLiteral("ernie-speed-128k")};
+        case ChatProvider::MiniMax:
+            return {QStringLiteral("MiniMax-Text-01"), QStringLiteral("abab6.5s-chat")};
+        case ChatProvider::LingyiYi:
+            return {QStringLiteral("yi-lightning"), QStringLiteral("yi-large"), QStringLiteral("yi-medium")};
         case ChatProvider::SiliconFlow:
             return {QStringLiteral("Qwen/Qwen2.5-7B-Instruct"),
                     QStringLiteral("deepseek-ai/DeepSeek-V3"),
-                    QStringLiteral("Qwen/Qwen2.5-72B-Instruct")};
+                    QStringLiteral("deepseek-ai/DeepSeek-R1"),
+                    QStringLiteral("THUDM/glm-4-9b-chat")};
+        case ChatProvider::XaiGrok:
+            return {QStringLiteral("grok-3-mini"), QStringLiteral("grok-3"), QStringLiteral("grok-2-latest")};
+        case ChatProvider::OpenRouter:
+            return {QStringLiteral("google/gemini-2.5-flash"),
+                    QStringLiteral("anthropic/claude-sonnet-4"),
+                    QStringLiteral("openai/gpt-4o-mini"),
+                    QStringLiteral("deepseek/deepseek-chat-v3-0324")};
+        case ChatProvider::OllamaLocal:
+            return {QStringLiteral("qwen2.5:7b"), QStringLiteral("deepseek-r1:7b"),
+                    QStringLiteral("llama3.2"), QStringLiteral("gemma3:4b")};
         case ChatProvider::OpenAICompatible:
-            return {QStringLiteral("gpt-4o-mini"), QStringLiteral("gpt-4o"), QStringLiteral("gemini-2.5-flash")};
+            return {QStringLiteral("gpt-4o-mini"), QStringLiteral("gemini-2.5-flash"),
+                    QStringLiteral("claude-sonnet-4-5"), QStringLiteral("deepseek-chat")};
     }
     return {QStringLiteral("gemini-2.5-flash")};
 }
@@ -179,11 +295,22 @@ QStringList LlmClient::presetModels(ChatProvider provider) {
 QString LlmClient::providerDisplayName(ChatProvider provider) {
     switch (provider) {
         case ChatProvider::GoogleGemini: return QStringLiteral("Google Gemini (原生 API)");
-        case ChatProvider::DeepSeek: return QStringLiteral("DeepSeek (OpenAI 兼容)");
-        case ChatProvider::DashScopeQwen: return QStringLiteral("阿里云通义千问 (DashScope)");
-        case ChatProvider::ZhipuGlm: return QStringLiteral("智谱清言 GLM (BigModel)");
-        case ChatProvider::SiliconFlow: return QStringLiteral("硅基流动 SiliconFlow");
-        case ChatProvider::OpenAICompatible: return QStringLiteral("OpenAI / 第三方中转站");
+        case ChatProvider::AnthropicClaude: return QStringLiteral("Anthropic Claude (原生 API)");
+        case ChatProvider::OpenAI: return QStringLiteral("OpenAI (ChatGPT / GPT)");
+        case ChatProvider::DeepSeek: return QStringLiteral("DeepSeek (深度求索)");
+        case ChatProvider::DashScopeQwen: return QStringLiteral("阿里云百炼 · 通义千问");
+        case ChatProvider::VolcengineDoubao: return QStringLiteral("字节火山方舟 · 豆包");
+        case ChatProvider::MoonshotKimi: return QStringLiteral("月之暗面 · Kimi");
+        case ChatProvider::ZhipuGlm: return QStringLiteral("智谱清言 · GLM");
+        case ChatProvider::TencentHunyuan: return QStringLiteral("腾讯混元 (Hunyuan)");
+        case ChatProvider::BaiduQianfan: return QStringLiteral("百度千帆 · 文心一言");
+        case ChatProvider::MiniMax: return QStringLiteral("MiniMax (海螺大模型)");
+        case ChatProvider::LingyiYi: return QStringLiteral("零一万物 (Yi)");
+        case ChatProvider::SiliconFlow: return QStringLiteral("硅基流动 (SiliconFlow)");
+        case ChatProvider::XaiGrok: return QStringLiteral("xAI Grok");
+        case ChatProvider::OpenRouter: return QStringLiteral("OpenRouter (聚合全部模型)");
+        case ChatProvider::OllamaLocal: return QStringLiteral("本地 Ollama (免 Key 离线)");
+        case ChatProvider::OpenAICompatible: return QStringLiteral("自定义 OpenAI 兼容 / OneAPI");
     }
     return QStringLiteral("Google Gemini");
 }
@@ -195,49 +322,49 @@ ChatEndpointConfig LlmClient::loadSavedConfig() {
     cfg.modelName = defaultModel(cfg.provider).toStdString();
     cfg.imageModelName = "gemini-2.5-flash-image";
 
-    // 1. 优先从环境变量读取（严禁硬编码密钥）
     auto getEnvStr = [](const char* name) -> std::string {
         const char* v = std::getenv(name);
         return (v && v[0] != '\0') ? std::string(v) : std::string();
     };
 
-    if (const std::string gk = getEnvStr("GEMINI_API_KEY"); !gk.empty()) {
-        cfg.provider = ChatProvider::GoogleGemini;
-        cfg.apiKey = gk;
-        if (const std::string gb = getEnvStr("GEMINI_BASE_URL"); !gb.empty()) cfg.apiBaseUrl = gb;
-    } else if (const std::string g2 = getEnvStr("GOOGLE_API_KEY"); !g2.empty()) {
-        cfg.provider = ChatProvider::GoogleGemini;
-        cfg.apiKey = g2;
-    } else if (const std::string dk = getEnvStr("DEEPSEEK_API_KEY"); !dk.empty()) {
-        cfg.provider = ChatProvider::DeepSeek;
-        cfg.apiKey = dk;
-        cfg.apiBaseUrl = defaultBaseUrl(cfg.provider).toStdString();
-        cfg.modelName = defaultModel(cfg.provider).toStdString();
-    } else if (const std::string qk = getEnvStr("DASHSCOPE_API_KEY"); !qk.empty()) {
-        cfg.provider = ChatProvider::DashScopeQwen;
-        cfg.apiKey = qk;
-        cfg.apiBaseUrl = defaultBaseUrl(cfg.provider).toStdString();
-        cfg.modelName = defaultModel(cfg.provider).toStdString();
-    } else if (const std::string zk = getEnvStr("ZHIPU_API_KEY"); !zk.empty()) {
-        cfg.provider = ChatProvider::ZhipuGlm;
-        cfg.apiKey = zk;
-        cfg.apiBaseUrl = defaultBaseUrl(cfg.provider).toStdString();
-        cfg.modelName = defaultModel(cfg.provider).toStdString();
-    } else if (const std::string sk = getEnvStr("SILICONFLOW_API_KEY"); !sk.empty()) {
-        cfg.provider = ChatProvider::SiliconFlow;
-        cfg.apiKey = sk;
-        cfg.apiBaseUrl = defaultBaseUrl(cfg.provider).toStdString();
-        cfg.modelName = defaultModel(cfg.provider).toStdString();
-    } else if (const std::string ok = getEnvStr("OPENAI_API_KEY"); !ok.empty()) {
-        cfg.provider = ChatProvider::OpenAICompatible;
-        cfg.apiKey = ok;
-        cfg.apiBaseUrl = getEnvStr("OPENAI_BASE_URL").empty()
-                             ? defaultBaseUrl(cfg.provider).toStdString()
-                             : getEnvStr("OPENAI_BASE_URL");
-        cfg.modelName = defaultModel(cfg.provider).toStdString();
+    struct EnvMap {
+        const char* envKey;
+        const char* envBase;
+        ChatProvider provider;
+    };
+    static const EnvMap kEnvs[] = {
+        {"GEMINI_API_KEY", "GEMINI_BASE_URL", ChatProvider::GoogleGemini},
+        {"GOOGLE_API_KEY", "GEMINI_BASE_URL", ChatProvider::GoogleGemini},
+        {"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", ChatProvider::AnthropicClaude},
+        {"DEEPSEEK_API_KEY", nullptr, ChatProvider::DeepSeek},
+        {"DASHSCOPE_API_KEY", nullptr, ChatProvider::DashScopeQwen},
+        {"ARK_API_KEY", nullptr, ChatProvider::VolcengineDoubao},
+        {"MOONSHOT_API_KEY", nullptr, ChatProvider::MoonshotKimi},
+        {"ZHIPU_API_KEY", nullptr, ChatProvider::ZhipuGlm},
+        {"HUNYUAN_API_KEY", nullptr, ChatProvider::TencentHunyuan},
+        {"QIANFAN_API_KEY", nullptr, ChatProvider::BaiduQianfan},
+        {"MINIMAX_API_KEY", nullptr, ChatProvider::MiniMax},
+        {"YI_API_KEY", nullptr, ChatProvider::LingyiYi},
+        {"SILICONFLOW_API_KEY", nullptr, ChatProvider::SiliconFlow},
+        {"XAI_API_KEY", nullptr, ChatProvider::XaiGrok},
+        {"OPENROUTER_API_KEY", nullptr, ChatProvider::OpenRouter},
+        {"OPENAI_API_KEY", "OPENAI_BASE_URL", ChatProvider::OpenAI},
+    };
+    for (const auto& em : kEnvs) {
+        const std::string k = getEnvStr(em.envKey);
+        if (!k.empty()) {
+            cfg.provider = em.provider;
+            cfg.apiKey = k;
+            cfg.apiBaseUrl = defaultBaseUrl(em.provider).toStdString();
+            cfg.modelName = defaultModel(em.provider).toStdString();
+            if (em.envBase) {
+                const std::string b = getEnvStr(em.envBase);
+                if (!b.empty()) cfg.apiBaseUrl = b;
+            }
+            break;
+        }
     }
 
-    // 2. 读取本地被 .gitignore 忽略的 config/secrets.json（若存在则覆盖）
     QFile f(QStringLiteral("config/secrets.json"));
     if (f.open(QIODevice::ReadOnly)) {
         QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
@@ -317,14 +444,38 @@ QString LlmClient::buildGeminiModelsUrl(const QString& baseUrl) {
     return base + QStringLiteral("/v1beta/models");
 }
 
+QString LlmClient::buildAnthropicMessagesUrl(const QString& baseUrl) {
+    QString base = trimTrailingSlash(baseUrl);
+    if (base.isEmpty()) base = defaultBaseUrl(ChatProvider::AnthropicClaude);
+    if (base.endsWith(QStringLiteral("/messages"))) {
+        return base;
+    }
+    if (endsWithVersionSegment(base)) {
+        return base + QStringLiteral("/messages");
+    }
+    return base + QStringLiteral("/v1/messages");
+}
+
+QString LlmClient::buildAnthropicModelsUrl(const QString& baseUrl) {
+    QString base = trimTrailingSlash(baseUrl);
+    if (base.isEmpty()) base = defaultBaseUrl(ChatProvider::AnthropicClaude);
+    if (base.endsWith(QStringLiteral("/messages"))) {
+        base.chop(QStringLiteral("/messages").size());
+        return base + QStringLiteral("/models");
+    }
+    if (endsWithVersionSegment(base)) {
+        return base + QStringLiteral("/models");
+    }
+    return base + QStringLiteral("/v1/models");
+}
+
 QString LlmClient::buildOpenAiChatUrl(const QString& baseUrl) {
     QString base = trimTrailingSlash(baseUrl);
-    if (base.isEmpty()) base = defaultBaseUrl(ChatProvider::OpenAICompatible);
+    if (base.isEmpty()) base = defaultBaseUrl(ChatProvider::OpenAI);
     if (base.endsWith(QStringLiteral("/chat/completions"))) {
         return base;
     }
-    if (base.endsWith(QStringLiteral("/v1")) || base.endsWith(QStringLiteral("/v4")) ||
-        base.endsWith(QStringLiteral("/compatible-mode/v1"))) {
+    if (endsWithVersionSegment(base)) {
         return base + QStringLiteral("/chat/completions");
     }
     return base + QStringLiteral("/v1/chat/completions");
@@ -332,13 +483,12 @@ QString LlmClient::buildOpenAiChatUrl(const QString& baseUrl) {
 
 QString LlmClient::buildOpenAiModelsUrl(const QString& baseUrl) {
     QString base = trimTrailingSlash(baseUrl);
-    if (base.isEmpty()) base = defaultBaseUrl(ChatProvider::OpenAICompatible);
+    if (base.isEmpty()) base = defaultBaseUrl(ChatProvider::OpenAI);
     if (base.endsWith(QStringLiteral("/chat/completions"))) {
         base.chop(QStringLiteral("/chat/completions").size());
         return base + QStringLiteral("/models");
     }
-    if (base.endsWith(QStringLiteral("/v1")) || base.endsWith(QStringLiteral("/v4")) ||
-        base.endsWith(QStringLiteral("/compatible-mode/v1"))) {
+    if (endsWithVersionSegment(base)) {
         return base + QStringLiteral("/models");
     }
     return base + QStringLiteral("/v1/models");
@@ -426,6 +576,35 @@ bool LlmClient::parseGeminiImageBase64(const QByteArray& jsonBytes,
     return false;
 }
 
+bool LlmClient::parseAnthropicTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut) {
+    QJsonParseError perr{};
+    QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errOut) *errOut = QStringLiteral("Claude 返回非标准 JSON：%1").arg(QString::fromUtf8(jsonBytes.left(200)));
+        return false;
+    }
+    QJsonObject root = doc.object();
+    if (root.contains("error") || root["type"].toString() == QStringLiteral("error")) {
+        if (errOut) *errOut = extractApiErrorText(jsonBytes);
+        return false;
+    }
+    QJsonArray content = root["content"].toArray();
+    QStringList chunks;
+    for (const QJsonValue& cv : content) {
+        QJsonObject co = cv.toObject();
+        if (co["type"].toString() == QStringLiteral("text")) {
+            const QString t = co["text"].toString();
+            if (!t.isEmpty()) chunks.append(t);
+        }
+    }
+    if (chunks.isEmpty()) {
+        if (errOut) *errOut = QStringLiteral("Claude 响应中未包含文本块");
+        return false;
+    }
+    if (textOut) *textOut = chunks.join(QStringLiteral("\n")).trimmed();
+    return true;
+}
+
 bool LlmClient::parseOpenAiTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut) {
     QJsonParseError perr{};
     QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &perr);
@@ -445,6 +624,10 @@ bool LlmClient::parseOpenAiTextResponse(const QByteArray& jsonBytes, QString* te
     }
     QJsonObject msg = choices.first().toObject()["message"].toObject();
     QString text = msg["content"].toString().trimmed();
+    if (text.isEmpty()) {
+        // 兼容 DeepSeek-R1 / GLM-Z1 等推理模型字段
+        text = msg["reasoning_content"].toString().trimmed();
+    }
     if (text.isEmpty()) {
         text = choices.first().toObject()["text"].toString().trimmed();
     }
@@ -467,11 +650,12 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
                                                    : QString::fromStdString(cfg.apiBaseUrl).trimmed();
     out.usedModel = model;
 
-    if (apiKey.isEmpty()) {
+    if (providerRequiresApiKey(cfg.provider) && apiKey.isEmpty()) {
         out.errorMessage = QStringLiteral("未配置 API Key");
         return out;
     }
 
+    // 协议 1：Google Gemini 原生 REST API (:generateContent)
     if (cfg.provider == ChatProvider::GoogleGemini) {
         const QString url = buildGeminiGenerateUrl(baseUrl, model);
         QNetworkRequest req{QUrl(url)};
@@ -514,11 +698,53 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
         return out;
     }
 
-    // OpenAI 兼容协议（DeepSeek / 通义千问 / 智谱 GLM / 硅基流动 / OpenAI / 任意中转站）
+    // 协议 2：Anthropic Claude 原生 Messages API (/v1/messages)
+    if (cfg.provider == ChatProvider::AnthropicClaude) {
+        const QString url = buildAnthropicMessagesUrl(baseUrl);
+        QNetworkRequest req{QUrl(url)};
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        req.setRawHeader("x-api-key", apiKey.toUtf8());
+        req.setRawHeader("anthropic-version", "2023-06-01");
+
+        QJsonArray msgs;
+        for (const auto& m : history) {
+            QJsonObject turn;
+            turn["role"] = (m.role == "assistant" || m.role == "model") ? QStringLiteral("assistant")
+                                                                        : QStringLiteral("user");
+            turn["content"] = QString::fromStdString(m.content);
+            msgs.append(turn);
+        }
+        QJsonObject body;
+        body["model"] = model;
+        body["max_tokens"] = 2048;
+        body["temperature"] = cfg.temperature;
+        if (!systemPrompt.trimmed().isEmpty()) {
+            body["system"] = systemPrompt;
+        }
+        body["messages"] = msgs;
+
+        QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        HttpResult hr = runHttpSync(req, &payload, 40000);
+        out.httpStatus = hr.httpStatus;
+        out.elapsedMs = hr.elapsedMs;
+        if (!hr.ok) {
+            out.errorMessage = hr.errorText;
+            return out;
+        }
+        out.ok = parseAnthropicTextResponse(hr.body, &out.replyText, &out.errorMessage);
+        return out;
+    }
+
+    // 协议 3：OpenAI 兼容协议（OpenAI / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 千帆 / MiniMax / Yi / 硅基流动 / Grok / OpenRouter / Ollama / 自定义）
     const QString url = buildOpenAiChatUrl(baseUrl);
     QNetworkRequest req{QUrl(url)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    req.setRawHeader("Authorization", QByteArray("Bearer ") + apiKey.toUtf8());
+    const QString bearer = apiKey.isEmpty() ? QStringLiteral("ollama") : apiKey;
+    req.setRawHeader("Authorization", QByteArray("Bearer ") + bearer.toUtf8());
+    if (cfg.provider == ChatProvider::OpenRouter) {
+        req.setRawHeader("HTTP-Referer", "https://gitee.com/chen-yexiang/travel_system");
+        req.setRawHeader("X-Title", "TravelAI Desktop");
+    }
 
     QJsonArray msgs;
     if (!systemPrompt.trimmed().isEmpty()) {
@@ -541,7 +767,7 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
     body["temperature"] = cfg.temperature;
 
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    HttpResult hr = runHttpSync(req, &payload, 35000);
+    HttpResult hr = runHttpSync(req, &payload, 45000);
     out.httpStatus = hr.httpStatus;
     out.elapsedMs = hr.elapsedMs;
     if (!hr.ok) {
@@ -557,8 +783,8 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
     const QString apiKey = QString::fromStdString(cfg.apiKey).trimmed();
     const QString baseUrl = cfg.apiBaseUrl.empty() ? defaultBaseUrl(cfg.provider)
                                                    : QString::fromStdString(cfg.apiBaseUrl).trimmed();
-    if (apiKey.isEmpty()) {
-        out.message = QStringLiteral("请先输入 API Key 再测试连接");
+    if (providerRequiresApiKey(cfg.provider) && apiKey.isEmpty()) {
+        out.message = QStringLiteral("请先输入 API Key 再测试连接（本地 Ollama 无需 Key）");
         return out;
     }
 
@@ -575,8 +801,7 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
         }
         QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["models"].toArray();
         for (const QJsonValue& mv : arr) {
-            QJsonObject mo = mv.toObject();
-            QString name = mo["name"].toString();
+            QString name = mv.toObject()["name"].toString();
             if (name.startsWith(QStringLiteral("models/"))) name = name.mid(7);
             if (name.contains(QStringLiteral("gemini"), Qt::CaseInsensitive)) {
                 out.models.append(name);
@@ -584,7 +809,32 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
         }
         out.models.removeDuplicates();
         out.ok = true;
-        out.message = QStringLiteral("Gemini API 连接成功（%1 ms），已拉取 %2 个可用 Gemini 模型")
+        out.message = QStringLiteral("Gemini API 连接成功（%1 ms），已拉取 %2 个可用模型")
+                          .arg(hr.elapsedMs)
+                          .arg(out.models.size());
+        return out;
+    }
+
+    if (cfg.provider == ChatProvider::AnthropicClaude) {
+        const QString url = buildAnthropicModelsUrl(baseUrl);
+        QNetworkRequest req{QUrl(url)};
+        req.setRawHeader("x-api-key", apiKey.toUtf8());
+        req.setRawHeader("anthropic-version", "2023-06-01");
+        HttpResult hr = runHttpSync(req, nullptr, 15000);
+        out.httpStatus = hr.httpStatus;
+        out.elapsedMs = hr.elapsedMs;
+        if (!hr.ok) {
+            out.message = hr.errorText;
+            return out;
+        }
+        QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["data"].toArray();
+        for (const QJsonValue& mv : arr) {
+            const QString id = mv.toObject()["id"].toString().trimmed();
+            if (!id.isEmpty()) out.models.append(id);
+        }
+        out.models.removeDuplicates();
+        out.ok = true;
+        out.message = QStringLiteral("Anthropic Claude 连接成功（%1 ms），已拉取 %2 个可用模型")
                           .arg(hr.elapsedMs)
                           .arg(out.models.size());
         return out;
@@ -592,7 +842,8 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
 
     const QString url = buildOpenAiModelsUrl(baseUrl);
     QNetworkRequest req{QUrl(url)};
-    req.setRawHeader("Authorization", QByteArray("Bearer ") + apiKey.toUtf8());
+    const QString bearer = apiKey.isEmpty() ? QStringLiteral("ollama") : apiKey;
+    req.setRawHeader("Authorization", QByteArray("Bearer ") + bearer.toUtf8());
     HttpResult hr = runHttpSync(req, nullptr, 15000);
     out.httpStatus = hr.httpStatus;
     out.elapsedMs = hr.elapsedMs;
@@ -607,7 +858,8 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
     }
     out.models.removeDuplicates();
     out.ok = true;
-    out.message = QStringLiteral("接口连接成功（%1 ms），已拉取 %2 个可用模型")
+    out.message = QStringLiteral("%1 连接成功（%2 ms），已拉取 %3 个可用模型")
+                      .arg(providerDisplayName(cfg.provider))
                       .arg(hr.elapsedMs)
                       .arg(out.models.size());
     return out;

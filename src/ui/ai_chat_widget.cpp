@@ -93,20 +93,20 @@ void AiChatWidget::setupUi() {
 
     // 顶部标题栏
     auto* topBar = new QHBoxLayout();
-    auto* titleLbl = new QLabel(QStringLiteral("AI 智游对话助手 · Google Gemini / 多大模型行程规划"), this);
-    titleLbl->setStyleSheet(QStringLiteral("font-size:18px; font-weight:800; color:#0f172a;"));
+    auto* titleLbl = new QLabel(QStringLiteral("AI 智游对话助手 · 全主流大模型行程规划（Gemini / Claude / GPT / DeepSeek / 国产全系 / Ollama）"), this);
+    titleLbl->setStyleSheet(QStringLiteral("font-size:17px; font-weight:800; color:#0f172a;"));
     topBar->addWidget(titleLbl);
     topBar->addStretch(1);
 
-    topModeBadge_ = new QLabel(QStringLiteral("Google Gemini 原生协议就绪"), this);
+    topModeBadge_ = new QLabel(QStringLiteral("已兼容 17 家主流大模型"), this);
     topModeBadge_->setStyleSheet(QStringLiteral(
         "background:#dbeafe; color:#1d4ed8; padding:5px 13px; border-radius:12px;"
         "font-size:12px; font-weight:700;"));
     topBar->addWidget(topModeBadge_);
     root->addLayout(topBar);
 
-    // 1. 大模型接口配置卡片（Google Gemini 为默认首选，同时支持 DeepSeek / 通义千问 / 智谱 / 硅基流动 / 自定义中转）
-    auto* cfgCard = new QGroupBox(QStringLiteral("大模型 API 配置（支持 Google Gemini 原生 API · 一键保存与 AIGC 动画共享密钥）"), this);
+    // 1. 大模型接口配置卡片（完整覆盖 Gemini 原生 / Claude 原生 / OpenAI 兼容 / 国产主流 / 本地 Ollama）
+    auto* cfgCard = new QGroupBox(QStringLiteral("大模型 API 配置（支持 Google Gemini、Anthropic Claude、OpenAI、DeepSeek、通义千问、豆包、Kimi、智谱、混元、文心、MiniMax、Grok、OpenRouter、本地 Ollama）"), this);
     applyCardShadow(cfgCard, 14, 3, 14);
     auto* cfgVBox = new QVBoxLayout(cfgCard);
     cfgVBox->setSpacing(8);
@@ -115,19 +115,10 @@ void AiChatWidget::setupUi() {
     row1->setSpacing(10);
     row1->addWidget(new QLabel(QStringLiteral("大模型引擎:")));
     providerCombo_ = new QComboBox();
-    providerCombo_->addItem(aigc::LlmClient::providerDisplayName(ChatProvider::GoogleGemini),
-                            static_cast<int>(ChatProvider::GoogleGemini));
-    providerCombo_->addItem(aigc::LlmClient::providerDisplayName(ChatProvider::DeepSeek),
-                            static_cast<int>(ChatProvider::DeepSeek));
-    providerCombo_->addItem(aigc::LlmClient::providerDisplayName(ChatProvider::DashScopeQwen),
-                            static_cast<int>(ChatProvider::DashScopeQwen));
-    providerCombo_->addItem(aigc::LlmClient::providerDisplayName(ChatProvider::ZhipuGlm),
-                            static_cast<int>(ChatProvider::ZhipuGlm));
-    providerCombo_->addItem(aigc::LlmClient::providerDisplayName(ChatProvider::SiliconFlow),
-                            static_cast<int>(ChatProvider::SiliconFlow));
-    providerCombo_->addItem(aigc::LlmClient::providerDisplayName(ChatProvider::OpenAICompatible),
-                            static_cast<int>(ChatProvider::OpenAICompatible));
-    providerCombo_->setMinimumWidth(215);
+    for (ChatProvider prov : aigc::LlmClient::allChatProviders()) {
+        providerCombo_->addItem(aigc::LlmClient::providerDisplayName(prov), static_cast<int>(prov));
+    }
+    providerCombo_->setMinimumWidth(230);
     row1->addWidget(providerCombo_);
 
     row1->addWidget(new QLabel(QStringLiteral("对话模型:")));
@@ -284,6 +275,16 @@ void AiChatWidget::onProviderChanged(int) {
     modelCombo_->clear();
     modelCombo_->addItems(aigc::LlmClient::presetModels(prov));
     modelCombo_->setCurrentText(aigc::LlmClient::defaultModel(prov));
+    if (prov == ChatProvider::OllamaLocal) {
+        apiKeyInput_->setPlaceholderText(QStringLiteral("本地 Ollama 无需 API Key，直接点击「测试连接 / 拉取模型」或发消息"));
+    } else if (prov == ChatProvider::GoogleGemini) {
+        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Google Gemini API Key（AIza...），支持自定义代理 Base URL"));
+    } else if (prov == ChatProvider::AnthropicClaude) {
+        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Anthropic Claude API Key（sk-ant-...），走原生 /v1/messages 协议"));
+    } else {
+        apiKeyInput_->setPlaceholderText(QStringLiteral("填入 %1 API Key（支持本地保存或环境变量）")
+                                             .arg(aigc::LlmClient::providerDisplayName(prov)));
+    }
 }
 
 aigc::ChatEndpointConfig AiChatWidget::currentConfig() const {
@@ -352,14 +353,16 @@ void AiChatWidget::onSaveConfig() {
 void AiChatWidget::renderWelcomeCard() {
     transcriptHtml_.clear();
     const QString welcome = QStringLiteral(
-        "<div style='background:linear-gradient(135deg,#0f172a,#1d4ed8,#0284c7); color:#ffffff;"
-        "padding:18px 22px; border-radius:14px; margin-bottom:14px;'>"
-        "<div style='font-size:12px; color:#bae6fd; font-weight:700; margin-bottom:4px;'>✦ 智能旅游规划顾问 · 深度联动高德实景地图与 459 个真实景点库</div>"
-        "<div style='font-size:18px; font-weight:800; margin-bottom:6px;'>你好！我是智游 AI 对话助手（支持 Google Gemini 原生 API）</div>"
-        "<div style='font-size:13px; color:#e0f2fe; line-height:1.6;'>"
-        "• 支持直连或代理接入 <b>Google Gemini</b>（<code>gemini-2.5-flash</code> / <code>gemini-2.5-pro</code> / <code>gemini-3.5-flash-lite</code>）以及 <b>DeepSeek / 通义千问 / 智谱 GLM / 硅基流动 / OpenAI</b>。<br>"
-        "• 回答中提到的热门景点将自动生成<b>「一键定位到高德实景地图」</b>快捷按钮，实现对话选点 → 地图导航闭环。"
-        "</div></div>");
+        "<table width='100%' cellspacing='0' cellpadding='16' bgcolor='#1e3a8a' style='margin-bottom:14px;'>"
+        "<tr><td>"
+        "<div style='font-size:12px; color:#93c5fd; font-weight:700; margin-bottom:4px;'>✦ 智能旅游规划顾问 · 深度联动高德实景地图与 459 个真实景点库</div>"
+        "<div style='font-size:18px; font-weight:800; color:#ffffff; margin-bottom:8px;'>你好！我是智游 AI 对话助手（已全面兼容市面上 17 家主流大模型）</div>"
+        "<div style='font-size:13px; color:#e0f2fe; line-height:1.7;'>"
+        "• <b>国际旗舰</b>：Google Gemini 原生 API、Anthropic Claude 原生 API、OpenAI GPT、xAI Grok、OpenRouter。<br>"
+        "• <b>国内主流</b>：DeepSeek、阿里云通义千问、字节豆包（火山方舟）、月之暗面 Kimi、智谱 GLM、腾讯混元、百度千帆文心、MiniMax、零一万物、硅基流动。<br>"
+        "• <b>离线/中转</b>：本地 Ollama（免 Key 直连）及任意 OneAPI / NewAPI 中转站；回复中提到的景点自动生成<b>「一键定位到高德实景地图」</b>按钮。"
+        "</div>"
+        "</td></tr></table>");
     transcriptHtml_.append(welcome);
     chatView_->setHtml(transcriptHtml_.join(QString()));
 }
@@ -488,7 +491,7 @@ void AiChatWidget::onSendMessage() {
     }
 
     auto cfg = currentConfig();
-    if (cfg.apiKey.empty()) {
+    if (aigc::LlmClient::providerRequiresApiKey(cfg.provider) && cfg.apiKey.empty()) {
         const QString localReply = buildLocalGroundedReply(text);
         history_.push_back({"assistant", localReply.toStdString()});
         appendMessageHtml(QStringLiteral(

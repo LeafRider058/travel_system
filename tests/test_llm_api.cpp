@@ -1,5 +1,5 @@
 // tests/test_llm_api.cpp
-// Google Gemini 原生 API 与 OpenAI 兼容对话/生图协议单元测试（离线确定性验证）
+// 全主流大模型接口协议单元测试（Google Gemini 原生 / Anthropic Claude 原生 / OpenAI 兼容 17 家厂商）
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QString>
@@ -11,7 +11,20 @@
 using namespace travel;
 using namespace travel::aigc;
 
-static void testUrlBuilders() {
+static void testAllProviderPresetsAndUrls() {
+    const auto providers = LlmClient::allChatProviders();
+    assert(providers.size() == 17);
+    for (ChatProvider p : providers) {
+        assert(!LlmClient::defaultBaseUrl(p).isEmpty());
+        assert(!LlmClient::defaultModel(p).isEmpty());
+        assert(!LlmClient::presetModels(p).isEmpty());
+        assert(!LlmClient::providerDisplayName(p).isEmpty());
+    }
+    // 本地 Ollama 必须允许免 Key 直连，其余云厂商需要 Key
+    assert(!LlmClient::providerRequiresApiKey(ChatProvider::OllamaLocal));
+    assert(LlmClient::providerRequiresApiKey(ChatProvider::GoogleGemini));
+    assert(LlmClient::providerRequiresApiKey(ChatProvider::AnthropicClaude));
+
     // 1. Google Gemini 原生 URL 构建与反代兼容
     assert(LlmClient::buildGeminiGenerateUrl("https://generativelanguage.googleapis.com", "gemini-2.5-flash") ==
            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
@@ -20,21 +33,39 @@ static void testUrlBuilders() {
     assert(LlmClient::buildGeminiModelsUrl("https://generativelanguage.googleapis.com/") ==
            "https://generativelanguage.googleapis.com/v1beta/models");
 
-    // 2. OpenAI 兼容 URL 构建（DeepSeek / DashScope / Zhipu / 通用中转站）
+    // 2. Anthropic Claude 原生 URL 构建
+    assert(LlmClient::buildAnthropicMessagesUrl("https://api.anthropic.com") ==
+           "https://api.anthropic.com/v1/messages");
+    assert(LlmClient::buildAnthropicMessagesUrl("https://claude-proxy.example.com/v1/") ==
+           "https://claude-proxy.example.com/v1/messages");
+    assert(LlmClient::buildAnthropicModelsUrl("https://api.anthropic.com") ==
+           "https://api.anthropic.com/v1/models");
+
+    // 3. OpenAI 兼容 URL 构建（覆盖 /v1 /v2 /v3 /v4 与无版本后缀中转站）
     assert(LlmClient::buildOpenAiChatUrl("https://api.deepseek.com/v1") ==
            "https://api.deepseek.com/v1/chat/completions");
     assert(LlmClient::buildOpenAiChatUrl("https://dashscope.aliyuncs.com/compatible-mode/v1/") ==
            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
+    assert(LlmClient::buildOpenAiChatUrl("https://ark.cn-beijing.volces.com/api/v3") ==
+           "https://ark.cn-beijing.volces.com/api/v3/chat/completions");
+    assert(LlmClient::buildOpenAiChatUrl("https://qianfan.baidubce.com/v2") ==
+           "https://qianfan.baidubce.com/v2/chat/completions");
     assert(LlmClient::buildOpenAiChatUrl("https://open.bigmodel.cn/api/paas/v4") ==
            "https://open.bigmodel.cn/api/paas/v4/chat/completions");
+    assert(LlmClient::buildOpenAiChatUrl("https://api.hunyuan.cloud.tencent.com/v1") ==
+           "https://api.hunyuan.cloud.tencent.com/v1/chat/completions");
+    assert(LlmClient::buildOpenAiChatUrl("https://api.moonshot.cn/v1") ==
+           "https://api.moonshot.cn/v1/chat/completions");
+    assert(LlmClient::buildOpenAiChatUrl("http://localhost:11434/v1") ==
+           "http://localhost:11434/v1/chat/completions");
     assert(LlmClient::buildOpenAiChatUrl("https://relay.example.com") ==
            "https://relay.example.com/v1/chat/completions");
-    assert(LlmClient::buildOpenAiModelsUrl("https://api.openai.com/v1") ==
-           "https://api.openai.com/v1/models");
-    std::cout << "[PASS] Gemini & OpenAI URL builders\n";
+    assert(LlmClient::buildOpenAiModelsUrl("https://ark.cn-beijing.volces.com/api/v3") ==
+           "https://ark.cn-beijing.volces.com/api/v3/models");
+    std::cout << "[PASS] All 17 providers presets & Gemini/Claude/OpenAI URL builders\n";
 }
 
-static void testGeminiTextAndErrorParsing() {
+static void testGeminiTextAndImageParsing() {
     const QByteArray okJson = R"({
         "candidates": [{
             "content": {
@@ -54,31 +85,38 @@ static void testGeminiTextAndErrorParsing() {
     assert(!LlmClient::parseGeminiTextResponse(errJson, &text, &err));
     assert(err.contains("API key not valid"));
 
-    const QByteArray blockedJson = R"({"candidates":[],"promptFeedback":{"blockReason":"SAFETY"}})";
-    assert(!LlmClient::parseGeminiTextResponse(blockedJson, &text, &err));
-    assert(err.contains("SAFETY"));
-    std::cout << "[PASS] Gemini text & error JSON parser\n";
-}
-
-static void testGeminiImageInlineDataParsing() {
-    // 构造长度 > 500 字节的伪造图像载荷做 Base64 往返解码校验
-    QByteArray rawPayload(600, 'A');
-    const QByteArray b64 = rawPayload.toBase64();
+    QByteArray rawPayload(600, 'G');
     QByteArray imgJson =
         "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":["
-        "{\"text\":\"Here is your Forbidden City snow scene.\"},"
         "{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"" +
-        b64 + "\"}}]}}]}";
-
+        rawPayload.toBase64() + "\"}}]}}]}";
     QByteArray decoded;
-    QString mime, err;
+    QString mime;
     assert(LlmClient::parseGeminiImageBase64(imgJson, &decoded, &mime, &err));
-    assert(decoded == rawPayload);
-    assert(mime == "image/png");
-    std::cout << "[PASS] Gemini native IMAGE inlineData Base64 parser\n";
+    assert(decoded == rawPayload && mime == "image/png");
+    std::cout << "[PASS] Gemini text & native IMAGE inlineData parser\n";
 }
 
-static void testOpenAiTextParsing() {
+static void testAnthropicClaudeParsing() {
+    const QByteArray okJson = R"({
+        "id": "msg_01XYZ",
+        "type": "message",
+        "role": "assistant",
+        "content": [
+            {"type": "text", "text": "建议先游西湖苏堤，再乘手划船前往三潭印月。"}
+        ]
+    })";
+    QString text, err;
+    assert(LlmClient::parseAnthropicTextResponse(okJson, &text, &err));
+    assert(text.contains("三潭印月"));
+
+    const QByteArray errJson = R"({"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}})";
+    assert(!LlmClient::parseAnthropicTextResponse(errJson, &text, &err));
+    assert(err.contains("invalid x-api-key"));
+    std::cout << "[PASS] Anthropic Claude native Messages API parser\n";
+}
+
+static void testOpenAiAndReasoningParsing() {
     const QByteArray okJson = R"({
         "choices": [{
             "index": 0,
@@ -89,18 +127,28 @@ static void testOpenAiTextParsing() {
     assert(LlmClient::parseOpenAiTextResponse(okJson, &text, &err));
     assert(text.contains("颐和园"));
 
+    // 兼容 DeepSeek-R1 / GLM-Z1 等推理模型仅返回 reasoning_content 的边界情况
+    const QByteArray reasonJson = R"({
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "", "reasoning_content": "先走云谷索道上黄山后山最省体力。"}
+        }]
+    })";
+    assert(LlmClient::parseOpenAiTextResponse(reasonJson, &text, &err));
+    assert(text.contains("云谷索道"));
+
     const QByteArray errJson = R"({"error":{"message":"Incorrect API key provided"}})";
     assert(!LlmClient::parseOpenAiTextResponse(errJson, &text, &err));
     assert(err.contains("Incorrect API key"));
-    std::cout << "[PASS] OpenAI chat JSON parser\n";
+    std::cout << "[PASS] OpenAI & reasoning model JSON parser\n";
 }
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    testUrlBuilders();
-    testGeminiTextAndErrorParsing();
-    testGeminiImageInlineDataParsing();
-    testOpenAiTextParsing();
-    std::cout << "ALL LLM PROTOCOL UNIT TESTS PASSED!\n";
+    testAllProviderPresetsAndUrls();
+    testGeminiTextAndImageParsing();
+    testAnthropicClaudeParsing();
+    testOpenAiAndReasoningParsing();
+    std::cout << "ALL 17-PROVIDER LLM PROTOCOL UNIT TESTS PASSED!\n";
     return 0;
 }

@@ -300,7 +300,9 @@ QWidget* DiaryMainWindow::createAigcTab() {
     aigcProviderCombo_->addItem("Pollinations 免费AI生图 (免Key)", static_cast<int>(AigcProvider::PollinationsFreeAI));
     aigcProviderCombo_->addItem("Google Gemini 原生AI生图", static_cast<int>(AigcProvider::GeminiNativeImage));
     aigcProviderCombo_->addItem("智谱 CogVideoX (真AI视频MP4)", static_cast<int>(AigcProvider::ZhipuCogVideoX));
+    aigcProviderCombo_->addItem("智谱 CogView-4 (AI生图)", static_cast<int>(AigcProvider::ZhipuCogView));
     aigcProviderCombo_->addItem("阿里云通义万相 Wanx (生图)", static_cast<int>(AigcProvider::DashScopeWanx));
+    aigcProviderCombo_->addItem("字节豆包 Seedream (火山方舟)", static_cast<int>(AigcProvider::VolcengineSeedream));
     aigcProviderCombo_->addItem("硅基流动 FLUX (生图)", static_cast<int>(AigcProvider::SiliconFlowFlux));
     aigcProviderCombo_->addItem("OpenAI 兼容 (DALL-E / 中转)", static_cast<int>(AigcProvider::OpenAICompatible));
     row1->addWidget(aigcProviderCombo_, 1);
@@ -344,9 +346,15 @@ QWidget* DiaryMainWindow::createAigcTab() {
         } else if (prov == AigcProvider::ZhipuCogVideoX) {
             aigcBaseUrlInput_->setPlaceholderText("默认 https://open.bigmodel.cn/api/paas/v4/videos/generations");
             aigcModelInput_->setText("cogvideox-flash");
+        } else if (prov == AigcProvider::ZhipuCogView) {
+            aigcBaseUrlInput_->setPlaceholderText("默认 https://open.bigmodel.cn/api/paas/v4/images/generations");
+            aigcModelInput_->setText("cogview-4-250304");
         } else if (prov == AigcProvider::DashScopeWanx) {
             aigcBaseUrlInput_->setPlaceholderText("默认 https://dashscope.aliyuncs.com/.../image-synthesis");
             aigcModelInput_->setText("wanx2.1-t2i-turbo");
+        } else if (prov == AigcProvider::VolcengineSeedream) {
+            aigcBaseUrlInput_->setPlaceholderText("默认 https://ark.cn-beijing.volces.com/api/v3/images/generations");
+            aigcModelInput_->setText("doubao-seedream-3-0-t2i-250415");
         } else if (prov == AigcProvider::SiliconFlowFlux) {
             aigcBaseUrlInput_->setPlaceholderText("默认 https://api.siliconflow.cn/v1/images/generations");
             aigcModelInput_->setText("black-forest-labs/FLUX.1-schnell");

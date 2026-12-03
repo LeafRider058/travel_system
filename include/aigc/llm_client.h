@@ -42,8 +42,10 @@ public:
     static QString defaultModel(ChatProvider provider);
     static QStringList presetModels(ChatProvider provider);
     static QString providerDisplayName(ChatProvider provider);
+    static bool providerRequiresApiKey(ChatProvider provider);
+    static std::vector<ChatProvider> allChatProviders();
 
-    // 读取本地 config/secrets.json 或环境变量（GEMINI_API_KEY / DEEPSEEK_API_KEY 等）
+    // 读取本地 config/secrets.json 或环境变量（GEMINI_API_KEY / ANTHROPIC_API_KEY / DEEPSEEK_API_KEY 等）
     static ChatEndpointConfig loadSavedConfig();
     // 保存到被 .gitignore 忽略的 config/secrets.json，供对话助手与 AIGC 动画共享
     static bool saveConfigToLocal(const ChatEndpointConfig& cfg);
@@ -51,6 +53,8 @@ public:
     // REST URL 规范化构建（纯函数，支持单元测试）
     static QString buildGeminiGenerateUrl(const QString& baseUrl, const QString& model);
     static QString buildGeminiModelsUrl(const QString& baseUrl);
+    static QString buildAnthropicMessagesUrl(const QString& baseUrl);
+    static QString buildAnthropicModelsUrl(const QString& baseUrl);
     static QString buildOpenAiChatUrl(const QString& baseUrl);
     static QString buildOpenAiModelsUrl(const QString& baseUrl);
 
@@ -60,6 +64,7 @@ public:
                                        QByteArray* imgBytesOut,
                                        QString* mimeOut,
                                        QString* errOut);
+    static bool parseAnthropicTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut);
     static bool parseOpenAiTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut);
 
     // 实时调用对话大模型（Google Gemini 原生 :generateContent 或 OpenAI 兼容 /chat/completions）

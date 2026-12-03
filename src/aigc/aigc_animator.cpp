@@ -396,7 +396,7 @@ bool writeMjpegAvi(const QString& aviPath, const std::vector<QByteArray>& jpegFr
     return true;
 }
 
-// 2. 硅基流动 FLUX / OpenAI DALL-E 兼容 /v1/images/generations（严格区分协议字段）
+// 2. 硅基流动 FLUX / 智谱 CogView / 字节火山方舟 Seedream / OpenAI DALL-E 兼容 /images/generations（严格区分协议字段）
 bool generateFrameViaOpenAiImageApi(QNetworkAccessManager& mgr,
                                     const LlmEndpointConfig& cfg,
                                     const StoryboardFrame& frame,
@@ -404,22 +404,30 @@ bool generateFrameViaOpenAiImageApi(QNetworkAccessManager& mgr,
                                     QString* errOut) {
     QString url = QString::fromStdString(cfg.apiBaseUrl).trimmed();
     if (url.isEmpty()) {
-        url = (cfg.provider == AigcProvider::SiliconFlowFlux)
-                  ? QStringLiteral("https://api.siliconflow.cn/v1/images/generations")
-                  : QStringLiteral("https://api.openai.com/v1/images/generations");
+        if (cfg.provider == AigcProvider::SiliconFlowFlux) {
+            url = QStringLiteral("https://api.siliconflow.cn/v1/images/generations");
+        } else if (cfg.provider == AigcProvider::ZhipuCogView) {
+            url = QStringLiteral("https://open.bigmodel.cn/api/paas/v4/images/generations");
+        } else if (cfg.provider == AigcProvider::VolcengineSeedream) {
+            url = QStringLiteral("https://ark.cn-beijing.volces.com/api/v3/images/generations");
+        } else {
+            url = QStringLiteral("https://api.openai.com/v1/images/generations");
+        }
     } else {
         while (url.endsWith(QLatin1Char('/'))) url.chop(1);
         if (!url.endsWith(QStringLiteral("/images/generations"))) {
-            url += url.endsWith(QStringLiteral("/v1"))
-                       ? QStringLiteral("/images/generations")
-                       : QStringLiteral("/v1/images/generations");
+            const bool hasVer = url.endsWith(QStringLiteral("/v1")) || url.endsWith(QStringLiteral("/v2")) ||
+                                url.endsWith(QStringLiteral("/v3")) || url.endsWith(QStringLiteral("/v4"));
+            url += hasVer ? QStringLiteral("/images/generations")
+                          : QStringLiteral("/v1/images/generations");
         }
     }
     QString model = QString::fromStdString(cfg.modelName).trimmed();
     if (model.isEmpty()) {
-        model = (cfg.provider == AigcProvider::SiliconFlowFlux)
-                    ? QStringLiteral("black-forest-labs/FLUX.1-schnell")
-                    : QStringLiteral("dall-e-3");
+        if (cfg.provider == AigcProvider::SiliconFlowFlux) model = QStringLiteral("black-forest-labs/FLUX.1-schnell");
+        else if (cfg.provider == AigcProvider::ZhipuCogView) model = QStringLiteral("cogview-4-250304");
+        else if (cfg.provider == AigcProvider::VolcengineSeedream) model = QStringLiteral("doubao-seedream-3-0-t2i-250415");
+        else model = QStringLiteral("dall-e-3");
     }
 
     QNetworkRequest req{QUrl(url)};
@@ -431,10 +439,14 @@ bool generateFrameViaOpenAiImageApi(QNetworkAccessManager& mgr,
     body["prompt"] = QString::fromStdString(frame.imagePrompt);
     if (cfg.provider == AigcProvider::SiliconFlowFlux) {
         body["image_size"] = "1024x576";
+    } else if (cfg.provider == AigcProvider::ZhipuCogView) {
+        body["size"] = "1280x720";
     } else {
         body["size"] = "1024x1024";
     }
-    body["n"] = 1;
+    if (cfg.provider != AigcProvider::ZhipuCogView && cfg.provider != AigcProvider::VolcengineSeedream) {
+        body["n"] = 1;
+    }
 
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
     QByteArray resp = httpRequestSync(mgr, req, &payload, 35000, errOut);
@@ -775,6 +787,8 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
                                                 QString::fromStdString(frame.imagePrompt),
                                                 QStringLiteral("16:9"), cachePath, &err);
         } else if ((config.provider == AigcProvider::SiliconFlowFlux ||
+                    config.provider == AigcProvider::ZhipuCogView ||
+                    config.provider == AigcProvider::VolcengineSeedream ||
                     config.provider == AigcProvider::OpenAICompatible) &&
                    !config.apiKey.empty()) {
             ok = generateFrameViaOpenAiImageApi(mgr, config, frame, cachePath, &err);
@@ -823,6 +837,10 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
             if (config.provider == AigcProvider::GeminiNativeImage && !config.apiKey.empty()) {
                 res.providerSummary = "Google Gemini 原生 AI 生图 + 25fps 电影运镜（" +
                                       std::to_string(aiSuccessCount) + "/4 幕实图）";
+            } else if (config.provider == AigcProvider::ZhipuCogView && !config.apiKey.empty()) {
+                res.providerSummary = "智谱 CogView-4 AI 生图 + 25fps 运镜动画（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
+            } else if (config.provider == AigcProvider::VolcengineSeedream && !config.apiKey.empty()) {
+                res.providerSummary = "字节火山豆包 Seedream AI 生图 + 25fps 运镜动画（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
             } else if (config.provider == AigcProvider::SiliconFlowFlux && !config.apiKey.empty()) {
                 res.providerSummary = "硅基流动 FLUX AI 生图 + 25fps 运镜动画（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
             } else if (config.provider == AigcProvider::DashScopeWanx && !config.apiKey.empty()) {
