@@ -655,8 +655,13 @@ QWidget* DiaryMainWindow::createAigcTab() {
     auto refreshModelsForProvider = [this](AigcProvider prov) {
         aigcModelCombo_->clear();
         aigcModelCombo_->addItems(aigc::LlmClient::presetAigcModels(prov));
+        // 若接口地址框中是另一家平台的官方默认地址（例如从 Gemini 切到智谱），自动清空以使用新平台官方默认端点！
+        if (aigc::LlmClient::isOfficialDefaultBaseUrl(aigcBaseUrlInput_->text())) {
+            const QSignalBlocker ub(aigcBaseUrlInput_);
+            aigcBaseUrlInput_->clear();
+        }
         aigcBaseUrlInput_->setPlaceholderText(
-            QString("默认 %1（支持填代理/中转地址）").arg(aigc::LlmClient::defaultAigcBaseUrl(prov)));
+            QString("留空默认 %1（仅中转/代理时填写）").arg(aigc::LlmClient::defaultAigcBaseUrl(prov)));
     };
 
     connect(aigcProviderCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1270,9 +1275,15 @@ void DiaryMainWindow::syncAigcConfigFromSaved() {
         aigcModelCombo_->setCurrentText(m);
     }
     aigcApiKeyInput_->setText(QString::fromStdString(saved.apiKey));
-    if (!saved.apiBaseUrl.empty()) {
-        aigcBaseUrlInput_->setText(QString::fromStdString(saved.apiBaseUrl));
+    const QString savedUrl = QString::fromStdString(saved.apiBaseUrl).trimmed();
+    // 仅当用户配置了自定义代理/中转站地址时才填入接口地址框；官方默认地址留空，切换厂商时绝不串台！
+    if (!savedUrl.isEmpty() && !aigc::LlmClient::isOfficialDefaultBaseUrl(savedUrl)) {
+        aigcBaseUrlInput_->setText(savedUrl);
+    } else {
+        aigcBaseUrlInput_->clear();
     }
+    aigcBaseUrlInput_->setPlaceholderText(
+        QString("留空默认 %1（仅中转/代理时填写）").arg(aigc::LlmClient::defaultAigcBaseUrl(targetProv)));
     if (aigcDetectBadge_) {
         aigcDetectBadge_->setText(
             QString("✦ 已同步：%1").arg(aigc::LlmClient::aigcProviderDisplayName(targetProv)));
@@ -1304,7 +1315,7 @@ void DiaryMainWindow::onGenerateAigc() {
     const DiaryEntry* diary = diaryService_.getById(diaryId);
     if (!diary) return;
 
-    auto cfg = aigc::AigcAnimator::loadDefaultConfig();
+    aigc::LlmEndpointConfig cfg;
     cfg.provider = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
     if (aigcBaseUrlInput_ && !aigcBaseUrlInput_->text().trimmed().isEmpty()) {
         cfg.apiBaseUrl = aigcBaseUrlInput_->text().trimmed().toStdString();
@@ -1313,7 +1324,7 @@ void DiaryMainWindow::onGenerateAigc() {
         cfg.modelName = aigcModelCombo_->currentText().trimmed().toStdString();
     }
     if (!aigcApiKeyInput_->text().trimmed().isEmpty()) {
-        cfg.apiKey = aigcApiKeyInput_->text().trimmed().toStdString();
+        cfg.apiKey = aigc::LlmClient::sanitizeApiKey(aigcApiKeyInput_->text()).toStdString();
     }
 
     if (cfg.provider != AigcProvider::PollinationsFreeAI && cfg.apiKey.empty()) {

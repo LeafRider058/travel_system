@@ -142,7 +142,8 @@ QByteArray httpRequestSync(QNetworkAccessManager& mgr,
                            const QNetworkRequest& req,
                            const QByteArray* postBody,
                            int timeoutMs,
-                           QString* errorOut = nullptr) {
+                           QString* errorOut = nullptr,
+                           int* httpStatusOut = nullptr) {
     QEventLoop loop;
     QTimer timer;
     timer.setSingleShot(true);
@@ -156,14 +157,53 @@ QByteArray httpRequestSync(QNetworkAccessManager& mgr,
     timer.start(timeoutMs);
     loop.exec();
 
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (httpStatusOut) *httpStatusOut = status;
+
     QByteArray data;
-    if (reply->error() == QNetworkReply::NoError) {
+    if (reply->error() == QNetworkReply::NoError && (status == 0 || (status >= 200 && status < 300))) {
         data = reply->readAll();
     } else if (errorOut) {
-        *errorOut = reply->errorString() + QStringLiteral(" | ") + QString::fromUtf8(reply->readAll());
+        const QByteArray rawErr = reply->readAll();
+        *errorOut = QStringLiteral("HTTP %1 | %2 | %3")
+                        .arg(status)
+                        .arg(reply->errorString())
+                        .arg(QString::fromUtf8(rawErr.left(320)));
     }
     reply->deleteLater();
     return data;
+}
+
+// 统一解析 AIGC 端点地址：防止切换平台后沿用旧厂商的官方地址（如 Gemini -> 智谱残留 googleapis.com）导致 HTTP 401，
+// 并自动补全缺失的子路径（如 /api/paas/v4 -> /api/paas/v4/videos/generations）
+QString resolveAigcEndpointUrl(const std::string& rawBase,
+                               const QString& defaultFullUrl,
+                               const QString& requiredSuffix) {
+    QString url = QString::fromStdString(rawBase).trimmed();
+    if (url.isEmpty()) return defaultFullUrl;
+
+    if (LlmClient::isOfficialDefaultBaseUrl(url)) {
+        const QString defHost = QUrl(defaultFullUrl).host().toLower();
+        const QString curHost = QUrl(url).host().toLower();
+        if (!defHost.isEmpty() && curHost != defHost) {
+            return defaultFullUrl;
+        }
+    }
+    while (url.endsWith(QLatin1Char('/'))) url.chop(1);
+    if (!requiredSuffix.isEmpty() && !url.endsWith(requiredSuffix)) {
+        // 若用户传入的是另一类子路径（如 /chat/completions 或 /images/generations），先裁掉再拼目标子路径
+        for (const QString& other : {QStringLiteral("/chat/completions"),
+                                     QStringLiteral("/images/generations"),
+                                     QStringLiteral("/videos/generations"),
+                                     QStringLiteral("/models")}) {
+            if (url.endsWith(other)) {
+                url.chop(other.size());
+                break;
+            }
+        }
+        url += requiredSuffix;
+    }
+    return url;
 }
 
 bool downloadImageToFile(QNetworkAccessManager& mgr,
@@ -425,37 +465,29 @@ bool generateFrameViaOpenAiImageApi(QNetworkAccessManager& mgr,
                                     const StoryboardFrame& frame,
                                     const QString& cachePath,
                                     QString* errOut) {
-    QString url = QString::fromStdString(cfg.apiBaseUrl).trimmed();
-    if (url.isEmpty()) {
-        if (cfg.provider == AigcProvider::SiliconFlowFlux) {
-            url = QStringLiteral("https://api.siliconflow.cn/v1/images/generations");
-        } else if (cfg.provider == AigcProvider::ZhipuCogView) {
-            url = QStringLiteral("https://open.bigmodel.cn/api/paas/v4/images/generations");
-        } else if (cfg.provider == AigcProvider::VolcengineSeedream) {
-            url = QStringLiteral("https://ark.cn-beijing.volces.com/api/v3/images/generations");
-        } else {
-            url = QStringLiteral("https://api.openai.com/v1/images/generations");
-        }
+    const QString key = LlmClient::sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    QString defUrl;
+    if (cfg.provider == AigcProvider::SiliconFlowFlux) {
+        defUrl = QStringLiteral("https://api.siliconflow.cn/v1/images/generations");
+    } else if (cfg.provider == AigcProvider::ZhipuCogView) {
+        defUrl = QStringLiteral("https://open.bigmodel.cn/api/paas/v4/images/generations");
+    } else if (cfg.provider == AigcProvider::VolcengineSeedream) {
+        defUrl = QStringLiteral("https://ark.cn-beijing.volces.com/api/v3/images/generations");
     } else {
-        while (url.endsWith(QLatin1Char('/'))) url.chop(1);
-        if (!url.endsWith(QStringLiteral("/images/generations"))) {
-            const bool hasVer = url.endsWith(QStringLiteral("/v1")) || url.endsWith(QStringLiteral("/v2")) ||
-                                url.endsWith(QStringLiteral("/v3")) || url.endsWith(QStringLiteral("/v4"));
-            url += hasVer ? QStringLiteral("/images/generations")
-                          : QStringLiteral("/v1/images/generations");
-        }
+        defUrl = QStringLiteral("https://api.openai.com/v1/images/generations");
     }
+    QString url = resolveAigcEndpointUrl(cfg.apiBaseUrl, defUrl, QStringLiteral("/images/generations"));
     QString model = QString::fromStdString(cfg.modelName).trimmed();
     if (model.isEmpty()) {
         if (cfg.provider == AigcProvider::SiliconFlowFlux) model = QStringLiteral("black-forest-labs/FLUX.1-schnell");
-        else if (cfg.provider == AigcProvider::ZhipuCogView) model = QStringLiteral("cogview-4-250304");
+        else if (cfg.provider == AigcProvider::ZhipuCogView) model = QStringLiteral("cogview-3-flash");
         else if (cfg.provider == AigcProvider::VolcengineSeedream) model = QStringLiteral("doubao-seedream-3-0-t2i-250415");
         else model = QStringLiteral("dall-e-3");
     }
 
     QNetworkRequest req{QUrl(url)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    req.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(cfg.apiKey));
+    req.setRawHeader("Authorization", QByteArray("Bearer ") + key.toUtf8());
 
     QJsonObject body;
     body["model"] = model;
@@ -472,7 +504,15 @@ bool generateFrameViaOpenAiImageApi(QNetworkAccessManager& mgr,
     }
 
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    QByteArray resp = httpRequestSync(mgr, req, &payload, 35000, errOut);
+    int status = 0;
+    QByteArray resp = httpRequestSync(mgr, req, &payload, 35000, errOut, &status);
+    if (resp.isEmpty() && status == 401 && cfg.provider == AigcProvider::ZhipuCogView) {
+        const QString jwt = LlmClient::buildZhipuJwtToken(key);
+        if (!jwt.isEmpty()) {
+            req.setRawHeader("Authorization", QByteArray("Bearer ") + jwt.toUtf8());
+            resp = httpRequestSync(mgr, req, &payload, 35000, errOut, &status);
+        }
+    }
     if (resp.isEmpty()) return false;
 
     QJsonObject obj = QJsonDocument::fromJson(resp).object();
@@ -556,49 +596,80 @@ QString generateRealVideoViaZhipuCogVideoX(QNetworkAccessManager& mgr,
                                            const QString& mp4SavePath,
                                            AigcAnimator::ProgressCallback onProgress,
                                            QString* errOut) {
-    const QString url = cfg.apiBaseUrl.empty()
-                            ? QStringLiteral("https://open.bigmodel.cn/api/paas/v4/videos/generations")
-                            : QString::fromStdString(cfg.apiBaseUrl);
+    const QString key = LlmClient::sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    const QString defUrl = QStringLiteral("https://open.bigmodel.cn/api/paas/v4/videos/generations");
+    const QString url = resolveAigcEndpointUrl(cfg.apiBaseUrl, defUrl, QStringLiteral("/videos/generations"));
     const QString model = cfg.modelName.empty() ? QStringLiteral("cogvideox-flash")
-                                                : QString::fromStdString(cfg.modelName);
-
-    QNetworkRequest req{QUrl(url)};
-    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    req.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(cfg.apiKey));
+                                                : QString::fromStdString(cfg.modelName).trimmed();
 
     QJsonObject body;
     body["model"] = model;
     body["prompt"] = QString::fromStdString(prompt);
     body["quality"] = "speed";
-    body["with_audio"] = false;
-    body["size"] = "1280x720";
+    body["with_audio"] = true;
+    body["fps"] = 30;
+    if (model != QStringLiteral("cogvideox-flash")) {
+        body["size"] = "1920x1080";
+    }
 
-    if (onProgress) onProgress(1, 5, QStringLiteral("已提交智谱 CogVideoX 真视频生成任务..."));
+    if (onProgress) {
+        onProgress(1, 5, QStringLiteral("已提交智谱 CogVideoX 真视频生成任务..."));
+        QCoreApplication::processEvents();
+    }
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    QByteArray submitResp = httpRequestSync(mgr, req, &payload, 20000, errOut);
-    QString taskId = QJsonDocument::fromJson(submitResp).object()["id"].toString();
-    if (taskId.isEmpty()) return QString();
 
-    const QString pollUrl = QStringLiteral("https://open.bigmodel.cn/api/paas/v4/async-result/%1").arg(taskId);
-    for (int i = 0; i < 40; ++i) {
+    QString activeToken = key;
+    auto sendPost = [&](const QString& tok, int* statusOut) {
+        QNetworkRequest req{QUrl(url)};
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + tok.toUtf8());
+        return httpRequestSync(mgr, req, &payload, 20000, errOut, statusOut);
+    };
+
+    int status = 0;
+    QByteArray submitResp = sendPost(activeToken, &status);
+    if (submitResp.isEmpty() && status == 401) {
+        const QString jwt = LlmClient::buildZhipuJwtToken(key);
+        if (!jwt.isEmpty()) {
+            activeToken = jwt;
+            submitResp = sendPost(activeToken, &status);
+        }
+    }
+    QString taskId = QJsonDocument::fromJson(submitResp).object()["id"].toString();
+    if (taskId.isEmpty()) {
+        if (errOut && errOut->isEmpty()) {
+            *errOut = QStringLiteral("HTTP %1 | %2").arg(status).arg(QString::fromUtf8(submitResp.left(260)));
+        }
+        return QString();
+    }
+
+    QString pollBase = url;
+    if (pollBase.endsWith(QStringLiteral("/videos/generations"))) {
+        pollBase.chop(QStringLiteral("/videos/generations").size());
+    }
+    const QString pollUrl = QStringLiteral("%1/async-result/%2").arg(pollBase, taskId);
+    for (int i = 0; i < 45; ++i) {
         if (onProgress) {
-            onProgress(std::min(4, 1 + i / 10), 5,
+            onProgress(std::min(4, 1 + i / 11), 5,
                        QStringLiteral("智谱 CogVideoX 云端渲染真实视频中（%1s）...").arg((i + 1) * 3));
+            QCoreApplication::processEvents();
         }
         QEventLoop waitLoop;
         QTimer::singleShot(3000, &waitLoop, &QEventLoop::quit);
         waitLoop.exec();
 
         QNetworkRequest pollReq{QUrl(pollUrl)};
-        pollReq.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(cfg.apiKey));
-        QByteArray pollResp = httpRequestSync(mgr, pollReq, nullptr, 12000, errOut);
+        pollReq.setRawHeader("Authorization", QByteArray("Bearer ") + activeToken.toUtf8());
+        int pollStatus = 0;
+        QByteArray pollResp = httpRequestSync(mgr, pollReq, nullptr, 12000, errOut, &pollStatus);
         QJsonObject obj = QJsonDocument::fromJson(pollResp).object();
         const QString st = obj["task_status"].toString();
         if (st == QStringLiteral("SUCCESS")) {
             QString videoUrl = obj["video_result"].toArray().first().toObject()["url"].toString();
             if (!videoUrl.isEmpty()) {
                 QNetworkRequest dlReq{QUrl(videoUrl)};
-                QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 45000, errOut);
+                dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+                QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, errOut);
                 QFile out(mp4SavePath);
                 if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
                     out.write(mp4Bytes);
@@ -608,7 +679,7 @@ QString generateRealVideoViaZhipuCogVideoX(QNetworkAccessManager& mgr,
             return QString();
         }
         if (st == QStringLiteral("FAIL")) {
-            if (errOut) *errOut = QString::fromUtf8(pollResp);
+            if (errOut) *errOut = QString::fromUtf8(pollResp.left(260));
             return QString();
         }
     }
@@ -1335,10 +1406,12 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
     }
 
     // 分支 B：真实 AI 视觉关键帧 + 30fps 2.5D 实景物理动效电影合成
+    // （若云端真视频引擎刚因鉴权/网络失败，直接走下方智能降级逻辑并保留精准错误诊断，避免误走无诊断分支）
     int aiSuccessCount = 0;
     bool pollinationsRateLimited = false;
     QImage masterAiImage;
 
+    if (!isCloudVideoProvider(config.provider) || config.apiKey.empty()) {
     for (int i = 0; i < static_cast<int>(res.frames.size()); ++i) {
         auto& frame = res.frames[static_cast<size_t>(i)];
         if (onProgress) {
@@ -1413,6 +1486,7 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
             }
         }
     }
+    }
 
     // 智能降级：若云端生图/生视频接口因配额（如 Gemini 免费档 HTTP 429 limit: 0）失败且未产出实图，
     // 自动切至免 Key 实时扩散引擎（优先复用本地高清实图缓存），确保用户仍可立即观看完整 AI 实景物理电影！
@@ -1468,11 +1542,15 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
         if (aiSuccessCount > 0) {
             res.usedRemoteAi = true;
             if (usedAutoFallback) {
+                const bool isAuth = res.errorMessage.find("401") != std::string::npos ||
+                                    res.errorMessage.find("403") != std::string::npos ||
+                                    res.errorMessage.find("Unauthorized") != std::string::npos;
                 const bool isQuota = res.errorMessage.find("429") != std::string::npos ||
                                      res.errorMessage.find("RESOURCE_EXHAUSTED") != std::string::npos;
                 res.providerSummary =
-                    (isQuota ? "当前 Key 免费档配额不足(HTTP 429)，已自动启用免Key AI实景 + 30fps 2.5D物理电影（"
-                             : "云端接口暂不可用，已自动切换免Key AI实景 + 30fps 2.5D物理电影（") +
+                    (isAuth ? "云端鉴权失败(HTTP 401/403，请核对是否为标准通用Key，悬停看详情)，已自动切至免Key AI实景电影（"
+                            : (isQuota ? "当前 Key 免费档配额不足(HTTP 429)，已自动启用免Key AI实景 + 30fps 2.5D物理电影（"
+                                       : "云端接口暂不可用，已自动切换免Key AI实景 + 30fps 2.5D物理电影（")) +
                     std::to_string(aiSuccessCount) + "/4 幕实图）";
             } else if (config.provider == AigcProvider::GeminiNativeImage && !config.apiKey.empty()) {
                 res.providerSummary = "Google Gemini 原生AI画面 + 30fps 2.5D 实景物理电影（" +

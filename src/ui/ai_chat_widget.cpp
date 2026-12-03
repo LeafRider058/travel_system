@@ -292,7 +292,7 @@ void AiChatWidget::setupUi() {
     connect(sendBtn_, &QPushButton::clicked, this, &AiChatWidget::onSendMessage);
     connect(promptInput_, &QLineEdit::returnPressed, this, &AiChatWidget::onSendMessage);
 
-    // 智能识别：粘贴 API Key 或修改接口地址时自动切换对应大模型厂商
+    // 智能识别：粘贴 API Key 或修改接口地址时自动切换对应大模型厂商，并自动同步对应官方接口地址（绝不残留旧厂商 URL！）
     auto smartDetectChat = [this]() {
         ChatProvider detected = ChatProvider::GoogleGemini;
         QString reason;
@@ -304,7 +304,8 @@ void AiChatWidget::setupUi() {
                 modelCombo_->clear();
                 modelCombo_->addItems(aigc::LlmClient::presetModels(detected));
                 modelCombo_->setCurrentText(aigc::LlmClient::defaultModel(detected));
-                if (baseUrlInput_->text().trimmed().isEmpty()) {
+                if (aigc::LlmClient::isOfficialDefaultBaseUrl(baseUrlInput_->text())) {
+                    const QSignalBlocker ub(baseUrlInput_);
                     baseUrlInput_->setText(aigc::LlmClient::defaultBaseUrl(detected));
                 }
             }
@@ -1013,13 +1014,21 @@ void AiChatWidget::onSendMessage() {
         errRec.badgeText = QStringLiteral("接口调用诊断 · %1").arg(reply.usedModel);
         errRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
         errRec.isQuotaZero = isQuotaZero;
+        const bool isAuth401 = (reply.httpStatus == 401) ||
+                               reply.errorMessage.contains(QStringLiteral("HTTP 401"));
         errRec.content = isQuotaZero
             ? QStringLiteral("**已成功连通服务器**，但模型 `%1` 在当前账号 Free Tier 免费额度为 0（仅付费可用）或已达频控上限。\n\n"
                              "原始返回：%2\n\n"
                              "**建议：** 点击下方绿色按钮一键切换至免费额度友好的 `gemini-3.5-flash-lite` 后重试。")
                   .arg(reply.usedModel, reply.errorMessage)
-            : QStringLiteral("%1\n\n建议点右上角 **「⚙ 接口与密钥」** 检查 API Key、模型名或代理 Base URL。")
-                  .arg(reply.errorMessage);
+            : (isAuth401 && cfg.provider == ChatProvider::ZhipuGlm
+                   ? QStringLiteral("%1\n\n**智谱 HTTP 401 排查清单：**\n"
+                                    "- ① 请确认使用 **智谱开放平台标准「通用 API Key」**（若购买的是「编程套餐 Coding Plan」专属 Key，需在接口地址填 `https://open.bigmodel.cn/api/coding/paas/v4`）；\n"
+                                    "- ② 请确认账号已完成实名认证且该 Key 未在控制台删除/停用；\n"
+                                    "- ③ 粘贴 Key 时无需手动加 `Bearer `，程序已自动清洗空格与签发鉴权。")
+                         .arg(reply.errorMessage)
+                   : QStringLiteral("%1\n\n建议点右上角 **「⚙ 接口与密钥」** 检查 API Key、模型名或代理 Base URL。")
+                         .arg(reply.errorMessage));
         sess.bubbles.push_back(errRec);
         appendBubbleWidget(errRec);
     }

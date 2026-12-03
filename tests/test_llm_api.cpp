@@ -169,7 +169,22 @@ static void testSmartProviderDetection() {
     assert(LlmClient::detectAigcProvider("", "", &ap, &why) &&
            ap == AigcProvider::PollinationsFreeAI);
     assert(!LlmClient::presetAigcModels(AigcProvider::GeminiNativeImage).isEmpty());
-    std::cout << "[PASS] Smart Chat & AIGC provider auto-detection\n";
+
+    // 密钥清洗（去 Bearer、空格、零宽字符、引号）与智谱 JWT 签发校验
+    const QString dirtyZhipu = QString::fromUtf8(" \"Bearer 0123456789abcdef0123456789abcdef.AbCdEfGhIjKlMnOp\xE2\x80\x8B\" \n");
+    const QString cleanZhipu = LlmClient::sanitizeApiKey(dirtyZhipu);
+    assert(cleanZhipu == "0123456789abcdef0123456789abcdef.AbCdEfGhIjKlMnOp");
+    const QString jwt = LlmClient::buildZhipuJwtToken(cleanZhipu);
+    assert(jwt.split('.').size() == 3);
+
+    // 关键回归测试：当输入框残留旧的 Gemini 官方地址时，粘贴新智谱 Key 必须准确切换至智谱（防止发错域名引发 HTTP 401！）
+    assert(LlmClient::detectChatProvider(cleanZhipu, "https://generativelanguage.googleapis.com", &cp, &why) &&
+           cp == ChatProvider::ZhipuGlm);
+    assert(LlmClient::detectAigcProvider(cleanZhipu, "https://generativelanguage.googleapis.com", &ap, &why) &&
+           ap == AigcProvider::ZhipuCogVideoX);
+    assert(LlmClient::isOfficialDefaultBaseUrl("https://generativelanguage.googleapis.com"));
+    assert(!LlmClient::isOfficialDefaultBaseUrl("https://my-custom-relay.example.com/v1"));
+    std::cout << "[PASS] Smart Chat & AIGC provider auto-detection & Zhipu auth regression tests\n";
 }
 
 int main(int argc, char** argv) {

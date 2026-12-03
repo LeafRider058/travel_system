@@ -45,6 +45,11 @@ public:
     static bool providerRequiresApiKey(ChatProvider provider);
     static std::vector<ChatProvider> allChatProviders();
 
+    // 密钥清洗（去除首尾空白、误粘贴的 Bearer 前缀、引号及零宽不可见字符）与官方地址判定
+    static QString sanitizeApiKey(const QString& raw);
+    static bool isOfficialDefaultBaseUrl(const QString& url);
+    static QString buildZhipuJwtToken(const QString& apiKey);
+
     // 智能识别 API Key / Base URL 对应的对话与 AIGC 视觉引擎
     static bool detectChatProvider(const QString& apiKey,
                                    const QString& baseUrl,

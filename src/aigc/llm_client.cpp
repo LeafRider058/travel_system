@@ -1,5 +1,7 @@
 #include "aigc/llm_client.h"
 
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -8,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageAuthenticationCode>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -177,11 +180,82 @@ bool LlmClient::providerRequiresApiKey(ChatProvider provider) {
     return provider != ChatProvider::OllamaLocal;
 }
 
+QString LlmClient::sanitizeApiKey(const QString& raw) {
+    QString s = raw.trimmed();
+    // 清除浏览器复制常见的不可见零宽字符、BOM、换行与全角空格
+    static const QRegularExpression kInvisibleRe(QStringLiteral("[\\r\\n\\t\\x{200B}\\x{200C}\\x{200D}\\x{FEFF}\\x{3000}]"));
+    s.remove(kInvisibleRe);
+    s = s.trimmed();
+    if ((s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"'))) ||
+        (s.startsWith(QLatin1Char('\'')) && s.endsWith(QLatin1Char('\'')))) {
+        s = s.mid(1, s.size() - 2).trimmed();
+    }
+    if (s.startsWith(QStringLiteral("Bearer "), Qt::CaseInsensitive)) {
+        s = s.mid(7).trimmed();
+    }
+    return s;
+}
+
+bool LlmClient::isOfficialDefaultBaseUrl(const QString& url) {
+    const QString u = url.trimmed().toLower();
+    if (u.isEmpty()) return true;
+    static const char* kOfficialHosts[] = {
+        "generativelanguage.googleapis.com",
+        "api.anthropic.com",
+        "api.openai.com",
+        "api.deepseek.com",
+        "dashscope.aliyuncs.com",
+        "ark.cn-beijing.volces.com",
+        "api.moonshot.cn",
+        "open.bigmodel.cn",
+        "api.hunyuan.cloud.tencent.com",
+        "qianfan.baidubce.com",
+        "api.minimax.chat",
+        "api.minimaxi.com",
+        "api.lingyiwanwu.com",
+        "api.siliconflow.cn",
+        "api.x.ai",
+        "openrouter.ai",
+        "127.0.0.1:11434",
+        "localhost:11434",
+        "image.pollinations.ai",
+    };
+    for (const char* host : kOfficialHosts) {
+        if (u.contains(QString::fromLatin1(host))) return true;
+    }
+    return false;
+}
+
+QString LlmClient::buildZhipuJwtToken(const QString& apiKey) {
+    const QString clean = sanitizeApiKey(apiKey);
+    const int dot = clean.indexOf(QLatin1Char('.'));
+    if (dot <= 0 || dot >= clean.size() - 1) return QString();
+    const QString id = clean.left(dot);
+    const QString secret = clean.mid(dot + 1);
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 expMs = nowMs + 3600LL * 1000LL;
+
+    const QByteArray headerJson = R"({"alg":"HS256","sign_type":"SIGN"})";
+    QJsonObject payloadObj;
+    payloadObj["api_key"] = id;
+    payloadObj["exp"] = expMs;
+    payloadObj["timestamp"] = nowMs;
+    const QByteArray payloadJson = QJsonDocument(payloadObj).toJson(QJsonDocument::Compact);
+
+    const QByteArray headerB64 = headerJson.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    const QByteArray payloadB64 = payloadJson.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    const QByteArray signingInput = headerB64 + "." + payloadB64;
+    const QByteArray sig = QMessageAuthenticationCode::hash(signingInput, secret.toUtf8(), QCryptographicHash::Sha256);
+    const QByteArray sigB64 = sig.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    return QString::fromLatin1(signingInput + "." + sigB64);
+}
+
 bool LlmClient::detectChatProvider(const QString& apiKey,
                                    const QString& baseUrl,
                                    ChatProvider* outProvider,
                                    QString* outReason) {
-    const QString key = apiKey.trimmed();
+    const QString key = sanitizeApiKey(apiKey);
     const QString url = baseUrl.trimmed().toLower();
 
     auto setRes = [&](ChatProvider p, const QString& why) {
@@ -190,7 +264,35 @@ bool LlmClient::detectChatProvider(const QString& apiKey,
         return true;
     };
 
-    // 1. 优先依据高辨识度官方 URL 精确识别
+    // 1. 若当前 URL 是空或某家官方默认地址（而非第三方自定义中转站），优先依据新粘贴的 API Key 特征识别！
+    //    防止上次保存的 Gemini 官方地址“锁死”后续粘贴的智谱 / Claude / 百度等新密钥。
+    const bool urlIsOfficialOrEmpty = isOfficialDefaultBaseUrl(url);
+    if (!key.isEmpty() && urlIsOfficialOrEmpty) {
+        if (key.startsWith(QStringLiteral("AIza"))) {
+            return setRes(ChatProvider::GoogleGemini, QStringLiteral("根据密钥特征 AIza... 识别为 Google Gemini"));
+        }
+        if (key.startsWith(QStringLiteral("sk-ant-"))) {
+            return setRes(ChatProvider::AnthropicClaude, QStringLiteral("根据密钥特征 sk-ant-... 识别为 Anthropic Claude"));
+        }
+        if (key.startsWith(QStringLiteral("sk-or-"))) {
+            return setRes(ChatProvider::OpenRouter, QStringLiteral("根据密钥特征 sk-or-... 识别为 OpenRouter"));
+        }
+        if (key.startsWith(QStringLiteral("xai-"))) {
+            return setRes(ChatProvider::XaiGrok, QStringLiteral("根据密钥特征 xai-... 识别为 xAI Grok"));
+        }
+        if (key.startsWith(QStringLiteral("bce-v3/"))) {
+            return setRes(ChatProvider::BaiduQianfan, QStringLiteral("根据密钥特征 bce-v3/... 识别为百度千帆 V2"));
+        }
+        static const QRegularExpression kZhipuKeyRe(QStringLiteral("^[0-9a-fA-F]{24,48}\\.[A-Za-z0-9_-]{10,64}$"));
+        if (kZhipuKeyRe.match(key).hasMatch()) {
+            return setRes(ChatProvider::ZhipuGlm, QStringLiteral("根据密钥格式识别为智谱清言 BigModel"));
+        }
+        if (key.startsWith(QStringLiteral("sk-proj-"))) {
+            return setRes(ChatProvider::OpenAI, QStringLiteral("根据密钥特征 sk-proj-... 识别为 OpenAI"));
+        }
+    }
+
+    // 2. 依据官方或中转 URL 精确识别
     if (!url.isEmpty()) {
         if (url.contains("googleapis.com") || url.contains("gemini")) {
             return setRes(ChatProvider::GoogleGemini, QStringLiteral("根据接口地址识别为 Google Gemini 原生 API"));
@@ -241,32 +343,6 @@ bool LlmClient::detectChatProvider(const QString& apiKey,
             return setRes(ChatProvider::OpenAI, QStringLiteral("根据接口地址识别为 OpenAI 官方 API"));
         }
     }
-
-    // 2. 依据高辨识度 API Key 前缀特征识别
-    if (!key.isEmpty()) {
-        if (key.startsWith(QStringLiteral("AIza"))) {
-            return setRes(ChatProvider::GoogleGemini, QStringLiteral("根据密钥特征 AIza... 识别为 Google Gemini"));
-        }
-        if (key.startsWith(QStringLiteral("sk-ant-"))) {
-            return setRes(ChatProvider::AnthropicClaude, QStringLiteral("根据密钥特征 sk-ant-... 识别为 Anthropic Claude"));
-        }
-        if (key.startsWith(QStringLiteral("sk-or-"))) {
-            return setRes(ChatProvider::OpenRouter, QStringLiteral("根据密钥特征 sk-or-... 识别为 OpenRouter"));
-        }
-        if (key.startsWith(QStringLiteral("xai-"))) {
-            return setRes(ChatProvider::XaiGrok, QStringLiteral("根据密钥特征 xai-... 识别为 xAI Grok"));
-        }
-        if (key.startsWith(QStringLiteral("bce-v3/"))) {
-            return setRes(ChatProvider::BaiduQianfan, QStringLiteral("根据密钥特征 bce-v3/... 识别为百度千帆 V2"));
-        }
-        static const QRegularExpression kZhipuKeyRe(QStringLiteral("^[0-9a-fA-F]{24,40}\\.[A-Za-z0-9_-]{10,32}$"));
-        if (kZhipuKeyRe.match(key).hasMatch()) {
-            return setRes(ChatProvider::ZhipuGlm, QStringLiteral("根据密钥格式识别为智谱清言 BigModel"));
-        }
-        if (key.startsWith(QStringLiteral("sk-proj-"))) {
-            return setRes(ChatProvider::OpenAI, QStringLiteral("根据密钥特征 sk-proj-... 识别为 OpenAI"));
-        }
-    }
     return false;
 }
 
@@ -274,7 +350,7 @@ bool LlmClient::detectAigcProvider(const QString& apiKey,
                                    const QString& baseUrl,
                                    AigcProvider* outProvider,
                                    QString* outReason) {
-    const QString key = apiKey.trimmed();
+    const QString key = sanitizeApiKey(apiKey);
     const QString url = baseUrl.trimmed().toLower();
     auto setRes = [&](AigcProvider p, const QString& why) {
         if (outProvider) *outProvider = p;
@@ -285,14 +361,34 @@ bool LlmClient::detectAigcProvider(const QString& apiKey,
     if (key.isEmpty() && url.isEmpty()) {
         return setRes(AigcProvider::PollinationsFreeAI, QStringLiteral("未填密钥，自动选用免 Key 实时扩散生图"));
     }
-    if (url.contains("googleapis.com") || url.contains("gemini") || key.startsWith(QStringLiteral("AIza"))) {
-        return setRes(AigcProvider::GeminiNativeImage, QStringLiteral("智能识别：Google Gemini 原生图像生成接口"));
+
+    // 1. 优先识别高辨识度 API Key（当 URL 为空或官方默认地址时，绝不被历史残留的 Gemini/OpenAI 地址拦截！）
+    const bool urlIsOfficialOrEmpty = isOfficialDefaultBaseUrl(url);
+    static const QRegularExpression kZhipuKeyRe(QStringLiteral("^[0-9a-fA-F]{24,48}\\.[A-Za-z0-9_-]{10,64}$"));
+    if (!key.isEmpty() && urlIsOfficialOrEmpty) {
+        if (kZhipuKeyRe.match(key).hasMatch()) {
+            if (url.contains("bigmodel.cn") && url.contains("images")) {
+                return setRes(AigcProvider::ZhipuCogView, QStringLiteral("智能识别：智谱 CogView 生图接口"));
+            }
+            return setRes(AigcProvider::ZhipuCogVideoX, QStringLiteral("智能识别：智谱 CogVideoX-Flash 真 AI 视频 MP4（免费）"));
+        }
+        if (key.startsWith(QStringLiteral("AIza"))) {
+            return setRes(AigcProvider::GeminiNativeImage, QStringLiteral("智能识别：Google Gemini 原生图像生成接口"));
+        }
+        if (key.startsWith(QStringLiteral("sk-proj-"))) {
+            return setRes(AigcProvider::OpenAICompatible, QStringLiteral("智能识别：OpenAI 图像生成接口"));
+        }
     }
+
+    // 2. 依据接口 URL 识别
     if (url.contains("bigmodel.cn")) {
         if (url.contains("images")) {
             return setRes(AigcProvider::ZhipuCogView, QStringLiteral("智能识别：智谱 CogView 生图接口"));
         }
         return setRes(AigcProvider::ZhipuCogVideoX, QStringLiteral("智能识别：智谱 CogVideoX 真 AI 视频 MP4（免费）"));
+    }
+    if (url.contains("googleapis.com") || url.contains("gemini")) {
+        return setRes(AigcProvider::GeminiNativeImage, QStringLiteral("智能识别：Google Gemini 原生图像生成接口"));
     }
     if (url.contains("dashscope.aliyuncs.com")) {
         if (url.contains("video")) {
@@ -312,11 +408,7 @@ bool LlmClient::detectAigcProvider(const QString& apiKey,
         }
         return setRes(AigcProvider::SiliconFlowFlux, QStringLiteral("智能识别：硅基流动 FLUX 生图接口"));
     }
-    static const QRegularExpression kZhipuKeyRe(QStringLiteral("^[0-9a-fA-F]{24,40}\\.[A-Za-z0-9_-]{10,32}$"));
-    if (kZhipuKeyRe.match(key).hasMatch()) {
-        return setRes(AigcProvider::ZhipuCogVideoX, QStringLiteral("根据密钥格式识别为智谱 BigModel（支持 CogVideoX / CogView）"));
-    }
-    if (url.contains("openai.com") || key.startsWith(QStringLiteral("sk-proj-")) || !url.isEmpty()) {
+    if (url.contains("openai.com") || !url.isEmpty()) {
         return setRes(AigcProvider::OpenAICompatible, QStringLiteral("智能识别：OpenAI / 兼容中转生图接口"));
     }
     return false;
@@ -401,14 +493,27 @@ ModelListResult LlmClient::listAigcModels(AigcProvider provider,
         out.message = QStringLiteral("Pollinations 免费扩散引擎已就绪（免 Key 直连）");
         return out;
     }
-    const QString key = apiKey.trimmed();
+    const QString key = sanitizeApiKey(apiKey);
     if (key.isEmpty()) {
         out.message = QStringLiteral("请先填入 API Key 再拉取在线视觉模型列表");
         return out;
     }
 
+    // 防止残留的其他厂商官方默认地址（例如从 Gemini 切到智谱时留下的 googleapis.com）导致发错域名引发 HTTP 401！
+    const QString defUrl = defaultAigcBaseUrl(provider);
+    QString effectiveBase = baseUrl.trimmed();
+    if (effectiveBase.isEmpty()) {
+        effectiveBase = defUrl;
+    } else if (isOfficialDefaultBaseUrl(effectiveBase)) {
+        const QString defHost = QUrl(defUrl).host().toLower();
+        const QString effHost = QUrl(effectiveBase).host().toLower();
+        if (!defHost.isEmpty() && effHost != defHost) {
+            effectiveBase = defUrl;
+        }
+    }
+
     if (provider == AigcProvider::GeminiNativeImage) {
-        const QString url = buildGeminiModelsUrl(baseUrl.isEmpty() ? defaultAigcBaseUrl(provider) : baseUrl);
+        const QString url = buildGeminiModelsUrl(effectiveBase);
         QNetworkRequest req{QUrl(url)};
         req.setRawHeader("x-goog-api-key", key.toUtf8());
         HttpResult hr = runHttpSync(req, nullptr, 15000);
@@ -443,23 +548,69 @@ ModelListResult LlmClient::listAigcModels(AigcProvider provider,
     }
 
     // 其余 OpenAI 兼容视觉接口尝试 GET /models 并筛选图像/视频模型
-    QString cleanBase = trimTrailingSlash(baseUrl.isEmpty() ? defaultAigcBaseUrl(provider) : baseUrl);
+    QString cleanBase = trimTrailingSlash(effectiveBase);
     for (const QString& suffix : {QStringLiteral("/images/generations"),
                                   QStringLiteral("/videos/generations"),
                                   QStringLiteral("/video/submit"),
                                   QStringLiteral("/contents/generations/tasks")}) {
         if (cleanBase.endsWith(suffix)) cleanBase.chop(suffix.size());
     }
+    const bool isZhipu = (provider == AigcProvider::ZhipuCogVideoX || provider == AigcProvider::ZhipuCogView);
     const QString url = buildOpenAiModelsUrl(cleanBase);
-    QNetworkRequest req{QUrl(url)};
-    req.setRawHeader("Authorization", QByteArray("Bearer ") + key.toUtf8());
-    HttpResult hr = runHttpSync(req, nullptr, 15000);
+    auto doModelsReq = [&](const QString& token) {
+        QNetworkRequest req{QUrl(url)};
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+        return runHttpSync(req, nullptr, 15000);
+    };
+    HttpResult hr = doModelsReq(key);
+    if (!hr.ok && hr.httpStatus == 401 && isZhipu) {
+        const QString jwt = buildZhipuJwtToken(key);
+        if (!jwt.isEmpty()) hr = doModelsReq(jwt);
+    }
+    // 智谱部分账号/免费档不支持 /models 枚举，回退用极轻量 glm-4-flash 对话探测验证密钥有效性
+    if (!hr.ok && isZhipu) {
+        const QString chatUrl = buildOpenAiChatUrl(cleanBase);
+        auto doPing = [&](const QString& token) {
+            QNetworkRequest preq{QUrl(chatUrl)};
+            preq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            preq.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+            QJsonObject msg;
+            msg["role"] = "user";
+            msg["content"] = "hi";
+            QJsonObject pb;
+            pb["model"] = "glm-4-flash";
+            pb["messages"] = QJsonArray{msg};
+            pb["max_tokens"] = 1;
+            QByteArray pl = QJsonDocument(pb).toJson(QJsonDocument::Compact);
+            return runHttpSync(preq, &pl, 15000);
+        };
+        HttpResult pr = doPing(key);
+        if (!pr.ok && pr.httpStatus == 401) {
+            const QString jwt = buildZhipuJwtToken(key);
+            if (!jwt.isEmpty()) pr = doPing(jwt);
+        }
+        if (pr.ok) {
+            out.ok = true;
+            out.httpStatus = pr.httpStatus;
+            out.elapsedMs = pr.elapsedMs;
+            out.models = presetAigcModels(provider);
+            out.message = QStringLiteral("智谱 BigModel 密钥验证通过（%1 ms），已载入官方视觉模型（含免费 cogvideox-flash / cogview-3-flash）")
+                              .arg(pr.elapsedMs);
+            return out;
+        }
+        hr = pr;
+    }
+
     out.httpStatus = hr.httpStatus;
     out.elapsedMs = hr.elapsedMs;
     if (!hr.ok) {
-        // 部分厂商（如通义万相异步接口）不提供 /models，回退为官方预置视觉模型列表并提示
         out.models = presetAigcModels(provider);
-        out.message = QStringLiteral("该平台未开放 /models 枚举（%1），已载入官方视觉模型清单").arg(hr.errorText);
+        if (hr.httpStatus == 401 && isZhipu) {
+            out.message = QStringLiteral("智谱鉴权失败（%1）· 请检查：① Key 是否为智谱开放平台标准「通用 API Key」（编程套餐 Key 需改接口地址为 /api/coding/paas/v4 且不支持视频）；② 账号是否已实名且 Key 未删除")
+                              .arg(hr.errorText);
+        } else {
+            out.message = QStringLiteral("该平台未开放 /models 枚举（%1），已载入官方视觉模型清单").arg(hr.errorText);
+        }
         return out;
     }
     QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["data"].toArray();
@@ -474,12 +625,12 @@ ModelListResult LlmClient::listAigcModels(AigcProvider provider,
             visual.append(id);
         }
     }
-    out.models = visual + presetAigcModels(provider);
+    out.models = presetAigcModels(provider) + visual;
     out.models.removeDuplicates();
     out.ok = true;
-    out.message = QStringLiteral("接口连通（%1 ms），已拉取 %2 个视觉生成模型")
+    out.message = QStringLiteral("接口连通（%1 ms），已载入 %2 个视觉生成模型")
                       .arg(hr.elapsedMs)
-                      .arg(visual.size());
+                      .arg(out.models.size());
     return out;
 }
 
@@ -949,11 +1100,20 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
                           const QString& systemPrompt,
                           const std::vector<ChatMessage>& history) {
     ChatReply out;
-    const QString apiKey = QString::fromStdString(cfg.apiKey).trimmed();
+    const QString apiKey = sanitizeApiKey(QString::fromStdString(cfg.apiKey));
     const QString model = cfg.modelName.empty() ? defaultModel(cfg.provider)
                                                 : QString::fromStdString(cfg.modelName).trimmed();
-    const QString baseUrl = cfg.apiBaseUrl.empty() ? defaultBaseUrl(cfg.provider)
-                                                   : QString::fromStdString(cfg.apiBaseUrl).trimmed();
+    const QString defBase = defaultBaseUrl(cfg.provider);
+    QString baseUrl = cfg.apiBaseUrl.empty() ? defBase
+                                             : QString::fromStdString(cfg.apiBaseUrl).trimmed();
+    // 防止跨厂商切换时误传旧厂商的官方地址导致 HTTP 401
+    if (cfg.provider != ChatProvider::OpenAICompatible && isOfficialDefaultBaseUrl(baseUrl)) {
+        const QString defHost = QUrl(defBase).host().toLower();
+        const QString curHost = QUrl(baseUrl).host().toLower();
+        if (!defHost.isEmpty() && curHost != defHost) {
+            baseUrl = defBase;
+        }
+    }
     out.usedModel = model;
 
     if (providerRequiresApiKey(cfg.provider) && apiKey.isEmpty()) {
@@ -1074,6 +1234,14 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
 
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
     HttpResult hr = runHttpSync(req, &payload, 45000);
+    // 智谱 BigModel 兼容自动重试：若直传 Key 遇 401，自动使用标准 HS256 JWT (sign_type=SIGN) 重试一次
+    if (!hr.ok && hr.httpStatus == 401 && cfg.provider == ChatProvider::ZhipuGlm) {
+        const QString jwt = buildZhipuJwtToken(apiKey);
+        if (!jwt.isEmpty()) {
+            req.setRawHeader("Authorization", QByteArray("Bearer ") + jwt.toUtf8());
+            hr = runHttpSync(req, &payload, 45000);
+        }
+    }
     out.httpStatus = hr.httpStatus;
     out.elapsedMs = hr.elapsedMs;
     if (!hr.ok) {
@@ -1086,9 +1254,17 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
 
 ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig& cfg) {
     ModelListResult out;
-    const QString apiKey = QString::fromStdString(cfg.apiKey).trimmed();
-    const QString baseUrl = cfg.apiBaseUrl.empty() ? defaultBaseUrl(cfg.provider)
-                                                   : QString::fromStdString(cfg.apiBaseUrl).trimmed();
+    const QString apiKey = sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    const QString defBase = defaultBaseUrl(cfg.provider);
+    QString baseUrl = cfg.apiBaseUrl.empty() ? defBase
+                                             : QString::fromStdString(cfg.apiBaseUrl).trimmed();
+    if (cfg.provider != ChatProvider::OpenAICompatible && isOfficialDefaultBaseUrl(baseUrl)) {
+        const QString defHost = QUrl(defBase).host().toLower();
+        const QString curHost = QUrl(baseUrl).host().toLower();
+        if (!defHost.isEmpty() && curHost != defHost) {
+            baseUrl = defBase;
+        }
+    }
     if (providerRequiresApiKey(cfg.provider) && apiKey.isEmpty()) {
         out.message = QStringLiteral("请先输入 API Key 再测试连接（本地 Ollama 无需 Key）");
         return out;
@@ -1178,15 +1354,67 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
     }
 
     const QString url = buildOpenAiModelsUrl(baseUrl);
-    QNetworkRequest req{QUrl(url)};
     const QString bearer = apiKey.isEmpty() ? QStringLiteral("ollama") : apiKey;
-    req.setRawHeader("Authorization", QByteArray("Bearer ") + bearer.toUtf8());
-    HttpResult hr = runHttpSync(req, nullptr, 15000);
+    auto doModelsGet = [&](const QString& tok) {
+        QNetworkRequest req{QUrl(url)};
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + tok.toUtf8());
+        return runHttpSync(req, nullptr, 15000);
+    };
+    HttpResult hr = doModelsGet(bearer);
+    if (!hr.ok && hr.httpStatus == 401 && cfg.provider == ChatProvider::ZhipuGlm) {
+        const QString jwt = buildZhipuJwtToken(apiKey);
+        if (!jwt.isEmpty()) hr = doModelsGet(jwt);
+    }
+    // 智谱 /models 接口可能未对所有套餐开放：自动回退一次极轻量 chat/completions 探活验证密钥
+    if (!hr.ok && cfg.provider == ChatProvider::ZhipuGlm) {
+        const QString chatUrl = buildOpenAiChatUrl(baseUrl);
+        const QString probeModel = cfg.modelName.empty() ? QStringLiteral("glm-4-flash")
+                                                         : QString::fromStdString(cfg.modelName).trimmed();
+        auto doZhipuPing = [&](const QString& tok) {
+            QNetworkRequest preq{QUrl(chatUrl)};
+            preq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            preq.setRawHeader("Authorization", QByteArray("Bearer ") + tok.toUtf8());
+            QJsonObject msg;
+            msg["role"] = "user";
+            msg["content"] = "hi";
+            QJsonObject pb;
+            pb["model"] = probeModel;
+            pb["messages"] = QJsonArray{msg};
+            pb["max_tokens"] = 1;
+            QByteArray pl = QJsonDocument(pb).toJson(QJsonDocument::Compact);
+            return runHttpSync(preq, &pl, 15000);
+        };
+        HttpResult pr = doZhipuPing(apiKey);
+        if (!pr.ok && pr.httpStatus == 401) {
+            const QString jwt = buildZhipuJwtToken(apiKey);
+            if (!jwt.isEmpty()) pr = doZhipuPing(jwt);
+        }
+        if (pr.ok) {
+            out.ok = true;
+            out.httpStatus = pr.httpStatus;
+            out.elapsedMs = pr.elapsedMs;
+            out.models = presetModels(ChatProvider::ZhipuGlm);
+            out.message = QStringLiteral("智谱清言 · GLM 连接成功（%1 ms），已载入官方对话模型清单（含免费 glm-4-flash）")
+                              .arg(pr.elapsedMs);
+            return out;
+        }
+        hr = pr;
+    }
+
     out.httpStatus = hr.httpStatus;
     out.elapsedMs = hr.elapsedMs;
     if (!hr.ok) {
-        out.message = hr.errorText;
+        if (hr.httpStatus == 401 && cfg.provider == ChatProvider::ZhipuGlm) {
+            out.message = QStringLiteral("%1 · 请确认：若为智谱「编程套餐 Coding Plan」密钥，请将接口地址改为 https://open.bigmodel.cn/api/coding/paas/v4；若为标准 Key 请核对控制台是否已实名且密钥未停用")
+                              .arg(hr.errorText);
+        } else {
+            out.message = hr.errorText;
+        }
         return out;
+    }
+    if (cfg.provider == ChatProvider::ZhipuGlm) {
+        // 智谱 /models 常省略免费模型 glm-4-flash，先置顶官方常用模型再合并在线列表
+        out.models = presetModels(ChatProvider::ZhipuGlm);
     }
     QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["data"].toArray();
     for (const QJsonValue& mv : arr) {
