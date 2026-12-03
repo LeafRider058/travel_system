@@ -32,6 +32,37 @@
 #include "map_view.h"
 
 namespace {
+
+// 把算法名翻译成用户看得懂的大白话（只影响界面文案，不影响算法本身）
+QString routerFriendlyName(bool useAstar) {
+    return useAstar ? QStringLiteral("A*（朝目标方向优先搜索）")
+                    : QStringLiteral("Dijkstra（从起点一圈圈向外搜索）");
+}
+
+QString tspShortName(ts::TspAlgorithm algo) {
+    switch (algo) {
+        case ts::TspAlgorithm::BranchAndBound:
+            return QStringLiteral("分支限界");
+        case ts::TspAlgorithm::HeldKarp:
+            return QStringLiteral("状压 DP");
+        case ts::TspAlgorithm::NearestNeighbor2Opt:
+            return QStringLiteral("2-opt 近似");
+    }
+    return QStringLiteral("未知");
+}
+
+QString tspFriendlyName(ts::TspAlgorithm algo) {
+    switch (algo) {
+        case ts::TspAlgorithm::BranchAndBound:
+            return QStringLiteral("分支限界（把所有走法列出来，遇到明显更差的就提前放弃）");
+        case ts::TspAlgorithm::HeldKarp:
+            return QStringLiteral("状态压缩 DP（记住走过的点组合，避免重复计算）");
+        case ts::TspAlgorithm::NearestNeighbor2Opt:
+            return QStringLiteral("最近邻 + 2-opt（先去最近的点，再反复调换顺序优化）");
+    }
+    return QStringLiteral("未知算法");
+}
+
 QString fmtTime(double seconds) {
     const int m = static_cast<int>(seconds) / 60;
     const int s = static_cast<int>(seconds) % 60;
@@ -228,21 +259,61 @@ void MainWindow::buildUi() {
     condLayout->addLayout(metricRow);
 
     auto* algoRow = new QHBoxLayout();
+
+    // 找路算法：下拉框只放短语，完整解释放在鼠标悬停提示里
     routerCombo_ = new QComboBox(condBox);
-    routerCombo_->addItem(QStringLiteral("Dijkstra (堆)"), 0);
-    routerCombo_->addItem(QStringLiteral("A* 启发式"), 1);
+    routerCombo_->addItem(QStringLiteral("Dijkstra 全向搜索"), 0);
+    routerCombo_->setItemData(
+        0,
+        QStringLiteral("从起点一圈一圈向外扩散，发现更短的路就更新。\n"
+                       "一定能找到最短路径，但会把很多跟终点无关的路口也查一遍。"),
+        Qt::ToolTipRole);
+    routerCombo_->addItem(QStringLiteral("A* 朝目标搜索"), 1);
+    routerCombo_->setItemData(
+        1,
+        QStringLiteral("在 Dijkstra 基础上，先估一下每个路口离终点还有多远，\n"
+                       "优先往终点方向找。路径一样是最短的，但查的路口更少、更快。"),
+        Qt::ToolTipRole);
+    routerCombo_->setToolTip(QStringLiteral(
+        "选一种找路的方法。\n"
+        "Dijkstra 稳但慢；A* 同样最短，通常快 1.5～3 倍。"));
+
     tspCombo_ = new QComboBox(condBox);
-    tspCombo_->addItem(QStringLiteral("分支限界 TSP"), static_cast<int>(ts::TspAlgorithm::BranchAndBound));
-    tspCombo_->addItem(QStringLiteral("状压 DP TSP"), static_cast<int>(ts::TspAlgorithm::HeldKarp));
-    tspCombo_->addItem(QStringLiteral("2-opt 启发式"), static_cast<int>(ts::TspAlgorithm::NearestNeighbor2Opt));
+    tspCombo_->addItem(QStringLiteral("分支限界 精确"),
+                       static_cast<int>(ts::TspAlgorithm::BranchAndBound));
+    tspCombo_->setItemData(
+        0,
+        QStringLiteral("把所有可能的游览顺序一个个试，发现当前这条已经比已知最好方案更差，\n"
+                       "就不再往下试了。路程最短有保证，但途经点一多会明显变慢。"),
+        Qt::ToolTipRole);
+    tspCombo_->addItem(QStringLiteral("状压 DP 精确"),
+                       static_cast<int>(ts::TspAlgorithm::HeldKarp));
+    tspCombo_->setItemData(
+        1,
+        QStringLiteral("把「已经去过哪些点」压缩成一个二进制数记下来，\n"
+                       "同一批点走过就不再重复算。保证最短，比逐个枚举快，点数多了吃内存。"),
+        Qt::ToolTipRole);
+    tspCombo_->addItem(QStringLiteral("2-opt 近似"),
+                       static_cast<int>(ts::TspAlgorithm::NearestNeighbor2Opt));
+    tspCombo_->setItemData(
+        2,
+        QStringLiteral("先按「每次去最近的点」串成一条路线，再反复交换两段顺序，\n"
+                       "能变短就换。速度极快，适合点很多的情况，但不保证一定最短。"),
+        Qt::ToolTipRole);
+    tspCombo_->setToolTip(QStringLiteral(
+        "选一种排游览顺序的方法。\n"
+        "前两种保证最短；2-opt 不保证，但快几个数量级。"));
+
     algoRow->addWidget(routerCombo_, 1);
     algoRow->addWidget(tspCombo_, 1);
     condLayout->addLayout(algoRow);
 
     auto* cmpBtns = new QHBoxLayout();
-    auto* cmpBtn = new QPushButton(QStringLiteral("对比 Dijkstra / A*"), condBox);
+    auto* cmpBtn = new QPushButton(QStringLiteral("两种算法比一比"), condBox);
+    cmpBtn->setToolTip(QStringLiteral("用同一组起终点各跑一遍，看谁查的路口少、谁更快。"));
     cmpBtn->setProperty("role", QStringLiteral("secondary"));
-    auto* benchBtn = new QPushButton(QStringLiteral("200次压测"), condBox);
+    auto* benchBtn = new QPushButton(QStringLiteral("随机测 200 次"), condBox);
+    benchBtn->setToolTip(QStringLiteral("随机抽 200 组起终点连续测速，结果更稳，可导出 CSV。"));
     benchBtn->setProperty("role", QStringLiteral("secondary"));
     cmpBtns->addWidget(cmpBtn);
     cmpBtns->addWidget(benchBtn);
@@ -736,17 +807,18 @@ void MainWindow::planSingleRoute() {
     updateEtaCard(
         QStringLiteral("单点导航 · %1").arg(QString::fromUtf8(ts::metricName(metric))),
         fmtTime(r.seconds), fmtKm(r.distance),
-        QStringLiteral("%1 · 经停 %2 节点 · 耗时 %3 μs")
-            .arg(useAstar ? QStringLiteral("A* 算法") : QStringLiteral("Dijkstra 算法"))
+        QStringLiteral("%1 · 沿途 %2 个地点 · 用时 %3 μs")
+            .arg(routerFriendlyName(useAstar))
             .arg(r.path.size())
             .arg(r.micros, 0, 'f', 1),
         QStringLiteral("路线：%1 → %2").arg(sName, tName));
     QString detail = QStringLiteral(
                          "单点导航 · %1 → %2\n"
-                         "  优化目标：%3\n"
-                         "  路网距离：%4   预计用时：%5\n"
-                         "  目标函数值：%6   经停节点：%7\n"
-                         "  算法：%8   出堆节点：%9   松弛次数：%10   耗时：%11 μs")
+                         "  规划依据：%3\n"
+                         "  路网距离 %4，预计用时 %5\n"
+                         "  路径评分 %6，沿途经过 %7 个地点\n"
+                         "  算法：%8\n"
+                         "  计算时查看了 %9 个路口，更新 %10 次更短走法，用时 %11 μs")
                          .arg(QString::fromStdString(service_.graph().node(s).name))
                          .arg(QString::fromStdString(service_.graph().node(t).name))
                          .arg(QString::fromUtf8(ts::metricName(metric)))
@@ -754,7 +826,7 @@ void MainWindow::planSingleRoute() {
                          .arg(fmtTime(r.seconds))
                          .arg(r.cost, 0, 'f', 1)
                          .arg(r.path.size())
-                         .arg(useAstar ? QStringLiteral("A*") : QStringLiteral("Dijkstra"))
+                         .arg(routerFriendlyName(useAstar))
                          .arg(r.settled)
                          .arg(r.relaxed)
                          .arg(r.micros, 0, 'f', 1);
@@ -787,25 +859,28 @@ void MainWindow::planRoundTrip() {
     updateEtaCard(
         QStringLiteral("多点回路 · %1").arg(QString::fromUtf8(ts::metricName(metric))),
         fmtTime(plan.totalSeconds), fmtKm(plan.totalDistance),
-        QStringLiteral("%1 · 耗时 %2 μs · %3")
-            .arg(QString::fromUtf8(ts::tspAlgorithmName(algo)))
+        QStringLiteral("%1 · 用时 %2 μs · %3")
+            .arg(tspShortName(algo))
             .arg(plan.tsp.micros, 0, 'f', 1)
-            .arg(plan.tsp.optimal ? QStringLiteral("全局最优") : QStringLiteral("启发式优化")),
+            .arg(plan.tsp.optimal ? QStringLiteral("已确认最短") : QStringLiteral("近似解，不保证最短")),
         QStringLiteral("游览顺序：%1").arg(order));
     log(QStringLiteral(
             "多点回路 · %1\n"
-            "  访问顺序：%2\n"
-            "  目标函数值：%3   总距离：%4   总用时：%5\n"
-            "  算法：%6   搜索结点/改进次数：%7   耗时：%8 μs   是否最优：%9")
+            "  游览顺序：%2\n"
+            "  路径评分 %3，总距离 %4，预计用时 %5\n"
+            "  算法：%6\n"
+            "  共试了 %7 种走法，用时 %8 μs\n"
+            "  结论：%9")
             .arg(QString::fromUtf8(ts::metricName(metric)))
             .arg(order)
             .arg(plan.tsp.cost, 0, 'f', 1)
             .arg(fmtKm(plan.totalDistance))
             .arg(fmtTime(plan.totalSeconds))
-            .arg(QString::fromUtf8(ts::tspAlgorithmName(algo)))
+            .arg(tspFriendlyName(algo))
             .arg(plan.tsp.explored)
             .arg(plan.tsp.micros, 0, 'f', 1)
-            .arg(plan.tsp.optimal ? QStringLiteral("是") : QStringLiteral("否（启发式）")));
+            .arg(plan.tsp.optimal ? QStringLiteral("已确认是最短的走法")
+                                  : QStringLiteral("近似解，不保证最短，但用时极短")));
 }
 
 void MainWindow::runAlgorithmCompare() {
@@ -824,10 +899,10 @@ void MainWindow::runAlgorithmCompare() {
         return;
     }
     log(QStringLiteral(
-            "Dijkstra vs A*（目标：%1）\n"
-            "  Dijkstra：cost=%2  出堆=%3  耗时=%4 μs\n"
-            "  A*      ：cost=%5  出堆=%6  耗时=%7 μs\n"
-            "  一致性：%8   扩展节点减少：%9%%")
+            "两种找路算法比一比（按「%1」）\n"
+            "  Dijkstra（全向搜索）：路径评分 %2，查了 %3 个路口，用时 %4 μs\n"
+            "  A*（朝目标搜索）    ：路径评分 %5，查了 %6 个路口，用时 %7 μs\n"
+            "  结果：两条路%8，A* 少查 %9% 的路口，快 %10 倍")
             .arg(QString::fromUtf8(ts::metricName(metric)))
             .arg(cmp.dijkstra.cost, 0, 'f', 1)
             .arg(cmp.dijkstra.settled)
@@ -835,12 +910,14 @@ void MainWindow::runAlgorithmCompare() {
             .arg(cmp.astar.cost, 0, 'f', 1)
             .arg(cmp.astar.settled)
             .arg(cmp.astar.micros, 0, 'f', 1)
-            .arg(std::fabs(cmp.dijkstra.cost - cmp.astar.cost) < 1e-6 ? QStringLiteral("等价")
-                                                                      : QStringLiteral("不一致"))
+            .arg(std::fabs(cmp.dijkstra.cost - cmp.astar.cost) < 1e-6
+                     ? QStringLiteral("一样长（都找到了最短路径）")
+                     : QStringLiteral("不一样长（说明实现有问题）"))
             .arg(cmp.dijkstra.settled > 0
                      ? (1.0 - static_cast<double>(cmp.astar.settled) / cmp.dijkstra.settled) * 100.0
                      : 0.0,
-                 0, 'f', 1));
+                 0, 'f', 1)
+            .arg(cmp.astar.micros > 0 ? cmp.dijkstra.micros / cmp.astar.micros : 0.0, 0, 'f', 2));
 }
 
 void MainWindow::runDemo() {
@@ -906,10 +983,10 @@ void MainWindow::runBatchBenchmark() {
     const double avgD = td / valid;
     const double avgA = ta / valid;
     log(QStringLiteral(
-            "批量基准（%1 次随机单点查询，最短距离）\n"
-            "  Dijkstra：平均 %2 μs，平均出堆 %3 个节点\n"
-            "  A*      ：平均 %4 μs，平均出堆 %5 个节点\n"
-            "  加速比：%6x")
+            "批量测速（随机 %1 组起终点，按最短距离规划）\n"
+            "  Dijkstra（全向搜索）：平均 %2 μs，平均查 %3 个路口\n"
+            "  A*（朝目标搜索）    ：平均 %4 μs，平均查 %5 个路口\n"
+            "  结论：A* 平均快 %6 倍")
             .arg(valid)
             .arg(avgD, 0, 'f', 2)
             .arg(settledD / valid)
