@@ -1,14 +1,15 @@
 ### 该问题是怎么引起的？
 
-用户在「AI 智游对话」或「AIGC 旅游微电影」中切换至 **智谱开放平台（BigModel）** 时触发 **HTTP 401**：
-1. **残留旧平台官方地址导致发错域名**：当本地 `config/secrets.json` 此前保存了 Gemini 官方地址（`https://generativelanguage.googleapis.com`）时，切换下拉框或粘贴智谱密钥未清空/替换旧官方地址，且识别函数优先按旧 URL 判定，导致智谱 Bearer Key 被发送到 Google 接口或裸 Base URL（缺少 `/videos/generations`）返回 HTTP 401；
-2. **智谱鉴权与 `/models` 兼容性问题**：部分智谱 Key/网关对直传密钥、`/models` 枚举接口或含不可见复制字符（空格、`Bearer `、零宽字符）敏感。
+用户在 AIGC 旅游微电影中接入智谱 `cogvideox-flash` 时界面仅提示模糊的「云端接口暂不可用」：
+1. 跨模块同步配置时可能将旧的对话/生图模型名（如 `gemini-2.5-flash-image`、`glm-4-flash`）误塞入视频引擎，导致智谱 `/videos/generations` 报 `HTTP 400 · 1211 模型不存在`；
+2. 智谱 `cogvideox-flash` 对部分可选字段（`fps`/`size`/`with_audio`）较严格，若触发 `HTTP 400` 缺少最简 `{model, prompt}` 自动重试；
+3. 原回退文案把 `HTTP 400` / 业务码（`1113`/`1210`/`1214`/`1302` 等）隐藏成了笼统的「云端接口暂不可用」，用户无法直接看到真实报错原因。
 
 ### 重现步骤
 
-1. 在本地已有 Gemini 配置的情况下，打开「AI 智游对话」或「AIGC 旅游微电影」粘贴智谱 API Key 并点击「测试/拉取模型」或「生成 AI 旅游电影」。
-2. 观察到接口地址仍残留 `https://generativelanguage.googleapis.com` 或请求直接报 `HTTP 401`。
+1. 在「③ AIGC 旅游微电影 / 真视频」选择智谱 `cogvideox-flash` 并填写 API Key 点击生成。
+2. 当智谱返回 400 / 业务错误或排队超时时，状态栏只显示「云端接口暂不可用」而隐藏了智谱返回的真实错误码与说明。
 
 ### 报错信息
 
-`HTTP 401`（鉴权失败 / Token 非法或发错厂商域名）。
+`云端接口暂不可用，已自动切换免Key AI实景 + 30fps 2.5D物理电影`（真实错误码被隐藏）。

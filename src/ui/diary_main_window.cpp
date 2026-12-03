@@ -721,7 +721,9 @@ QWidget* DiaryMainWindow::createAigcTab() {
     aigcProviderLabel_ = new QLabel(
         "就绪：免Key模式使用 30fps 2.5D 实景动态天气电影；填智谱/通义万相/硅基流动/豆包 Key 可直出云端真 AI 视频 MP4 并在下方影院循环播放。");
     aigcProviderLabel_->setStyleSheet("color:#334155; font-weight:600; font-size:12px;");
-    aigcProviderLabel_->setMaximumHeight(24);
+    aigcProviderLabel_->setWordWrap(true);
+    aigcProviderLabel_->setMaximumHeight(42);
+    aigcProviderLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusRow->addWidget(aigcProviderLabel_, 1);
 
     aigcProgressBar_ = new QProgressBar();
@@ -1268,11 +1270,14 @@ void DiaryMainWindow::syncAigcConfigFromSaved() {
     if (idx >= 0) aigcProviderCombo_->setCurrentIndex(idx);
 
     aigcModelCombo_->clear();
-    aigcModelCombo_->addItems(aigc::LlmClient::presetAigcModels(targetProv));
+    const QStringList presets = aigc::LlmClient::presetAigcModels(targetProv);
+    aigcModelCombo_->addItems(presets);
+    // 仅当保存的模型名属于当前视觉引擎的预设系列时才恢复，防止把对话/Gemini 模型名误塞给智谱视频接口！
     if (!saved.modelName.empty()) {
-        const QString m = QString::fromStdString(saved.modelName);
-        if (aigcModelCombo_->findText(m) < 0) aigcModelCombo_->insertItem(0, m);
-        aigcModelCombo_->setCurrentText(m);
+        const QString m = QString::fromStdString(saved.modelName).trimmed();
+        if (presets.contains(m)) {
+            aigcModelCombo_->setCurrentText(m);
+        }
     }
     aigcApiKeyInput_->setText(QString::fromStdString(saved.apiKey));
     const QString savedUrl = QString::fromStdString(saved.apiBaseUrl).trimmed();
