@@ -183,6 +183,8 @@ if(TS_BUILD_GUI)
             src/ui/member_b_main_window.h
             src/ui/nearby_map_widget.cpp
             src/ui/nearby_map_widget.h
+            src/ui/map_tiles.cpp
+            src/ui/map_tiles.h
             src/ui/ai_chat_widget.cpp
             src/ui/ai_chat_widget.h
             src/aigc/aigc_animator.cpp

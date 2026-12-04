@@ -1,0 +1,41 @@
+// src/ui/map_tiles.h
+// 高德瓦片底图的公共底座：站点中心经纬度表、WGS-84 -> GCJ-02 纠偏、
+// 经纬度 <-> 瓦片分数坐标、瓦片 URL 模板与缓存文件名。
+//
+// 导航页（MapView）与周边设施小地图（NearbyMapWidget）共用本模块，
+// 保证两者底图同源、缩放层级一致、磁盘缓存可互相复用（cache/tiles）。
+#pragma once
+
+#include <QString>
+
+#include "storage/dataset.h"
+
+namespace travel::ui {
+
+// 站点中心（统一存标准 WGS-84，使用时再转 GCJ-02 对齐高德瓦片）
+struct SiteGeo {
+    double lat = 0.0;
+    double lon = 0.0;
+    int zoom = 16;
+};
+
+SiteGeo siteGeoFor(const ts::SiteInfo& info);
+
+// 精确中国国测局坐标系纠偏（精度 < 2 米）
+void wgs84ToGcj02(double wgsLat, double wgsLon, double& gcjLat, double& gcjLon);
+
+// 经纬度 -> 分数瓦片坐标（整数部分是瓦片号，小数部分是该瓦片内的比例位置）
+void latLonToFracTileXY(double lat, double lon, int zoom, double& fx, double& fy);
+
+// 指定层级下 1 像素代表多少米（墨卡托，按纬度收缩）
+double metersPerPixel(double gcjLat, int zoom);
+
+// 高德瓦片 URL：平面矢量图 / 卫星影像 / 卫星标注层
+QString amapVectorTileUrl(int x, int y, int z, int serverIdx);
+QString amapSatelliteTileUrl(int x, int y, int z, int serverIdx);
+QString amapLabelTileUrl(int x, int y, int z, int serverIdx);
+
+// 磁盘缓存路径（相对工作目录，与导航页共用）
+QString tileCachePath(const QString& layerKey, int z, int x, int y);
+
+}  // namespace travel::ui
