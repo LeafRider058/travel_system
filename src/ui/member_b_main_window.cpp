@@ -5,6 +5,7 @@
 // 排序、检索、最短路逻辑，课程考核的算法全部位于 src/core 与 src/services。
 #include "member_b_main_window.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -31,6 +32,7 @@
 #include <string>
 
 #include "app_theme.h"
+#include "nearby_map_widget.h"
 #include "common/poi_types.h"
 #include "storage/user_store.h"
 
@@ -985,6 +987,15 @@ QWidget* MemberBMainWindow::createNearbyTab() {
     ncLayout->addWidget(nearestCardMeta_);
     rightVBox->addWidget(nearCard);
 
+    // 路网小地图：半径圈 + 真实街道 + 设施点位，用来解释「距离与方位」
+    auto* mapBox = new QGroupBox(QStringLiteral("周边分布示意图（真实路网与半径圈）"));
+    auto* mapBoxLayout = new QVBoxLayout(mapBox);
+    mapBoxLayout->setContentsMargins(8, 8, 8, 8);
+    nearbyMap_ = new NearbyMapWidget(mapBox);
+    nearbyMap_->setMinimumHeight(252);
+    mapBoxLayout->addWidget(nearbyMap_);
+    rightVBox->addWidget(mapBox, 0);
+
     auto* right = new QGroupBox(QStringLiteral("周边设施（按真实路网距离升序，实时联动刷新）"));
     auto* rightLayout = new QVBoxLayout(right);
     nearbyTable_ = new QTableWidget(0, 7);
@@ -1007,6 +1018,16 @@ QWidget* MemberBMainWindow::createNearbyTab() {
     connect(nearbyLimitSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [this](int) { onNearbyQuery(); });
     connect(queryBtn, &QPushButton::clicked, this, &MemberBMainWindow::onNearbyQuery);
+    connect(nearbyTable_, &QTableWidget::currentCellChanged, this, [this](int row, int, int, int) {
+        if (nearbyMap_ != nullptr) nearbyMap_->setHighlightIndex(row);
+    });
+    connect(nearbyMap_, &NearbyMapWidget::pointActivated, this, [this](int index) {
+        if (nearbyTable_ == nullptr || index < 0 || index >= nearbyTable_->rowCount()) return;
+        nearbyTable_->selectRow(index);
+        if (QTableWidgetItem* item = nearbyTable_->item(index, 0)) {
+            nearbyTable_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+        }
+    });
 
     return page;
 }
@@ -1037,6 +1058,7 @@ void MemberBMainWindow::onNearbyQuery() {
     const int poiIndex = nearbyPoiCombo_->currentIndex();
     if (poiIndex < 0 || poiIndex >= pois.size()) {
         setNearbyStatus(QStringLiteral("没有可用的起点 POI"));
+        if (nearbyMap_ != nullptr) nearbyMap_->clearAll();
         return;
     }
 
@@ -1051,6 +1073,22 @@ void MemberBMainWindow::onNearbyQuery() {
     ts::NearbyStats stats;
     const ts::ArrayList<ts::NearbyItem> items =
         nearby_.query(route_.graph(), pois, query, route_.profile(), &stats);
+
+    // 小地图：底图 + 命中设施（顺序与表格行一致，便于双向联动）
+    if (nearbyMap_ != nullptr) {
+        nearbyMap_->setScene(&route_.graph(), pois[poiIndex].nodeId, toQt(pois[poiIndex].name),
+                             query.radiusMeters);
+        QVector<NearbyMapWidget::Point> mapPoints;
+        for (int i = 0; i < items.size(); ++i) {
+            NearbyMapWidget::Point pt;
+            pt.nodeId = items[i].nodeId;
+            pt.name = toQt(items[i].name);
+            pt.category = toQt(items[i].category);
+            pt.roadDistance = items[i].roadDistance;
+            mapPoints.append(pt);
+        }
+        nearbyMap_->setPoints(mapPoints);
+    }
 
     const double estSpeedMps = (query.modeMask & ts::kModeShuttle) ? 4.5
                                : ((query.modeMask & ts::kModeBike) ? 3.2 : 1.3);

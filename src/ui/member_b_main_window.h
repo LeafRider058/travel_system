@@ -34,6 +34,10 @@ class QSpinBox;
 class QTableWidget;
 
 namespace travel::ui {
+class NearbyMapWidget;
+}
+
+namespace travel::ui {
 
 class MemberBMainWindow : public QMainWindow {
     Q_OBJECT
@@ -166,6 +170,7 @@ private:
     QDoubleSpinBox* nearbyClockSpin_ = nullptr;
     QSpinBox* nearbyLimitSpin_ = nullptr;
     QTableWidget* nearbyTable_ = nullptr;
+    NearbyMapWidget* nearbyMap_ = nullptr;
     QLabel* nearbyStatsLabel_ = nullptr;
     QLabel* nearestCardTitle_ = nullptr;
     QLabel* nearestCardMeta_ = nullptr;
