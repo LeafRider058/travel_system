@@ -23,6 +23,7 @@
 #include <QPen>
 #include <QPixmap>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QShowEvent>
 #include <QUrl>
 #include <QWheelEvent>
@@ -194,13 +195,16 @@ MapView::MapView(QWidget* parent) : QGraphicsView(parent) {
     setRenderHint(QPainter::Antialiasing, true);
     setRenderHint(QPainter::TextAntialiasing, true);
     setRenderHint(QPainter::SmoothPixmapTransform, true);
-    setDragMode(QGraphicsView::ScrollHandDrag);
+    // 不用 ScrollHandDrag：它会在按下瞬间就开始平移，和「点击选点」抢手势。
+    // 改为 NoDrag + 自己实现平移，按下不判点，拖动超过阈值才平移，抬起才决定是否选点。
+    setDragMode(QGraphicsView::NoDrag);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setBackgroundBrush(QColor(236, 241, 236));
     setMinimumSize(620, 520);
+    viewport()->setCursor(Qt::OpenHandCursor);
 }
 
 void MapView::setService(const ts::RouteService* service) {
@@ -878,40 +882,94 @@ void MapView::wheelEvent(QWheelEvent* event) {
     event->accept();
 }
 
+void MapView::updateViewportCursor() {
+    if (panning_) {
+        viewport()->setCursor(Qt::ClosedHandCursor);
+    } else if (pickMode_ != 0) {
+        viewport()->setCursor(Qt::CrossCursor);
+    } else {
+        viewport()->setCursor(Qt::OpenHandCursor);
+    }
+}
+
 void MapView::setPickMode(int mode) {
     pickMode_ = mode;
-    viewport()->setCursor(mode == 0 ? Qt::ArrowCursor : Qt::CrossCursor);
+    updateViewportCursor();
+}
+
+int MapView::hitTestNode(const QPoint& viewportPos) const {
+    if (service_ == nullptr || scene_ == nullptr) return ts::kInvalidNode;
+    const QPointF scenePos = mapToScene(viewportPos);
+    const QList<QGraphicsItem*> hits = scene_->items(scenePos);
+    for (QGraphicsItem* item : hits) {
+        const QVariant v = item->data(kNodeRole);
+        if (v.isValid()) return v.toInt();
+    }
+    const ts::DirectedGraph& g = service_->graph();
+    // 拾取模式下放宽吸附半径，点到路口附近也能选中
+    double bestDist = (pickMode_ != 0 ? 60.0 : 28.0) * metersPerPx_;
+    int bestNode = ts::kInvalidNode;
+    for (int i = 0; i < g.nodeCount(); ++i) {
+        const QPointF np = mapPoint(g.node(i).x, g.node(i).y);
+        const double d = std::hypot(np.x() - scenePos.x(), np.y() - scenePos.y());
+        if (d < bestDist) {
+            bestDist = d;
+            bestNode = i;
+        }
+    }
+    return bestNode;
 }
 
 void MapView::mousePressEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && service_ != nullptr && !(event->modifiers() & Qt::ShiftModifier)) {
-        const QPointF scenePos = mapToScene(event->pos());
-        const QList<QGraphicsItem*> hits = scene_->items(scenePos);
-        for (QGraphicsItem* item : hits) {
-            const QVariant v = item->data(kNodeRole);
-            if (v.isValid()) {
-                emit nodeClicked(v.toInt());
-                event->accept();
-                return;
-            }
-        }
-        const ts::DirectedGraph& g = service_->graph();
-        // 拾取模式下放宽吸附半径，点到路口附近也能选中
-        double bestDist = (pickMode_ != 0 ? 60.0 : 28.0) * metersPerPx_;
-        int bestNode = -1;
-        for (int i = 0; i < g.nodeCount(); ++i) {
-            const QPointF np = mapPoint(g.node(i).x, g.node(i).y);
-            const double d = std::hypot(np.x() - scenePos.x(), np.y() - scenePos.y());
-            if (d < bestDist) {
-                bestDist = d;
-                bestNode = i;
-            }
-        }
-        if (bestNode >= 0) {
-            emit nodeClicked(bestNode);
+    // 左键/中键按下：只记录起点，先不判定「点了哪个点」，避免拖动时误选
+    if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
+        pressPos_ = event->pos();
+        lastPanPos_ = event->pos();
+        panning_ = false;
+        leftPressed_ = (event->button() == Qt::LeftButton);
+        pressedNode_ = leftPressed_ ? hitTestNode(event->pos()) : ts::kInvalidNode;
+        updateViewportCursor();
+        event->accept();
+        return;
+    }
+    QGraphicsView::mousePressEvent(event);
+}
+
+void MapView::mouseMoveEvent(QMouseEvent* event) {
+    if ((event->buttons() & (Qt::LeftButton | Qt::MiddleButton)) == 0) {
+        QGraphicsView::mouseMoveEvent(event);
+        return;
+    }
+    if (!panning_) {
+        // 超过 6px 抖动才算拖动，小于阈值仍视为点击
+        if ((event->pos() - pressPos_).manhattanLength() < 6) {
             event->accept();
             return;
         }
+        panning_ = true;
+        updateViewportCursor();
     }
-    QGraphicsView::mousePressEvent(event);
+    const QPoint delta = event->pos() - lastPanPos_;
+    lastPanPos_ = event->pos();
+    horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
+    verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
+    event->accept();
+}
+
+void MapView::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
+        // 只有「按下和抬起都在同一个点附近、且期间没平移」才算一次选点
+        const bool isClick = leftPressed_ && !panning_ &&
+                             (event->pos() - pressPos_).manhattanLength() < 6;
+        if (isClick && pressedNode_ >= 0 && !(event->modifiers() & Qt::ShiftModifier)) {
+            emit nodeClicked(pressedNode_);
+        }
+        panning_ = false;
+        pressedNode_ = ts::kInvalidNode;
+        leftPressed_ = false;
+        updateViewportCursor();
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseReleaseEvent(event);
 }

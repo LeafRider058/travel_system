@@ -69,10 +69,15 @@ signals:
 protected:
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
 
 private:
+    // 命中测试：返回视口坐标下最近的可选节点，没有则 kInvalidNode
+    int hitTestNode(const QPoint& viewportPos) const;
+    void updateViewportCursor();
     void drawBackdrop();
     void loadRealMapTiles();
     void fetchSingleTile(const QString& layerKey,
@@ -126,6 +131,13 @@ private:
     bool showFacilityLabels_ = false;
     bool showRoadOverlay_ = true;
     int pickMode_ = 0;
+
+    // 点击 vs 拖动判定（按下只记录，抬起再决定是选点还是平移）
+    QPoint pressPos_;
+    QPoint lastPanPos_;
+    int pressedNode_ = -1;
+    bool leftPressed_ = false;
+    bool panning_ = false;
     MapLayerMode layerMode_ = MapLayerMode::Amap2D;
     int tileGen_ = 0;
     int pendingTiles_ = 0;
