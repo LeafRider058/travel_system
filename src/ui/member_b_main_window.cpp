@@ -7,6 +7,8 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QEventLoop>
+#include <QTimer>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -32,6 +34,7 @@
 #include <string>
 
 #include "app_theme.h"
+#include "map_tiles.h"
 #include "nearby_map_widget.h"
 #include "common/poi_types.h"
 #include "storage/user_store.h"
@@ -988,7 +991,7 @@ QWidget* MemberBMainWindow::createNearbyTab() {
     rightVBox->addWidget(nearCard);
 
     // 路网小地图：半径圈 + 真实街道 + 设施点位，用来解释「距离与方位」
-    auto* mapBox = new QGroupBox(QStringLiteral("周边分布示意图（真实路网与半径圈）"));
+    auto* mapBox = new QGroupBox(QStringLiteral("周边分布实景图（高德卫星影像 · 半径圈）"));
     auto* mapBoxLayout = new QVBoxLayout(mapBox);
     mapBoxLayout->setContentsMargins(8, 8, 8, 8);
     nearbyMap_ = new NearbyMapWidget(mapBox);
@@ -1076,6 +1079,9 @@ void MemberBMainWindow::onNearbyQuery() {
 
     // 小地图：底图 + 命中设施（顺序与表格行一致，便于双向联动）
     if (nearbyMap_ != nullptr) {
+        // 底图铺到当前站点真实位置（WGS-84 -> GCJ-02 由控件内部完成）
+        const SiteGeo geo = siteGeoFor(route_.site());
+        nearbyMap_->setGeoAnchor(geo.lat, geo.lon);
         nearbyMap_->setScene(&route_.graph(), pois[poiIndex].nodeId, toQt(pois[poiIndex].name),
                              query.radiusMeters);
         QVector<NearbyMapWidget::Point> mapPoints;
@@ -1534,6 +1540,12 @@ void MemberBMainWindow::runDemo(const QString& outDir) {
     if (siteCombo_->count() > 100) siteCombo_->setCurrentIndex(100);
     if (nearbyPoiCombo_->count() > 0) nearbyPoiCombo_->setCurrentIndex(0);
     onNearbyQuery();
+    // 底图瓦片是异步下载的，截图前给实景图一点时间（真实使用时不阻塞界面）
+    {
+        QEventLoop loop;
+        QTimer::singleShot(2600, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
     QApplication::processEvents();
     grab().save(outDir + QStringLiteral("/tab3_nearby.png"));
 
