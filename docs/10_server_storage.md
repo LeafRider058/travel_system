@@ -307,10 +307,25 @@ OK    日记往返一致（正文 600 字节，服务器共 33 篇）
 === 自检全部通过 ===
 ```
 
-（自检产生的 3 篇测试日记在验证后已通过 `DELETE /api/diaries/<id>` 删除，
-服务器恢复到 `{"users": 14, "diaries": 30, "comments": 62}`。）
+（自检产生的测试账号与测试日记在验证后已清理，服务器恢复为
+`{"users": 12, "diaries": 30, "comments": 62}`，即 12 个真实演示账号 + 30 篇真实游记。）
 
-### 5.4 验收③：离线回退
+### 5.4 令牌编码健壮性（修复一个真实缺陷）
+
+自检工具最初偶发 `401 未登录或登录已过期`（约每 3 次失败 1 次），定位为**服务端令牌
+编码缺陷**而非客户端问题：
+
+- `TokenSigner.issue()` 用 `payload + b"." + mac` 拼接后 base64url 编码，其中 `mac` 是
+  32 字节**原始二进制**，约有 `1 - (255/256)^32 ≈ 11.8%` 的概率自身包含 `0x2E`（`.`）。
+- `verify()` 原用 `raw.rsplit(b".", 1)` 从**最后一个**点切分，一旦 MAC 含点就会切错，
+  MAC 比对失败 → 令牌被判定无效。
+- 修复：改为 `raw.split(b".", 1)`（从第一个点切分）。`payload` 是 ASCII 的 `uid:exp`，
+  按定义不含点，因此首次切分必然正确。
+
+服务器上 2000 次模拟复现：修复前 `verify_failures=240`（恰等于 `mac_contains_dot=240`）；
+修复后 5000 次模拟 `failures=0`；客户端 `remote_check` 连续 8 次全部通过。
+
+### 5.5 验收③：离线回退
 
 ```bash
 ./travel_system.exe --module=diary --server=http://127.0.0.1:9
@@ -382,8 +397,13 @@ git checkout <改造前的提交> -- src/ui/member_b_main_window.cpp \
    一次性通道。长期公网运行时建议迁移后加内网白名单或直接注释掉这两条路由。
 3. **单机 SQLite**：`WAL` 模式下适合「少量用户 + 读多写少」。若后续要多人高并发，
    再换 PostgreSQL（表结构与接口可保持不变，只需替换 `Store` 的实现）。
-4. **自检账号会留在服务器**：`remote_check` 每次生成 `selfcheck_<时间戳>` 账号，
-   验证后应按需清理（`DELETE /api/users/<uid>` 暂无接口，可直接操作 SQLite 或加接口）。
+4. **自检账号会留在服务器**：`remote_check` 每次生成 `selfcheck_<时间戳>` 账号与一篇
+   同名日记，验证后应清理。清理 SQL（先备份 `travel.db`）：
+
+   ```sql
+   DELETE FROM diaries WHERE author_name LIKE 'selfcheck_%';
+   DELETE FROM users   WHERE name LIKE 'selfcheck_%' OR name LIKE 'regprobe%';
+   ```
 5. **Windows 中文回显乱码**：在 cmd 里 `curl` 看中文 JSON 会显示 `????`，是终端编码问题，
    SQLite 内始终是 UTF-8，客户端界面显示正常。
 

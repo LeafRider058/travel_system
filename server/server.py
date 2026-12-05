@@ -111,7 +111,10 @@ class TokenSigner:
         try:
             padded = token + "=" * (-len(token) % 4)
             raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-            payload, mac = raw.rsplit(b".", 1)
+            # 用第一个点切分：payload 是 ASCII "uid:exp" 不含点，而 MAC 是 32 字节原始
+            # 二进制，约有 1/8 概率自身含有 0x2E，用 rsplit 会从 MAC 内部切开导致
+            # 校验随机失败（实测 12% 偶发 401）。
+            payload, mac = raw.split(b".", 1)
             uid_text, exp_text = payload.split(b":")
             expected = hmac.new(self._secret, payload, hashlib.sha256).digest()
             if not hmac.compare_digest(mac, expected):
