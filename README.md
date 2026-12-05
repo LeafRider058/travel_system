@@ -237,7 +237,11 @@ cmake --build build
                                                  # 成员 B 依次驱动 4 个 Tab 并逐页截图
 ./build/bin/remote_check.exe --server=http://47.93.87.66:8710
                                                  # 服务器存储端到端自检（注册→画像→日记→回读）
-./build/bin/travel_system.exe                       # 启动即独立登录页（可「先逛逛」以游客身份进入）
+./build/bin/travel_system.exe                       # 先播 2.84s 开屏动画，再进独立登录页（Esc / 单击可跳过）
+./build/bin/travel_system.exe --no-splash           # 跳过开屏，直接进登录页
+./build/bin/travel_system.exe --splash --shot sp.png  # 只截开屏的一帧（默认 1.6s）后退出
+TS_SPLASH_CAPTURE_MS=1950 ./build/bin/travel_system.exe --splash --shot sp.png
+                                                 # 指定截帧时刻，逐帧核对动画
 ./build/bin/travel_system.exe --auth=register --shot reg.png   # 直接停在注册标签（验收截图用）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234         # 走登录页表单登录（失败会显示行内红字）
 ./build/bin/travel_system.exe --page=5            # 直达个人中心（头像 / 账号资料 / 画像 / 收藏足迹 / 用户管理）
@@ -265,6 +269,18 @@ cmake --build build
 ```bash
 ./build/bin/travel_system.exe --page=5 --login=xiaoyu:demo1234   # 进个人中心看头像（演示账号已设一张示例图）
 ```
+
+#### 开屏动画 · AI 智算路网
+
+启动时先播 2.84 s 的开屏：深色路网底上，扫描波自西向东点亮 15 个城市节点，
+AI 先铺出两条虚线备选路线，再收束成一条发光主干线（昆明 → 成都 → 兰州 → 西安 → 郑州 → 武汉 → 杭州 → 北京），
+光标沿线跑到终点后整体上移淡出，无缝露出登录页。节点按真实经纬度的相对位置摆放，地名标注让画面读起来像中国地图。
+
+实现是**一个 QWidget 全自绘**（`src/ui/splash_screen.cpp`，不依赖任何图片资源）：一条时间轴驱动全部元素，
+背景只渲染一次后逐帧贴图，描边与光标共用同一个「按长度截取折线」的函数。点击窗口或按 `Esc` 可跳过。
+
+`--shot` / `--demo` / `--module=*` 三种模式默认**不播开屏**，避免验收截图拍到开屏；
+需要单独截开屏时用 `--splash --shot`。设计与踩坑见 [docs/12_splash_animation.md](docs/12_splash_animation.md)。
 
 #### 服务器存储（账号 / 画像 / 收藏 / 足迹 / 日记）
 

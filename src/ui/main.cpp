@@ -7,12 +7,17 @@
 //   travel_system.exe --module=memberb      直接进入推荐 / 查询 / 周边 / 多用户
 //   travel_system.exe --module=diary        直接进入旅游日记社区
 //   travel_system.exe --shot out.png        延时截图后退出
+//   travel_system.exe --splash --shot a.png 只截开屏动画的一帧
+//   travel_system.exe --no-splash           跳过开屏，直接进界面
 
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QEventLoop>
 #include <QFont>
 #include <QTimer>
+
+#include <memory>
 
 #include "ai_chat_widget.h"           // AI 智游对话（Gemini / 多大模型）
 #include "app_icons.h"
@@ -20,6 +25,7 @@
 #include "main_window.h"              // 路网导航与地图
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
 #include "remote_store.h"             // 服务器存储配置（--server / 配置文件）
+#include "splash_screen.h"            // 开屏动画：AI 智算路网
 #include "user_session.h"             // 记住账号（--remember / --forget-login）
 #include "ui/diary_main_window.h"     // 日记社区 + 压缩 + AIGC
 #include "unified_app_window.h"       // 一体化现代主窗口
@@ -103,6 +109,11 @@ int main(int argc, char** argv) {
     QCommandLineOption forgetLoginOption(
         QStringLiteral("forget-login"),
         QStringLiteral("启动时清除本机记住的账号（免登录令牌），回到未登录启动页"));
+    QCommandLineOption splashOption(
+        QStringLiteral("splash"),
+        QStringLiteral("强制播放开屏动画（配合 --shot 可截取开屏画面，配合 --shot 时不进主界面）"));
+    QCommandLineOption noSplashOption(QStringLiteral("no-splash"),
+                                      QStringLiteral("跳过开屏动画，直接进入界面"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
@@ -118,6 +129,8 @@ int main(int argc, char** argv) {
     parser.addOption(interestOption);
     parser.addOption(rememberOption);
     parser.addOption(forgetLoginOption);
+    parser.addOption(splashOption);
+    parser.addOption(noSplashOption);
     parser.process(app);
 
     // 清除免登录记录必须发生在任何窗口构造之前（构造时就会尝试自动登录）
@@ -250,6 +263,21 @@ int main(int argc, char** argv) {
     }
 
     // ---- 默认：一体化现代桌面主窗口 ----
+    // 开屏只在"真的有人要看着它启动"时播放：截图、自动演示、单模块脚本都不播，
+    // 否则验收截图会拍到开屏而不是目标页面。需要单独截开屏时用 --splash --shot。
+    const bool wantSplash =
+        parser.isSet(splashOption) ||
+        (!parser.isSet(noSplashOption) && !parser.isSet(shotOption) &&
+         !parser.isSet(demoOption) && module.isEmpty());
+
+    std::unique_ptr<travel::ui::SplashScreen> splash;
+    if (wantSplash) {
+        splash = std::make_unique<travel::ui::SplashScreen>();
+        splash->show();
+    }
+
+    // 开屏先上屏，再构造主窗口：构造过程（载入景点、建索引）会阻塞主线程几十毫秒，
+    // 这段时间屏幕上是开屏的深色底，而不是一片桌面。
     travel::ui::UnifiedAppWindow unifiedWindow;
     if (parser.isSet(pageOption)) {
         bool ok = false;
@@ -268,10 +296,26 @@ int main(int argc, char** argv) {
     if (!regionSpec.isEmpty()) {
         unifiedWindow.selectRegion(regionProvince, regionCity);
     }
+
+    // 只截开屏：播到 1.6 s（主干线已描完、光标正在跑）存图后直接退出
+    if (splash != nullptr && parser.isSet(shotOption)) {
+        splash->captureAt(1600, parser.value(shotOption));
+        splash->run();
+        return 0;
+    }
+
     if (parser.isSet(shotOption)) {
         // 截图不受物理屏幕尺寸限制：不真正上屏，但保留布局与绘制
         unifiedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
     }
+
+    if (splash != nullptr) {
+        // 主窗口在开屏开始淡出的那一刻 show，两层无缝衔接，中间不漏桌面
+        splash->run([&unifiedWindow]() { unifiedWindow.show(); });
+        splash.reset();
+        return app.exec();
+    }
+
     unifiedWindow.show();
     if (parser.isSet(shotOption)) {
         scheduleScreenshot(&unifiedWindow, parser.value(shotOption), 900);

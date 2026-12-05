@@ -229,7 +229,10 @@ What the scripts do:
 ./build/bin/test_member_c.exe     # member C: search/compression/diary, with benchmark tables
 ./build/bin/ts_bench.exe          # member A: batch routing benchmark, CSV output
 
-./build/bin/travel_system.exe                      # module selector: routing / recommend / diary
+./build/bin/travel_system.exe                      # splash (2.84 s) → standalone login page
+./build/bin/travel_system.exe --no-splash          # skip the splash
+./build/bin/travel_system.exe --splash --shot sp.png  # capture one splash frame (1.6 s) and exit
+./build/bin/travel_system.exe --module=route       # member A: road-network navigation and map
 ./build/bin/travel_system.exe --module=route       # member A: road-network navigation and map
 ./build/bin/travel_system.exe --module=memberb     # member B: recommend / query / nearby / users
 ./build/bin/travel_system.exe --module=diary       # member C: diary community / compression / AIGC
@@ -240,6 +243,20 @@ What the scripts do:
 ./build/bin/remote_check.exe --server=http://47.93.87.66:8710
                                                    # storage self-check: register → profile → diary → read back
 ```
+
+#### Splash animation · AI-computed route network
+
+On startup a 2.84 s splash plays: a scan wave lights up 15 city nodes from west to east, the AI lays out two
+dashed alternatives, converges them into one glowing trunk line (Kunming → Chengdu → Lanzhou → Xi'an → Zhengzhou
+→ Wuhan → Hangzhou → Beijing), a cursor runs along it and the whole card fades upward into the login page.
+Nodes sit at their real relative geographic positions, and city labels make it read as a map of China.
+
+It is a single self-painted `QWidget` (`src/ui/splash_screen.cpp`, no image assets): one timeline drives every
+element, the background is rendered once and blitted per frame, and the stroke animation and the cursor share the
+same length-slicing helper. Click or press `Esc` to skip.
+
+`--shot` / `--demo` / `--module=*` skip the splash by default so screenshots never capture it; use
+`--splash --shot` to grab a splash frame. Design notes: [docs/12_splash_animation.md](docs/12_splash_animation.md).
 
 #### Server storage (accounts / profiles / favourites / history / diaries)
 
