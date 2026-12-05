@@ -99,6 +99,8 @@ void UnifiedAppWindow::setupUi() {
         connect(session_, &UserSession::currentUserChanged, this,
                 [this](int) { refreshAccountCard(); });
         connect(session_, &UserSession::usersChanged, this, [this]() { refreshAccountCard(); });
+        // 改头像不发 usersChanged（不动账号表），单独跟着 profileChanged 刷新侧栏
+        connect(session_, &UserSession::profileChanged, this, [this](int) { refreshAccountCard(); });
     }
 
     // 独立登录页：账号页的「去登录」、个人中心的未登录引导都切到这里
@@ -401,7 +403,8 @@ void UnifiedAppWindow::refreshAccountCard() {
     const ts::UserRecord* me = (session_ != nullptr) ? session_->currentUser() : nullptr;
     if (me != nullptr) {
         const QString name = QString::fromStdString(me->name);
-        accountAvatar_->setPixmap(makeUserAvatarPixmap(name, 38, me->uid));
+        accountAvatar_->setPixmap(
+            makeAvatarPixmap(session_->avatarPathFor(me->uid), name, 38, me->uid));
         accountName_->setText(name);
         const bool admin = me->role == ts::UserRole::kAdmin;
         accountHint_->setText(admin ? QStringLiteral("管理员 · 个人中心")

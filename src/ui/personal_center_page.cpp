@@ -2,11 +2,14 @@
 #include "personal_center_page.h"
 
 #include <QAbstractItemView>
+#include <QFileDialog>
 #include <QFont>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
+#include <QImage>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -16,8 +19,10 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSize>
 #include <QStackedWidget>
 #include <QTableWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "app_icons.h"
@@ -205,9 +210,51 @@ QWidget* PersonalCenterPage::buildLoggedInPage() {
     heroLayout->setContentsMargins(24, 20, 24, 20);
     heroLayout->setSpacing(18);
 
-    avatarLabel_ = new QLabel(hero);
-    avatarLabel_->setFixedSize(78, 78);
-    heroLayout->addWidget(avatarLabel_);
+    // 头像列：头像可点（换图）+ 「更换头像 / 恢复默认」两个文字按钮 + 一行反馈
+    auto* avatarCol = new QVBoxLayout();
+    avatarCol->setSpacing(4);
+    avatarButton_ = new QPushButton(hero);
+    avatarButton_->setFixedSize(78, 78);
+    avatarButton_->setCursor(Qt::PointingHandCursor);
+    avatarButton_->setToolTip(QStringLiteral("点击更换头像"));
+    avatarButton_->setFlat(true);
+    avatarButton_->setStyleSheet(QStringLiteral(
+        "QPushButton { border:none; background:transparent; padding:0; }"
+        "QPushButton:hover { background:rgba(255,255,255,0.10); border-radius:39px; }"));
+    connect(avatarButton_, &QPushButton::clicked, this, &PersonalCenterPage::onChangeAvatar);
+    avatarCol->addWidget(avatarButton_, 0, Qt::AlignHCenter);
+
+    auto* avatarLinks = new QHBoxLayout();
+    avatarLinks->setSpacing(6);
+    avatarLinks->setContentsMargins(0, 0, 0, 0);
+    auto* changeLink = new QPushButton(QStringLiteral("更换"), hero);
+    changeLink->setCursor(Qt::PointingHandCursor);
+    changeLink->setFlat(true);
+    changeLink->setStyleSheet(QStringLiteral(
+        "QPushButton { border:none; background:transparent; color:#cbd5e1; font-size:11px;"
+        "padding:1px 4px; } QPushButton:hover { color:#ffffff; text-decoration:underline; }"));
+    connect(changeLink, &QPushButton::clicked, this, &PersonalCenterPage::onChangeAvatar);
+    avatarResetBtn_ = new QPushButton(QStringLiteral("恢复默认"), hero);
+    avatarResetBtn_->setCursor(Qt::PointingHandCursor);
+    avatarResetBtn_->setFlat(true);
+    avatarResetBtn_->setVisible(false);
+    avatarResetBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { border:none; background:transparent; color:#94a3b8; font-size:11px;"
+        "padding:1px 4px; } QPushButton:hover { color:#ffffff; text-decoration:underline; }"));
+    connect(avatarResetBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onResetAvatar);
+    avatarLinks->addStretch(1);
+    avatarLinks->addWidget(changeLink);
+    avatarLinks->addWidget(avatarResetBtn_);
+    avatarLinks->addStretch(1);
+    avatarCol->addLayout(avatarLinks);
+
+    avatarStatus_ = new QLabel(hero);
+    avatarStatus_->setStyleSheet(QStringLiteral("color:#a7f3d0; font-size:10.5px;"));
+    avatarStatus_->setAlignment(Qt::AlignCenter);
+    avatarStatus_->setFixedHeight(14);
+    avatarCol->addWidget(avatarStatus_);
+
+    heroLayout->addLayout(avatarCol);
 
     auto* identityCol = new QVBoxLayout();
     identityCol->setSpacing(3);
@@ -436,7 +483,10 @@ void PersonalCenterPage::refreshHeader() {
     if (me == nullptr) return;
 
     const QString name = toQt(me->name);
-    avatarLabel_->setPixmap(makeUserAvatarPixmap(name, 78, me->uid));
+    const QString avatarPath = session_->avatarPathFor(me->uid);
+    avatarButton_->setIcon(QIcon(makeAvatarPixmap(avatarPath, name, 78, me->uid)));
+    avatarButton_->setIconSize(QSize(78, 78));
+    if (avatarResetBtn_ != nullptr) avatarResetBtn_->setVisible(!avatarPath.isEmpty());
     nameLabel_->setText(name);
 
     const bool admin = me->role == ts::UserRole::kAdmin;
@@ -580,6 +630,43 @@ int PersonalCenterPage::selectedAdminUid() const {
 // ---------------------------------------------------------------------------
 // 画像
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 头像：选图 → session 裁切落盘 → profileChanged → 本页与账号卡一起刷新
+// ---------------------------------------------------------------------------
+void PersonalCenterPage::onChangeAvatar() {
+    if (session_ == nullptr || !session_->isLoggedIn()) return;
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择头像图片"), QString(),
+        QStringLiteral("图片 (*.png *.jpg *.jpeg *.bmp *.webp);;所有文件 (*)"));
+    if (file.isEmpty()) return;
+
+    QImage image(file);
+    if (image.isNull()) {
+        if (avatarStatus_ != nullptr) avatarStatus_->setText(QStringLiteral("这张图读不出来"));
+        return;
+    }
+    QString error;
+    if (!session_->setAvatar(image, &error)) {
+        if (avatarStatus_ != nullptr) avatarStatus_->setText(error);
+        return;
+    }
+    if (avatarStatus_ != nullptr) {
+        avatarStatus_->setText(QStringLiteral("头像已更新"));
+        // 3 秒后自己消失，不占版面
+        QTimer::singleShot(3000, this, [this]() {
+            if (avatarStatus_ != nullptr) avatarStatus_->clear();
+        });
+    }
+}
+
+void PersonalCenterPage::onResetAvatar() {
+    if (session_ == nullptr || !session_->isLoggedIn()) return;
+    QString error;
+    if (!session_->clearAvatar(&error) && avatarStatus_ != nullptr) {
+        avatarStatus_->setText(error);
+    }
+}
+
 void PersonalCenterPage::onAddTag() {
     if (tagInput_ == nullptr || session_ == nullptr || !session_->isLoggedIn()) return;
     const QString tag = tagInput_->text().trimmed();

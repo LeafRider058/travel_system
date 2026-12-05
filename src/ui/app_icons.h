@@ -108,6 +108,38 @@ inline QPixmap makeUserAvatarPixmap(const QString& name, int size, int uid) {
     return pm;
 }
 
+// 头像统一入口：磁盘上有自定义头像就按「居中正方形裁切 + 圆形蒙版」画出来，
+// 没有就退回首字母头像。所有出现头像的地方都走这里，保证一处换头像全局一致。
+inline QPixmap makeAvatarPixmap(const QString& avatarFile, const QString& name, int size, int uid) {
+    if (!avatarFile.isEmpty()) {
+        QImage image(avatarFile);
+        if (!image.isNull()) {
+            const int S = size * 2;
+            // 先按「短边铺满」缩放，再从中心裁成正方形，最后用圆形蒙版裁切
+            const QImage scaled =
+                image.scaled(S, S, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            QPixmap pm(S, S);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            QPainterPath clip;
+            clip.addEllipse(QRectF(1, 1, S - 2, S - 2));
+            p.setClipPath(clip);
+            p.drawImage(QPointF((S - scaled.width()) / 2.0, (S - scaled.height()) / 2.0), scaled);
+            p.setClipping(false);
+            // 一圈半透明白描边，深色渐变底上也能和背景分开
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor(255, 255, 255, 190), qMax(1.0, S * 0.035)));
+            p.drawEllipse(QRectF(1, 1, S - 2, S - 2));
+            p.end();
+            pm.setDevicePixelRatio(2.0);
+            return pm;
+        }
+    }
+    return makeUserAvatarPixmap(name, size, uid);
+}
+
 inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 232, 240)) {
     const int S = 40;
     QPixmap pm(S, S);

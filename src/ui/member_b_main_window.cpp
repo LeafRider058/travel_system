@@ -1902,7 +1902,8 @@ void MemberBMainWindow::refreshAccountSummary() {
         const QString name = toQt(me->name);
         const bool admin = me->role == ts::UserRole::kAdmin;
         if (accountAvatarLabel_ != nullptr) {
-            accountAvatarLabel_->setPixmap(makeUserAvatarPixmap(name, 64, me->uid));
+            accountAvatarLabel_->setPixmap(
+                makeAvatarPixmap(session_->avatarPathFor(me->uid), name, 64, me->uid));
         }
         if (accountNameLabel_ != nullptr) accountNameLabel_->setText(name);
         if (accountRoleLabel_ != nullptr) {

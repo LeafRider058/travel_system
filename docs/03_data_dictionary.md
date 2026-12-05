@@ -10,7 +10,7 @@
 
 ```text
 [L0 原始数据层]
-  data/raw/attractions.csv 471x18   data/users/users.csv 12x8
+  data/raw/attractions.csv 471x18   data/users/users.csv 12x8   data/users/avatars/*.png
   attractions_sparql.json / attractions_enrich.json / attractions.meta.json
   站点路网 CSV  nodes.csv / edges.csv（契约见 2.3）
         |  AttractionCatalog::load / UserStore::loadUsers / Dataset::loadNodesCsv
@@ -106,6 +106,12 @@ UTF-8 无 BOM、LF、逗号分隔，首行为 `#` 开头的注释行（便于人
 | 6 | `favorites` | string | 是 | 收藏的 POI `uid`，以竖线分隔 | 整数列表，去重 | `5\|6` |
 | 7 | `history` | string | 是 | 浏览历史 POI `uid`，以竖线分隔，**最近的在前** | 去重后置顶，最多 20 条（`kHistoryLimit`） | `0\|10\|5` |
 | 8 | `role` | string | 是 | 用户角色（权限） | `admin` / `user`；缺省按 `user` 处理（兼容旧文件） | `admin` |
+
+**头像不进这张表**：自定义头像存成 `data/users/avatars/u<uid>.png`（256×256 PNG，界面按圆形裁切显示），
+文件名由 uid 直接推出，账号表里不记任何路径。原因有两条：① 服务器模式下启动会用服务端画像
+**整体重建内存用户表**，账号表里的额外列会被抹掉；② 头像是本机资产，本来也不该跟着账号同步。
+没有该文件时自动退回「首字母 + 按 uid 轮换配色」的默认头像（`makeUserAvatarPixmap`），
+删号 / 「恢复默认」都会顺手删掉这个 PNG。
 
 `role` 列是后期追加的第 8 列，旧版 7 列文件可直接载入：缺该列时全部按普通用户处理，
 随后 `ensureDefaultAdmin()` 会把 uid 最小的用户提升为管理员，保证系统里始终有人能管理。
@@ -305,7 +311,7 @@ password_hash = hex(digest) + hex(fnv1a(salt + hex(digest)))   # 拼接为 32 �
 ### 4.2 关系图
 
 ```text
-  attractions.csv (471 x 18)              users.csv (12 x 8)
+  attractions.csv (471 x 18)              users.csv (12 x 8)      avatars/u1.png
         |  AttractionCatalog::load              |  UserStore::loadUsers
         v                                       v
   PoiCandidate                            UserRecord

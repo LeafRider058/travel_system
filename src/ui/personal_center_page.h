@@ -56,6 +56,9 @@ private:
     void onAddTag();
     void onSaveTags();
     void onRemoveTag(QListWidgetItem* item);
+    // 头像：选图 → UserSession 裁成正方形落盘；恢复默认则删文件、回到首字母头像
+    void onChangeAvatar();
+    void onResetAvatar();
     void onPromote();
     void onDemote();
     void onResetPassword();
@@ -70,7 +73,9 @@ private:
     QWidget* loggedInPage_ = nullptr;
 
     // 头部
-    QLabel* avatarLabel_ = nullptr;
+    QPushButton* avatarButton_ = nullptr;  // 头像本身可点（点击换图）
+    QPushButton* avatarResetBtn_ = nullptr;
+    QLabel* avatarStatus_ = nullptr;
     QLabel* nameLabel_ = nullptr;
     QLabel* metaLabel_ = nullptr;
     QLabel* roleBadge_ = nullptr;

@@ -3,6 +3,10 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QSettings>
 #include <QUuid>
 
@@ -333,18 +337,20 @@ bool UserSession::removeUser(int uid, QString* error) {
         if (error != nullptr) *error = QStringLiteral("不能删除当前登录的账号");
         return false;
     }
+    // 先取头像路径（删号后用户表里就查不到了），删号成功后顺手清掉 PNG，避免留孤儿文件
+    const QString avatarPath = avatarPathFor(uid);
     if (!users_->removeUser(uid)) {
         if (error != nullptr) *error = QStringLiteral("删除失败：账号不存在，或它是最后一个管理员");
         return false;
     }
+    if (!avatarPath.isEmpty()) QFile::remove(avatarPath);
     persistQuietly();
     emit usersChanged();
     if (error != nullptr) error->clear();
     return true;
 }
 
-bool UserSession::setRole(int uid, bool admin, QString* error) {
-    if (!isAdmin()) {
+bool UserSession::setRole(int uid, bool admin, QString* error) {    if (!isAdmin()) {
         if (error != nullptr) *error = QStringLiteral("需要管理员权限");
         return false;
     }
@@ -356,6 +362,84 @@ bool UserSession::setRole(int uid, bool admin, QString* error) {
     }
     persistQuietly();
     emit usersChanged();
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 头像：<users 目录>/avatars/u<uid>.png，文件名直接由 uid 推出
+//
+// 为什么不写进 users.csv：服务器模式下启动会用服务端画像整体重建内存用户表
+// （见 MemberBMainWindow::loadServerData 的 users_.clear()），账号表里的头像字段
+// 会被抹掉；而头像是「本机资产」，本来也不适合塞进账号表。按 uid 找文件最稳：
+// 服务器同步、离线回退、换 CSV 都不影响。
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kAvatarSide = 256;  // 落盘边长（界面最大显示 78px，2x 屏也够）
+
+QDir avatarDirFor(const QString& usersPath) {
+    return QDir(QFileInfo(usersPath).absolutePath() + QStringLiteral("/avatars"));
+}
+}  // namespace
+
+QString UserSession::avatarPathFor(int uid) const {
+    if (uid <= 0 || usersPath_.isEmpty()) return QString();
+    const QString path = avatarDirFor(usersPath_).absoluteFilePath(
+        QStringLiteral("u%1.png").arg(uid));
+    return QFileInfo::exists(path) ? path : QString();
+}
+
+bool UserSession::setAvatar(const QImage& image, QString* error) {
+    if (currentUid_ <= 0) {
+        if (error != nullptr) *error = QStringLiteral("请先登录");
+        return false;
+    }
+    if (image.isNull()) {
+        if (error != nullptr) *error = QStringLiteral("图片读不出来，换一张试试");
+        return false;
+    }
+
+    QDir dir = avatarDirFor(usersPath_);
+    if (!dir.exists() && !QDir().mkpath(dir.absolutePath())) {
+        if (error != nullptr) *error = QStringLiteral("无法创建头像目录：%1").arg(dir.absolutePath());
+        return false;
+    }
+
+    // 居中裁正方形再缩放：界面按圆形显示，正方形原图不会变形
+    const int side = qMin(image.width(), image.height());
+    const QImage square =
+        image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side)
+            .scaled(kAvatarSide, kAvatarSide, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+
+    const QString path = dir.absoluteFilePath(QStringLiteral("u%1.png").arg(currentUid_));
+    const QString tmpPath = path + QStringLiteral(".tmp");
+    if (!square.save(tmpPath, "PNG")) {
+        if (error != nullptr) *error = QStringLiteral("头像写入失败：%1").arg(tmpPath);
+        return false;
+    }
+    // Windows 上 rename 不能覆盖已存在的文件，先删目标再改名
+    QFile::remove(path);
+    if (!QFile::rename(tmpPath, path)) {
+        if (error != nullptr) *error = QStringLiteral("头像替换失败：%1").arg(path);
+        return false;
+    }
+
+    emit profileChanged(currentUid_);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool UserSession::clearAvatar(QString* error) {
+    if (currentUid_ <= 0) {
+        if (error != nullptr) *error = QStringLiteral("请先登录");
+        return false;
+    }
+    const QString path = avatarPathFor(currentUid_);
+    if (!path.isEmpty() && !QFile::remove(path)) {
+        if (error != nullptr) *error = QStringLiteral("头像文件删除失败：%1").arg(path);
+        return false;
+    }
+    emit profileChanged(currentUid_);
     if (error != nullptr) error->clear();
     return true;
 }

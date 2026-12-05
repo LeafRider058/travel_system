@@ -20,6 +20,8 @@
 #include <QString>
 #include <QStringList>
 
+class QImage;
+
 namespace ts {
 class UserService;
 struct UserRecord;
@@ -82,6 +84,14 @@ public:
     // 收藏 / 足迹（供推荐页联动）
     bool toggleFavorite(int poiUid, QString* error);
     bool recordVisit(int poiUid, QString* error);
+
+    // ---- 头像（个人中心）----
+    // 图片由界面层挑好（任意尺寸、任意比例），本类负责「居中裁正方形 → 缩到 256 →
+    // 存成 data/users/avatars/u<uid>.png」，并把文件名写进用户表第 9 列。
+    // 只存路径不存二进制：users.csv 保持可读，换设备/重装后按 uid 仍能找回自己的头像。
+    QString avatarPathFor(int uid) const;
+    bool setAvatar(const QImage& image, QString* error);
+    bool clearAvatar(QString* error);
 
     // 落盘：所有变更路径最终都走这里（.tmp -> .bak -> rename 原子写）
     bool persist(QString* error = nullptr);

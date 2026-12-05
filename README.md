@@ -240,7 +240,7 @@ cmake --build build
 ./build/bin/travel_system.exe                       # 启动即独立登录页（可「先逛逛」以游客身份进入）
 ./build/bin/travel_system.exe --auth=register --shot reg.png   # 直接停在注册标签（验收截图用）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234         # 走登录页表单登录（失败会显示行内红字）
-./build/bin/travel_system.exe --page=5            # 直达个人中心（账号资料 / 画像 / 收藏足迹 / 用户管理）
+./build/bin/travel_system.exe --page=5            # 直达个人中心（头像 / 账号资料 / 画像 / 收藏足迹 / 用户管理）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=5 --shot pc.png
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --remember   # 勾选「记住账号」→ 下次启动自动登录
 ./build/bin/travel_system.exe                       # 已记住账号时直接进主界面；否则停在登录页
@@ -250,6 +250,20 @@ cmake --build build
 ./build/bin/travel_system.exe --module=route --region=杭州市  # 实景地图的「当前园区」先按城市收窄
 ./build/bin/travel_system.exe --module=memberb --interest=上海 # 兴趣框里输地名 → 自动按地区筛选（不再当地名当兴趣词）
                                                  # 演示登录后截图（仍走完整口令校验）
+```
+
+#### 个人中心 · 自定义头像
+
+点击头像本身或头像下方的「更换」任意选一张图（PNG/JPG/BMP/WebP 均可），系统会**居中裁成正方形、
+缩放到 256×256** 后存为 `data/users/avatars/u<uid>.png`，界面按圆形显示并按 uid 回退到「首字母头像」。
+「恢复默认」直接删掉这张 PNG；删除账号时同目录的头像一并清理。
+
+头像按 uid 存本机文件、**不写进 `users.csv`**：服务器模式下启动会用服务端画像整体重建内存用户表，
+账号表里的额外列会被覆盖；而头像属于本机资产，也不适合跟着账号同步。
+详见 [docs/03_data_dictionary.md](docs/03_data_dictionary.md) 的 2.2 节。
+
+```bash
+./build/bin/travel_system.exe --page=5 --login=xiaoyu:demo1234   # 进个人中心看头像（演示账号已设一张示例图）
 ```
 
 #### 服务器存储（账号 / 画像 / 收藏 / 足迹 / 日记）
