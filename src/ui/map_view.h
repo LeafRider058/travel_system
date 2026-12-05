@@ -117,6 +117,9 @@ private:
     bool vectorBaseActive() const;
     // 当前应取的瓦片层级：由屏幕上一个瓦片的目视宽度推导。
     int currentTileZoom() const;
+    // 当前路网内容的身份标识：站点号，或「★实时定位」的递增序号。
+    // 图对象地址在站点切换时不变，必须靠它让瓦片缓存失效。
+    int currentGraphKey() const;
     void drawFocusLandmark();
     void drawSelection();
     // 卫星图影像金字塔：按当前视图比例换算目标瓦片层级并重载。

@@ -41,8 +41,12 @@ class TileSource {
 public:
     TileSource();
 
-    // 设定本数据源服务的范围与几何来源
-    void setGraph(const ts::DirectedGraph* graph, const QRectF& worldRect);
+    // 设定本数据源服务的范围与几何来源。
+    // graphKey 用于区分「同一张图对象、内容却已被重建」的情况：RouteService
+    // 的图是成员对象，切换站点就地重建后指针不变，仅靠 graph 指针无法发现
+    // 内容已换，缓存就会把上一个站点的瓦片继续喂给新站点。调用方传入
+    // 「站点号 / 自定义定位序号」这类内容标识即可。
+    void setGraph(const ts::DirectedGraph* graph, const QRectF& worldRect, int graphKey);
     void clear();
 
     const QRectF& worldRect() const { return worldRect_; }
@@ -70,6 +74,7 @@ private:
 
     const ts::DirectedGraph* graph_ = nullptr;
     QRectF worldRect_;
+    int graphKey_ = -1;
     QString diskDir_ = QStringLiteral("cache/tiles_v");
     QHash<QString, VectorTile> memory_;
     std::list<QString> lru_;  // front = 最近使用

@@ -703,8 +703,12 @@ void MainWindow::focusAttraction(const QString& name,
                         break;
                     }
                 }
+                // 只同步下拉框的显示（rebuildSiteCombo 内部已屏蔽信号），
+                // 不调用 activateSiteFromCombo()：那条路径会 selectSite() 重建
+                // 合成路网并 rebuild() 一次，紧接着下面的 setCustomGeoTarget()
+                // 又 rebuild() 一次，两次重建互相作废，真实路网提取的请求
+                // 会被 tileGen_ 判为过期，最终停在上一个站点的合成网格上。
                 rebuildSiteCombo(matched);
-                activateSiteFromCombo();  // 与手动切换园区同一条加载路径（刷新 POI / 快捷路线）
             } else {
                 {
                     const QSignalBlocker blocker(siteRegionCombo_);
@@ -841,6 +845,18 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     ts::ArrayList<ts::PoiInfo> extractedPois;
     if (!travel::ui::MapRoadExtractor::extractFromRoadOnlyLayer(
             stitchedRoadLayer, metersPerPx, service_.site(), &extractedGraph, &extractedPois)) {
+        // 提取失败（偏远景点没有高德路网覆盖、或是整块水面）不能静默 return：
+        // 那样界面上停在 Dataset 生成的模拟网格，用户会以为「这个景点的路网就是这样」。
+        const QString focus = map_->focusLabel();
+        const QString tag = focus.isEmpty() ? QString::fromStdString(service_.site().name) : focus;
+        updateEtaCard(QStringLiteral("已定位：%1").arg(tag),
+                      QStringLiteral("该景点暂无真实路网"),
+                      QStringLiteral("以下为示意路网"),
+                      QStringLiteral("高德纯路网图层在此区域没有可提取的道路骨架，已回退为示意路网"),
+                      QStringLiteral("可继续规划路线查看效果，或切换到其他景点"));
+        log(QStringLiteral("「%1」未提取到真实路网（该区域无高德路网覆盖），已回退示意路网")
+                .arg(tag));
+        map_->redrawGraphOverlay();
         return;
     }
     service_.applyCustomGraph(std::move(extractedGraph), std::move(extractedPois));

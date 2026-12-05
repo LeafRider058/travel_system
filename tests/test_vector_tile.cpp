@@ -6,7 +6,8 @@
 //   2. 校验非法输入（空数据、错误魔数、截断字节）返回 false 且不污染输出；
 //   3. 校验 chooseTileZoom() 的层级推导单调性；
 //   4. 校验 MapStyle::forZoom() 的关键档位约束（线宽字号随层级不倒退）；
-//   5. 校验占位图识别、卫星层级夹取与折线平滑/精简。
+//   5. 校验占位图识别、卫星层级夹取与折线平滑/精简；
+//   6. 校验 TileSource 的 graphKey 缓存失效（站点切换时图对象地址不变）。
 // 时间复杂度：O(要素点数)，与生产路径同阶。
 // 空间复杂度：O(要素点数)。
 // 边界条件：空瓦片、非法魔数、截断数据、极端缩放比。
@@ -249,6 +250,49 @@ void testPlaceholderDetection() {
     check(!isPlaceholderTile(QImage()), "空图不应被判为占位图");
 }
 
+void testTileSourceGraphKeyInvalidation() {
+    using namespace travel::ui;
+    // 站点切换时 RouteService::graph_ 是成员对象，就地重建后地址不变，
+    // 因此缓存失效必须依赖 graphKey（站点号 / 自定义定位序号）。
+    ts::DirectedGraph g;
+    const int a = g.addNode("A", 0.0, 0.0, ts::NodeKind::Intersection);
+    const int b = g.addNode("B", 100.0, 0.0, ts::NodeKind::Intersection);
+    // 低层级只保留主干道（mask 含 kModeShuttle），故这里按主干道建边。
+    g.addEdge(a, b, 100.0, 1.4, ts::kModeShuttle, 1.0, 1.0, true);
+
+    TileSource src;
+    src.setDiskCacheDir(QString());  // 不读磁盘，只走内存 + 即时生成
+    const QRectF world(-10.0, -10.0, 120.0, 120.0);
+    src.setGraph(&g, world, 7);
+
+    VectorTile t1;
+    check(src.tile(kVectorZoomMin, 0, 0, &t1, nullptr, nullptr), "首张瓦片应生成成功");
+    check(!t1.features.isEmpty(), "首张瓦片应含道路要素");
+    check(src.memoryTileCount() == 1, "生成后应回填一张内存瓦片");
+
+    bool fromMemory = false;
+    VectorTile t2;
+    src.tile(kVectorZoomMin, 0, 0, &t2, nullptr, &fromMemory);
+    check(fromMemory, "同一 graphKey 下再次取瓦片应命中内存缓存");
+
+    // 图指针与世界矩形都没变，只有内容标识变了 —— 必须清缓存。
+    src.setGraph(&g, world, 8);
+    check(src.memoryTileCount() == 0, "graphKey 变化应清空瓦片缓存");
+    fromMemory = false;
+    VectorTile t3;
+    src.tile(kVectorZoomMin, 0, 0, &t3, nullptr, &fromMemory);
+    check(!fromMemory, "graphKey 变化后不应再命中旧站点的瓦片");
+
+    // 重复设置同一 graphKey 不应无谓清缓存（否则每帧都可能重建）。
+    src.setGraph(&g, world, 8);
+    check(src.memoryTileCount() == 1, "graphKey 未变时不应清空缓存");
+
+    // clear() 之后必须回到初始态，避免下次 setGraph 误命中。
+    src.clear();
+    check(src.memoryTileCount() == 0, "clear() 应清空瓦片缓存");
+    check(src.worldRect().isEmpty(), "clear() 应清空世界矩形");
+}
+
 void testPolylineSmoothing() {
     using namespace travel::ui;
     // 直线：平滑后仍应在同一条线上（不弯曲）
@@ -302,6 +346,7 @@ int main() {
     testMapStyleMonotonic();
     testRasterZoomClamp();
     testPlaceholderDetection();
+    testTileSourceGraphKeyInvalidation();
     testPolylineSmoothing();
 
     std::printf("=== 汇总：通过 %d 项，失败 %d 项 ===\n", g_passed, g_failed);

@@ -249,7 +249,7 @@ void MapView::rebuild() {
                 }
                 return QColor(120, 132, 146);
             });
-            tileSource_.setGraph(&service_->graph(), sceneWorldRect());
+            tileSource_.setGraph(&service_->graph(), sceneWorldRect(), currentGraphKey());
             vectorLayer_->setWorldRect(sceneWorldRect());
             vectorLayer_->setStyle(MapStyle::forZoom(currentTileZoom()));
             activeTileZoom_ = -1;
@@ -277,7 +277,7 @@ void MapView::rebuild() {
         const QRectF world = sceneWorldRect();
         if (!world.isEmpty()) {
             mapBounds_ = world;
-            tileSource_.setGraph(&service_->graph(), world);
+            tileSource_.setGraph(&service_->graph(), world, currentGraphKey());
             vectorLayer_->setWorldRect(world);
             focusScenePos_ = world.center();
             hasFocusPos_ = true;
@@ -687,13 +687,16 @@ void MapView::fetchSingleTile(const QString& layerKey,
         if (gen != tileGen_) return;
         // 高德在没有影像覆盖的区域会回一张纯色占位图（带「此区域无卫星图」字样）。
         // 把它当真实瓦片贴上去就会整屏发灰，所以先判掉。
-        if (!img.isNull() && isPlaceholderTile(img)) {
+        // 占位图判定只对卫星影像有意义：高德在没有影像覆盖的区域会回一张
+        // 纯色占位图（带「此区域无卫星图」字样），贴上去就会整屏发灰。
+        // 但路网层（amaproad）大片区域本来就是纯透明——那里没有道路是正常的，
+        // 若把它也当占位图丢掉，拼图永远凑不满，真实路网提取就再也不触发。
+        if (!img.isNull() && layerKey == QStringLiteral("amapsat") && isPlaceholderTile(img)) {
             // 当前层级没有影像：向上取一层的父瓦片，裁出对应四分之一放大贴上去。
-            if (targetItem != nullptr && layerKey == QStringLiteral("amapsat")) {
+            if (targetItem != nullptr) {
                 fetchSatelliteAncestor(zoom, tx, ty, gx, gy, targetItem, gen, 1);
                 return;
             }
-            if (targetItem != nullptr) targetItem->setVisible(false);
             ++loadedTiles_;
             return;
         }
@@ -788,6 +791,12 @@ int MapView::currentTileZoom() const {
     return chooseTileZoom(world, viewScale());
 }
 
+int MapView::currentGraphKey() const {
+    // 「★实时定位」没有站点号，用递增的提取序号区分；两者都必须能稳定
+    // 区分「同一图对象、内容已换」的情形。
+    return customGeoActive_ ? customExtractCounter_ : (service_ != nullptr ? service_->siteIndex() : -1);
+}
+
 QRectF MapView::sceneWorldRect() const {
     // 场景坐标里节点是 mapPoint(x,y)=(x,-y)。这里只按路网几何求包围盒，
     // **不与栅格用的 mapBounds_ 取并集**：两套坐标系混在一起会把世界矩形撑大
@@ -829,7 +838,7 @@ void MapView::syncVectorWorld() {
     const QRectF world = sceneWorldRect();
     if (world.isEmpty()) return;
     mapBounds_ = world;
-    tileSource_.setGraph(&service_->graph(), world);
+    tileSource_.setGraph(&service_->graph(), world, currentGraphKey());
     vectorLayer_->setWorldRect(world);
     scene_->setSceneRect(world);
 }

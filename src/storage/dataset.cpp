@@ -143,10 +143,34 @@ const char* kFacilityNames[10][6] = {
     {"东停车场", "西停车场", "地下车库", "大巴停车场", "访客停车区", "非机动车棚"},
 };
 
+// 景区语义的设施名（与 kFacilityNames 一一对应同一批类别）。
+// 校园版里的「校医院 / 第一食堂 / 快递驿站」出现在景区站点会显得串味。
+const char* kScenicFacilityNames[10][6] = {
+    {"景区便利店", "文创旗舰店", "非遗手作店", "地方特产店", "纪念品商亭", "自助售货机"},
+    {"景区餐厅", "素斋馆", "风味小吃", "面馆", "烧烤屋", "茶餐厅"},
+    {"东侧洗手间", "西侧洗手间", "游客中心洗手间", "北门洗手间", "湖畔洗手间", "南门洗手间"},
+    {"游客阅览室", "文化书屋", "休憩书吧", "资料展陈室", "数字导览厅", "期刊角"},
+    {"主餐厅", "团队餐厅", "清真餐厅", "职工餐厅", "风味餐厅", "夜宵档口"},
+    {"景区超市", "山货超市", "生鲜便利店", "补给站", "文创超市", "便民商亭"},
+    {"景区咖啡", "湖畔咖啡", "山顶茶室", "观景咖啡", "烘焙坊", "茶饮店"},
+    {"游客医疗点", "景区医务室", "急救站", "健康小屋", "母婴室", "药房"},
+    {"游客寄存点", "行李寄存处", "邮政服务点", "快递代收点", "失物招领处", "自助储物柜"},
+    {"东停车场", "西停车场", "游客中心停车场", "大巴停车场", "团队停车区", "非机动车棚"},
+};
+
 const char* kBuildingNames[20] = {
     "主教学楼", "第一教学楼", "第二教学楼", "实验楼", "图书馆", "行政楼", "综合楼",
     "体育馆", "大礼堂", "学生活动中心", "第一宿舍楼", "第二宿舍楼", "第三宿舍楼",
     "研究生公寓", "国际交流中心", "创业孵化基地", "校史馆", "艺术中心", "天文台", "观景平台",
+};
+
+// 景区语义的地标名：此前景区也复用上面的校园建筑名，导致切换任意景点都显示
+// 「主教学楼 / 第一宿舍楼」这类校园地名，看起来始终是同一所学校。
+// 这里给景区一套独立地标名，与真实路网提取失败时的降级图保持一致语义。
+const char* kScenicLandmarkNames[20] = {
+    "游客中心", "主入口牌坊", "观景平台", "湖畔栈道", "山顶观景亭", "索道上站", "索道下站",
+    "游船码头", "文化展馆", "非遗工坊", "特色茶室", "山门", "碑亭", "亲水平台",
+    "林间步道口", "观鸟台", "古树广场", "主题邮局", "应急服务站", "北门集散中心",
 };
 
 }  // namespace
@@ -265,14 +289,15 @@ bool Dataset::buildSite(int index, DirectedGraph* graph, ArrayList<PoiInfo>* poi
             kind = NodeKind::Attraction;
         }
         const NodeId id = graph->addNode(
-            kBuildingNames[i], graph->node(anchor).x + ox, graph->node(anchor).y + oy, kind);
+            info.kind == SiteKind::Scenic ? kScenicLandmarkNames[i] : kBuildingNames[i],
+            graph->node(anchor).x + ox, graph->node(anchor).y + oy, kind);
         const double len = std::sqrt(ox * ox + oy * oy) * rng.between(1.0, 1.25) + 6.0;
         graph->addEdge(id, anchor, len, 1.4, kModeWalk, rng.between(0.9, 1.0),
                        rng.between(0.6, 0.85), true);
         if (pois) {
             PoiInfo p;
             p.nodeId = id;
-            p.name = kBuildingNames[i];
+            p.name = info.kind == SiteKind::Scenic ? kScenicLandmarkNames[i] : kBuildingNames[i];
             p.kind = kind;
             p.category = nodeKindName(kind);
             p.rating = rng.between(3.9, 4.9);
@@ -287,11 +312,13 @@ bool Dataset::buildSite(int index, DirectedGraph* graph, ArrayList<PoiInfo>* poi
         const int cat = i % kFacilityCatCount;
         const int serial = i / kFacilityCatCount;
         const int nameIdx = serial < 6 ? serial : (serial % 6);
+        const char* const (*nameTable)[6] =
+            (info.kind == SiteKind::Scenic) ? kScenicFacilityNames : kFacilityNames;
         char name[64];
         if (serial < 6) {
-            std::snprintf(name, sizeof(name), "%s", kFacilityNames[cat][nameIdx]);
+            std::snprintf(name, sizeof(name), "%s", nameTable[cat][nameIdx]);
         } else {
-            std::snprintf(name, sizeof(name), "%s%d号", kFacilityNames[cat][nameIdx], serial / 6 + 1);
+            std::snprintf(name, sizeof(name), "%s%d号", nameTable[cat][nameIdx], serial / 6 + 1);
         }
         const int r = rng.range(rows);
         const int c = rng.range(cols);

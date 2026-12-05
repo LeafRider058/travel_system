@@ -57,18 +57,22 @@ int chooseTileZoom(const QRectF& worldRect, double viewScale) {
 
 TileSource::TileSource() = default;
 
-void TileSource::setGraph(const ts::DirectedGraph* graph, const QRectF& worldRect) {
-    if (graph_ != graph || worldRect_ != worldRect) {
+void TileSource::setGraph(const ts::DirectedGraph* graph, const QRectF& worldRect, int graphKey) {
+    // graphKey 变化同样必须让缓存失效：站点切换时图对象地址不变，但节点、
+    // 边、拥堵数据全变了，继续用旧瓦片会把上一个站点的道路画到当前景点上。
+    if (graph_ != graph || worldRect_ != worldRect || graphKey_ != graphKey) {
         memory_.clear();
         lru_.clear();
     }
     graph_ = graph;
     worldRect_ = worldRect;
+    graphKey_ = graphKey;
 }
 
 void TileSource::clear() {
     graph_ = nullptr;
     worldRect_ = QRectF();
+    graphKey_ = -1;
     memory_.clear();
     lru_.clear();
 }
