@@ -1,5 +1,7 @@
 #include "ui/diary_main_window.h"
 
+#include "theme.h"
+
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDate>
@@ -207,6 +209,10 @@ QFrame* buildDiaryFeedCard(const DiaryEntry& e, bool selected) {
 }  // namespace
 
 DiaryMainWindow::DiaryMainWindow(QWidget* parent) : QMainWindow(parent) {
+    // 富文本内联样式不受 QSS 换算器覆盖，主题切换后要重新渲染
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
+            &DiaryMainWindow::applyTheme);
+
     QDir().mkpath("data");
     storagePath_ = "data/diaries.tdat";
 
@@ -1001,7 +1007,7 @@ void DiaryMainWindow::populateDiaryFeed(const std::vector<DiaryEntry>& entries) 
         showDiaryDetail(entries[0]);
     } else {
         selectedDiaryId_ = -1;
-        detailBrowser_->setHtml(
+        setDetailHtml(
             QStringLiteral("<div style='padding:28px;color:#64748b;font-size:14px;text-align:center;'>"
                            "未找到匹配的游记攻略，试试点击「重置」或切换上方分类标签。</div>"));
     }
@@ -1088,7 +1094,18 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
         .arg(sourceBadge.toHtmlEscaped())
         .arg(commentsHtml);
 
-    detailBrowser_->setHtml(html);
+    setDetailHtml(html);
+}
+
+void DiaryMainWindow::setDetailHtml(const QString& html) {
+    // 富文本内联样式不受 QSS 换算器覆盖，渲染前显式过一遍
+    currentDetailHtml_ = html;
+    detailBrowser_->setHtml(ThemeManager::rewriteColors(html, ThemeManager::instance().isDark()));
+}
+
+void DiaryMainWindow::applyTheme() {
+    if (currentDetailHtml_.isEmpty()) return;
+    setDetailHtml(currentDetailHtml_);
 }
 
 void DiaryMainWindow::onRefreshRecommend() {

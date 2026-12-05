@@ -57,6 +57,21 @@ MapStyle MapStyle::forZoom(int zoom) {
         s.labelPx = 11.5;
         s.facilityLabelPx = 10.0;
     }
+    if (darkSkin) {
+        // 标签文字要单独提亮：它本身是深色字，走 mapSkin 的亮度规则会被当成
+        // 「本来就是深色」而保持不变，结果就是深底深字。
+        s.background = QColor(16, 23, 36);
+        s.mainCore = QColor(58, 74, 102);
+        s.mainCasing = QColor(21, 29, 44);
+        s.minorCore = QColor(42, 55, 82);
+        s.minorCasing = QColor(21, 29, 44);
+        s.buildingFill = QColor(24, 34, 52);
+        s.buildingStroke = QColor(42, 55, 82);
+        s.labelBg = QColor(27, 37, 55, 232);
+        s.labelBorder = QColor(148, 163, 184, 70);
+        s.labelText = QColor(216, 225, 239);
+    }
+
     return s;
 }
 

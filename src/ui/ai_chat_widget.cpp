@@ -12,6 +12,7 @@
 
 #include "app_icons.h"
 #include "app_theme.h"
+#include "theme.h"
 
 namespace travel::ui {
 
@@ -92,7 +93,9 @@ QString markdownToRichHtml(const QString& raw) {
                 QStringLiteral("<span style='background:#f1f5f9; color:#1d4ed8; padding:1px 5px; font-family:Consolas,monospace;'>\\1</span>"));
     esc.replace(QRegularExpression(QStringLiteral("(?m)^[-*]\\s+")), QStringLiteral("• "));
     esc.replace(QStringLiteral("\n"), QStringLiteral("<br>"));
-    return esc;
+    // 富文本里的内联样式是换算器的盲区（它只看 QSS），这里显式过一遍。
+    // 颜色都写在 style='...' 里，换算器的属性回溯认得引号分隔。
+    return ThemeManager::rewriteColors(esc, ThemeManager::instance().isDark());
 }
 
 }  // namespace

@@ -48,6 +48,9 @@ public:
     MapLayerMode layerMode() const { return layerMode_; }
     void setRoadOverlayVisible(bool visible);
 
+    // 主题切换后重画整张地图（底图是自绘的，不受 QSS 换算器覆盖）
+    void applyTheme();
+
     // 拾取模式：0=普通（点地图即追加途经点） 1=等待起点 2=等待终点
     // 进入拾取模式后光标变十字，且点击吸附半径放宽到 60px，避免点不准
     void setPickMode(int mode);

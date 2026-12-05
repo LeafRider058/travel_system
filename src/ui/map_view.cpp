@@ -2,6 +2,8 @@
 // 高德真实平面图 / 卫星图 + 精确 WGS-84->GCJ-02 火星坐标纠偏 + 高德纯路网骨架 1:1 贴路渲染
 #include "map_view.h"
 
+#include "theme.h"
+
 #include "map_quality.h"
 
 #include "map_tiles.h"
@@ -43,6 +45,8 @@ using travel::ui::siteGeoFor;
 using travel::ui::wgs84ToGcj02;
 using travel::ui::LocalTileLayer;
 using travel::ui::MapStyle;
+using travel::ui::ThemeManager;
+using travel::ui::mapSkin;
 using travel::ui::chooseTileZoom;
 using travel::ui::kVectorZoomMin;
 
@@ -87,9 +91,20 @@ MapView::MapView(QWidget* parent) : QGraphicsView(parent) {
     setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setBackgroundBrush(QColor(236, 241, 236));
+    setBackgroundBrush(mapSkin(QColor(236, 241, 236)));
     setMinimumSize(620, 520);
     viewport()->setCursor(Qt::OpenHandCursor);
+
+    // 主题切换后整张图要重画：底图色是自绘的，不受 QSS 换算器覆盖
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &MapView::applyTheme);
+}
+
+void MapView::applyTheme() {
+    if (layerMode_ == MapLayerMode::Schematic) {
+        setBackgroundBrush(mapSkin(QColor(242, 245, 240)));
+    }
+    // rebuild() 会清空场景并按当前 MapStyle 重建矢量图层与路网叠加
+    rebuild();
 }
 
 void MapView::setService(const ts::RouteService* service) {
@@ -220,12 +235,12 @@ void MapView::rebuild() {
             mapBounds_ = world;
             focusScenePos_ = world.center();
         }
-        setBackgroundBrush(QColor(242, 245, 240));
+        setBackgroundBrush(mapSkin(QColor(242, 245, 240)));
         drawBackdrop();
         emit tileStatusChanged(QStringLiteral("纯矢量路网模式"));
     } else {
         setBackgroundBrush(layerMode_ == MapLayerMode::AmapSatellite ? QColor(20, 28, 36)
-                                                                     : QColor(235, 239, 235));
+                                                                     : mapSkin(QColor(235, 239, 235)));
         if (layerMode_ == MapLayerMode::Amap2D) {
             // 矢量底图使用的是「路网场景坐标系」：mapPoint(x,y) = (x, -y)。
             // 它与栅格瓦片的 (0,0,W,H) 坐标系并不一致，直接复用会让几何落到
@@ -295,8 +310,8 @@ void MapView::rebuild() {
 void MapView::drawBackdrop() {
     QPainterPath basePatch;
     basePatch.addRoundedRect(mapBounds_, 12, 12);
-    auto* baseItem = scene_->addPath(basePatch, QPen(QColor(214, 224, 214), 1.5),
-                                     QBrush(QColor(246, 248, 244)));
+    auto* baseItem = scene_->addPath(basePatch, QPen(mapSkin(QColor(214, 224, 214)), 1.5),
+                                     QBrush(mapSkin(QColor(246, 248, 244))));
     baseItem->setZValue(-10);
 }
 
@@ -915,7 +930,7 @@ void MapView::drawRoads() {
         const bool mainRoad = (edge.mask & ts::kModeShuttle) != 0;
 
         if (!realMap) {
-            QPen casingPen(mainRoad ? QColor(255, 255, 255) : QColor(226, 232, 240));
+            QPen casingPen(mapSkin(mainRoad ? QColor(255, 255, 255) : QColor(226, 232, 240)));
             casingPen.setWidthF((mainRoad ? 5.2 : 3.2) * s);
             casingPen.setCapStyle(Qt::RoundCap);
             auto* casing = scene_->addLine(seg, casingPen);

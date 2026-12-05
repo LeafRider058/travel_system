@@ -284,7 +284,8 @@ travel_system/
 │   ├── 11_vector_tiles.md            # vector tiles and map rendering
 │   ├── 12_splash_animation.md        # splash "AI route network": layers, timeline, startup policy
 │   ├── 13_app_settings.md            # settings page and local preferences: splash policy, UI scale, shortcuts
-│   └── 14_ui_redesign.md             # UI redesign: deep-sea → aurora theme and token system
+│   ├── 14_ui_redesign.md             # UI redesign: deep-sea → aurora theme and token system
+│   └── 15_dark_mode.md               # Dual theme: light softening, dark mode, semantic colour rewriting
 ├── data/
 │   ├── README.md                     # field dictionary, provenance, reproduction
 │   ├── raw/                          # attraction pipeline: SPARQL → enrich → CSV (471 rows)
@@ -555,6 +556,7 @@ test(vector-tile): cover graphKey cache invalidation
 | [12 Splash animation "AI-computed route network"](docs/12_splash_animation.md) | Layered artwork, 2.84 s timeline, integration, startup policy, pitfalls | ✅ |
 | [13 Personal-centre settings and local preferences](docs/13_app_settings.md) | Settings layout, three splash policies, UI scaling, shortcuts, storage keys, verification | ✅ |
 | [14 UI visual redesign](docs/14_ui_redesign.md) | Deep-sea → aurora theme, design tokens, self-painted panels, control rules, per-page roll-out | ✅ |
+| [15 Dual theme: light softening and dark mode](docs/15_dark_mode.md) | Semantic colour rewriting, idempotence guard, event interception, rich-text and map blind spots, 10 pitfalls | ✅ |
 | [data/README.md](data/README.md) | Provenance and licensing, field dictionary, coverage and known gaps | ✅ |
 
 ---

@@ -62,8 +62,12 @@ private slots:
 
     void onRunBenchmarks();
 
+    // 主题切换后重画富文本（内联样式是 QSS 换算器的盲区，必须重新渲染）
+    void applyTheme();
+
 private:
     void setupUi();
+    void setDetailHtml(const QString& html);
     QWidget* createCommunityTab();
     QWidget* createWriteTab();
     QWidget* createAigcTab();
@@ -160,6 +164,9 @@ private:
 
     // Tab 4: 性能对比实验台
     QTableWidget* benchTable_ = nullptr;
+
+    // 当前详情页的原始（浅色）HTML，主题切换时据此重新渲染
+    QString currentDetailHtml_;
 };
 
 }  // namespace travel::ui

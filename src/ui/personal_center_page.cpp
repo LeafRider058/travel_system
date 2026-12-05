@@ -43,6 +43,7 @@
 #include "services/user_service.h"
 #include "splash_screen.h"
 #include "storage/attraction_catalog.h"
+#include "theme.h"
 #include "user_session.h"
 
 namespace travel::ui {
@@ -634,6 +635,27 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
     auto* uiLayout = new QVBoxLayout(uiCard);
     uiLayout->setSpacing(9);
 
+    // ---- 主题：浅色 / 深色 / 跟随系统 ----
+    // 放在缩放前面，因为它是这组里唯一「改完立刻能看到效果」的设置。
+    auto* themeRow = new QHBoxLayout();
+    themeRow->setSpacing(10);
+    auto* themeLabel = new QLabel(QStringLiteral("界面主题"), uiCard);
+    themeLabel->setStyleSheet(QStringLiteral("font-size:12.5px; font-weight:700; color:#334155;"));
+    themeModeBox_ = new QComboBox(uiCard);
+    themeModeBox_->setCursor(Qt::PointingHandCursor);
+    themeModeBox_->setMinimumWidth(240);
+    for (const auto mode : {AppSettings::ThemeMode::kLight, AppSettings::ThemeMode::kDark,
+                             AppSettings::ThemeMode::kSystem}) {
+        themeModeBox_->addItem(AppSettings::themeModeName(mode), static_cast<int>(mode));
+    }
+    themeRow->addWidget(themeLabel);
+    themeRow->addWidget(themeModeBox_);
+    themeRow->addStretch(1);
+    uiLayout->addLayout(themeRow);
+
+    themeHint_ = makeHint(QString());
+    uiLayout->addWidget(themeHint_);
+
     auto* scaleRow = new QHBoxLayout();
     scaleRow->setSpacing(10);
     auto* scaleLabel = new QLabel(QStringLiteral("界面缩放"), uiCard);
@@ -792,6 +814,8 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
             &PersonalCenterPage::onSplashModeChanged);
     connect(uiScaleBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &PersonalCenterPage::onUiScaleChanged);
+    connect(themeModeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &PersonalCenterPage::onThemeModeChanged);
     connect(previewSplashBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onPreviewSplash);
     connect(resetFirstBtn, &QPushButton::clicked, this,
             &PersonalCenterPage::onResetSplashFirstRun);
@@ -831,6 +855,32 @@ void PersonalCenterPage::refreshSettings() {
         const QSignalBlocker blocker(splashModeBox_);
         const int index = splashModeBox_->findData(static_cast<int>(AppSettings::splashMode()));
         if (index >= 0) splashModeBox_->setCurrentIndex(index);
+    }
+
+    // ---- 主题 ----
+    // 读「当前生效的模式」而不是本机偏好：命令行 --theme 只覆盖本次运行、不写偏好，
+    // 若读偏好，下拉框会显示浅色而界面其实是深色。
+    const auto currentTheme = ThemeManager::instance().mode();
+    if (themeModeBox_ != nullptr) {
+        // 程序化回填会触发 currentIndexChanged，先挡住信号，避免把读到的值又写一遍
+        const QSignalBlocker blocker(themeModeBox_);
+        const int index = themeModeBox_->findData(static_cast<int>(currentTheme));
+        if (index >= 0) themeModeBox_->setCurrentIndex(index);
+    }
+    if (themeHint_ != nullptr) {
+        const auto mode = currentTheme;
+        const bool dark = ThemeManager::instance().isDark();
+        QString text;
+        if (mode == AppSettings::ThemeMode::kSystem) {
+            text = QStringLiteral("跟随系统：当前系统是%1，界面已按%2显示；"
+                                  "系统主题变了这里会自动跟着变。")
+                       .arg(dark ? QStringLiteral("深色") : QStringLiteral("浅色"),
+                            dark ? QStringLiteral("深色") : QStringLiteral("浅色"));
+        } else {
+            text = QStringLiteral("当前为%1主题 · 切换后立即生效，不需要重启。")
+                       .arg(AppSettings::themeModeName(mode));
+        }
+        themeHint_->setText(text);
     }
 
     // ---- 界面缩放 ----
@@ -1215,6 +1265,20 @@ void PersonalCenterPage::onUiScaleChanged(int index) {
     }
 }
 
+void PersonalCenterPage::onThemeModeChanged(int index) {
+    if (index < 0 || themeModeBox_ == nullptr) return;
+    bool ok = false;
+    const int raw = themeModeBox_->itemData(index).toInt(&ok);
+    if (!ok) return;
+    const auto mode = static_cast<AppSettings::ThemeMode>(raw);
+    // 主题管理器会顺手把偏好写进 QSettings，这里不用再存一遍
+    ThemeManager::instance().setMode(mode);
+    refreshSettings();
+    setStatus(settingsStatus_,
+              QStringLiteral("已切换为%1主题 · 无需重启").arg(AppSettings::themeModeName(mode)),
+              true);
+}
+
 void PersonalCenterPage::onRestartApp() {
     const QString exe = QCoreApplication::applicationFilePath();
     // 不带原命令行参数：重启走常规启动流程，记住的令牌仍在，会自动登录
@@ -1273,9 +1337,14 @@ void PersonalCenterPage::onOpenDataDir() {
 
 void PersonalCenterPage::onResetSettings() {
     AppSettings::resetStartupPreferences();
+    // 恢复默认要把主题也拉回浅色（resetStartupPreferences 已经把键删了，
+    // themeMode() 此时读到的就是默认值）
+    ThemeManager::instance().setMode(AppSettings::themeMode());
     refreshSettings();
     setStatus(settingsStatus_,
-              QStringLiteral("已恢复默认：开屏仅首次启动播放（下次启动会重新播放一次）"), true);
+              QStringLiteral("已恢复默认：开屏仅首次启动播放（下次启动会重新播放一次）、"
+                             "界面缩放 100%、主题浅色"),
+              true);
 }
 
 void PersonalCenterPage::onAddTag() {

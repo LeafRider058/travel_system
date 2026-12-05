@@ -10,6 +10,7 @@
 //   travel_system.exe --splash --shot a.png 只截开屏动画的一帧
 //   travel_system.exe --no-splash           跳过开屏，直接进界面
 //   travel_system.exe --reset-splash        清除「已播放过」标记，下次启动重新按首次处理
+//   travel_system.exe --theme=dark          强制深色 / light / system（覆盖本机偏好，截图用）
 //
 // 开屏播不播由「个人中心 → 设置 → 启动体验」的本机偏好决定（默认仅首次启动），
 // 上面的命令行开关只做临时覆盖。
@@ -31,6 +32,7 @@
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
 #include "remote_store.h"             // 服务器存储配置（--server / 配置文件）
 #include "splash_screen.h"            // 开屏动画：AI 智算路网
+#include "theme.h"                    // 主题（浅色 / 深色）换算与管理
 #include "user_session.h"             // 记住账号（--remember / --forget-login）
 #include "ui/diary_main_window.h"     // 日记社区 + 压缩 + AIGC
 #include "unified_app_window.h"       // 一体化现代主窗口
@@ -57,14 +59,16 @@ int main(int argc, char** argv) {
     // 不依赖 QCoreApplication 实例。
     travel::ui::AppSettings::applyUiScaleEnvironment();
 
-    QApplication app(argc, argv);
+    // 必须是主题感知的那一个：控件级 setStyleSheet 只能靠重写 notify() 拦住，
+    // 换成普通 QApplication，深色偏好对控件样式就完全失效（见 theme.h）。
+    QApplication* appPtr = travel::ui::createThemedApplication(argc, argv);
+    QApplication& app = *appPtr;
     app.setApplicationName(QStringLiteral("travel_system"));
     app.setOrganizationName(QStringLiteral("BUPT-DataStructure"));
 
     QFont font(QStringLiteral("Microsoft YaHei UI"), 9);
     app.setFont(font);
     app.setWindowIcon(travel::ui::makeAppWindowIcon());
-    app.setStyleSheet(travel::ui::globalStyleSheet());
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("基于大模型的个性化旅游系统"));
@@ -124,6 +128,10 @@ int main(int argc, char** argv) {
         QStringLiteral("强制播放开屏动画，忽略设置里的「首次 / 每次 / 不播放」策略"));
     QCommandLineOption noSplashOption(QStringLiteral("no-splash"),
                                       QStringLiteral("跳过开屏动画，直接进入界面"));
+    QCommandLineOption themeOption(
+        QStringLiteral("theme"),
+        QStringLiteral("界面主题：light / dark / system（覆盖本机偏好，验收截图用）"),
+        QStringLiteral("mode"));
     QCommandLineOption resetSplashOption(
         QStringLiteral("reset-splash"),
         QStringLiteral("清除「本机已播放过」标记，下次启动重新按首次启动处理"));
@@ -145,7 +153,26 @@ int main(int argc, char** argv) {
     parser.addOption(splashOption);
     parser.addOption(noSplashOption);
     parser.addOption(resetSplashOption);
+    parser.addOption(themeOption);
     parser.process(app);
+
+    // 主题：读本机偏好（浅色 / 深色 / 跟随系统）→ 铺全局样式表。
+    // 必须在任何窗口构造之前完成——窗口一建出来，控件的样式就会被
+    // 主题管理器按当前模式登记并换算（见 theme.h）。
+    travel::ui::ThemeManager::instance().bootstrap();
+
+    // 命令行 --theme 覆盖本机偏好：只影响本次运行，不写回设置
+    // （否则验收脚本截一次图就把用户的偏好改了）。
+    if (parser.isSet(themeOption)) {
+        const QString theme = parser.value(themeOption).trimmed().toLower();
+        auto mode = travel::ui::AppSettings::ThemeMode::kLight;
+        if (theme == QLatin1String("dark")) {
+            mode = travel::ui::AppSettings::ThemeMode::kDark;
+        } else if (theme == QLatin1String("system")) {
+            mode = travel::ui::AppSettings::ThemeMode::kSystem;
+        }
+        travel::ui::ThemeManager::instance().setMode(mode, false);
+    }
 
     // 演示 / 验收：把「已播放过」清掉，下一次启动就能重新看到首次启动的开屏
     if (parser.isSet(resetSplashOption)) {

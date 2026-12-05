@@ -65,7 +65,23 @@ public:
     // 外部已经显式设了 QT_SCALE_FACTOR（CI / 调试脚本）时不覆盖。
     static void applyUiScaleEnvironment();
 
-    // 恢复本页默认（开屏 = 仅首次启动 + 清掉已播标记，界面缩放 = 100%）；不动账号与登录令牌
+    // ---- 外观：主题 ----
+    // 为什么放在「本机偏好」而不是账号里：主题是这台机器的屏幕舒适度问题，
+    // 换个人登录不该被改掉；而且「跟随系统」这种选项本身就只跟本机有关。
+    // 存 "light" / "dark" / "system" 三个字符串而不是数字：
+    // 万一以后加一档，旧的配置文件也不会因为枚举错位而读出别的东西。
+    enum class ThemeMode {
+        kLight = 0,  // 浅色
+        kDark = 1,   // 深色
+        kSystem = 2, // 跟随系统
+    };
+
+    static ThemeMode themeMode();
+    static void setThemeMode(ThemeMode mode);
+    static QString themeModeName(ThemeMode mode);  // 下拉框文案
+
+    // 恢复本页默认（开屏 = 仅首次启动 + 清掉已播标记，界面缩放 = 100%，
+    // 主题 = 跟随系统）；不动账号与登录令牌
     static void resetStartupPreferences();
 };
 

@@ -283,7 +283,8 @@ travel_system/
 │   ├── 11_vector_tiles.md            # 矢量瓦片与地图渲染
 │   ├── 12_splash_animation.md        # 开屏动画「AI 智算路网」：分层、时间轴、启动策略
 │   ├── 13_app_settings.md            # 设置页与本机偏好：开屏三档、界面缩放、快捷键
-│   └── 14_ui_redesign.md             # 界面视觉重设计：深海 → 极光主题与 token 体系
+│   ├── 14_ui_redesign.md             # 界面视觉重设计：深海 → 极光主题与 token 体系
+│   └── 15_dark_mode.md               # 双主题：浅色柔化、深色模式与语义感知颜色换算
 ├── data/
 │   ├── README.md                     # 字段字典、来源与许可、复现命令
 │   ├── raw/                          # 景点数据三阶段产物：SPARQL → 富化 → CSV（471 行）
@@ -554,6 +555,7 @@ test(vector-tile): 补充 graphKey 缓存失效断言
 | [12 开屏动画「AI 智算路网」](docs/12_splash_animation.md) | 画面分层、2.84 s 时间轴、接入方式、启动策略、踩坑记录 | ✅ |
 | [13 个人中心设置与本机偏好](docs/13_app_settings.md) | 设置页结构、开屏三档策略、界面缩放、快捷键、存储键与验证 | ✅ |
 | [14 界面视觉重设计](docs/14_ui_redesign.md) | 深海 → 极光主题、设计 token、自绘底板、控件规范与各页落点 | ✅ |
+| [15 双主题：浅色柔化与深色模式](docs/15_dark_mode.md) | 语义感知颜色换算、幂等守卫、事件拦截、富文本与地图盲区、10 个坑 | ✅ |
 | [data/README.md](data/README.md) | 数据来源与许可、字段字典、覆盖率与已知缺口 | ✅ |
 
 ---

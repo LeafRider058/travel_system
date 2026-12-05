@@ -168,6 +168,8 @@ if(TS_BUILD_GUI)
         add_executable(travel_system WIN32
             src/ui/main.cpp
             src/ui/app_theme.h
+            src/ui/theme.cpp
+            src/ui/theme.h
             src/ui/app_icons.h
             src/ui/unified_app_window.cpp
             src/ui/unified_app_window.h
@@ -235,6 +237,27 @@ if(TS_BUILD_GUI)
             target_compile_definitions(travel_system PRIVATE HAVE_QT_MULTIMEDIA=1)
             message(STATUS "Qt6 Multimedia found: in-app AI MP4 video playback enabled")
         endif()
+
+        # 主题引擎自检：换算语义正确 + 来回切换不漂移
+        add_executable(ts_theme_tests
+            tests/test_theme.cpp
+            src/ui/theme.cpp
+            src/ui/map_style.cpp
+            src/ui/map_style.h
+            src/ui/theme.h
+            src/ui/app_settings.cpp
+            src/ui/app_settings.h
+            src/ui/app_theme.h
+        )
+        target_include_directories(ts_theme_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+        )
+        target_link_libraries(ts_theme_tests PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Widgets
+        )
+        add_test(NAME theme_unit COMMAND ts_theme_tests)
 
         set_target_properties(travel_system PROPERTIES
             WIN32_EXECUTABLE ON

@@ -27,42 +27,52 @@ namespace travel::ui {
 
 // ---------------------------------------------------------------------------
 // 设计 token
+//
+// 注意：这里是 `inline const char*` 而不是 `inline constexpr const char*`——
+// 刻意留成可改的变量，主题系统（theme.h）在切换浅色 / 深色时会整体改写它们，
+// 所有引用点（QString::fromUtf8(ink::kTitle)）写法一字不用动就能跟着变。
+//
+// 浅色底刻意不做纯白：
+//   画布 #EBF0F8（灰蓝）→ 卡片 #F9FBFE（近白但不是纯白）→ 内嵌块 #F2F6FC，
+//   层次靠「描边 + 投影」拉开，而不是靠亮度差。大面积纯白在屏幕上会反光刺眼，
+//   尤其在投影仪 / 夜间灯光下；近白配灰蓝画布，观感安静很多。
 // ---------------------------------------------------------------------------
 namespace ink {
-inline constexpr const char* kTitle = "#0B1729";   // 页面 / 卡片标题
-inline constexpr const char* kBody = "#2A3B55";    // 正文
-inline constexpr const char* kMuted = "#5D7290";   // 次要说明
-inline constexpr const char* kFaint = "#8FA1B8";   // 最弱一级（脚注、占位）
+inline const char* kTitle = "#152238";  // 页面 / 卡片标题
+inline const char* kBody = "#3B4D69";   // 正文
+inline const char* kMuted = "#687A9A";  // 次要说明
+inline const char* kFaint = "#96A6BC";  // 最弱一级（脚注、占位）
 }  // namespace ink
 
 namespace line {
-inline constexpr const char* kHair = "#E7EDF6";        // 卡片描边
-inline constexpr const char* kHairStrong = "#D5E0EF";  // 输入框描边
+inline const char* kHair = "#E1E8F2";        // 卡片描边
+inline const char* kHairStrong = "#D0DBEA";  // 输入框描边
 }  // namespace line
 
 namespace bg {
-inline constexpr const char* kCanvas = "#F5F8FD";      // 画布
-inline constexpr const char* kSurface = "#FFFFFF";     // 卡片
-inline constexpr const char* kSunken = "#F7F9FE";      // 表头 / 内嵌块
+inline const char* kCanvas = "#EBF0F8";  // 画布
+inline const char* kSurface = "#F9FBFE"; // 卡片
+inline const char* kSunken = "#F2F6FC";  // 表头 / 内嵌块
 }  // namespace bg
 
 namespace brand {
-inline constexpr const char* kMain = "#2A5BF7";
-inline constexpr const char* kDeep = "#1B41D6";
-inline constexpr const char* kLift = "#4B78FF";
-inline constexpr const char* kSoft = "#EBF1FF";
-inline constexpr const char* kCyan = "#0BA5C7";
-inline constexpr const char* kMint = "#0E9F6E";
-inline constexpr const char* kMintSoft = "#E7F8F1";
-inline constexpr const char* kSand = "#E08A0B";
-inline constexpr const char* kSandSoft = "#FEF4E2";
-inline constexpr const char* kViolet = "#7C3AED";
-inline constexpr const char* kVioletSoft = "#F3ECFE";
-inline constexpr const char* kRose = "#DC2626";
-inline constexpr const char* kRoseSoft = "#FDECEC";
+inline const char* kMain = "#2A5BF7";
+inline const char* kDeep = "#1B41D6";
+inline const char* kLift = "#4B78FF";
+inline const char* kSoft = "#EDF2FF";
+inline const char* kCyan = "#0BA5C7";
+inline const char* kMint = "#0E9F6E";
+inline const char* kMintSoft = "#E9F8F2";
+inline const char* kSand = "#E08A0B";
+inline const char* kSandSoft = "#FEF6E6";
+inline const char* kViolet = "#7C3AED";
+inline const char* kVioletSoft = "#F5EEFE";
+inline const char* kRose = "#DC2626";
+inline const char* kRoseSoft = "#FDEDED";
 }  // namespace brand
 
 // 深色底（侧栏 / Hero / 登录左栏）用的三档
+// 这三块永远是深底，不随主题变化，因此保持 constexpr。
 namespace deep {
 inline constexpr const char* kInk = "#071427";
 inline constexpr const char* kMid = "#0B1E3E";
@@ -155,6 +165,25 @@ inline void applySoftShadow(QWidget* w) {
 }
 
 // ---------------------------------------------------------------------------
+// 深色作用域登记钩子
+//
+// GradientPanel（侧栏 / Hero / 登录左栏）永远是深底自绘，里面的白字、玻璃按钮
+// 是按深底设计的：主题换算器绝不能把它们当成「浅底上的深色文字」翻掉。
+// theme.cpp 启动时把登记函数挂上来，GradientPanel 构造时自动登记自己——
+// 这样以后新增使用点时不会漏标（漏标的后果是深色模式下深底上出现深色字）。
+// ---------------------------------------------------------------------------
+namespace theme_hook {
+// inline 变量：整个程序只有一份，theme.cpp 往里写、GradientPanel 从里读
+inline void (*markDarkScope)(QWidget*) = nullptr;
+}  // namespace theme_hook
+
+inline void registerDarkScopeWidget(QWidget* w) {
+    if (theme_hook::markDarkScope != nullptr && w != nullptr) {
+        theme_hook::markDarkScope(w);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 自绘底板：深海渐变 + 双色极光 + 点阵 + 航线母题
 //
 // 为什么不用 QSS 渐变：QSS 只能画线性渐变，画不出光晕与航线，做出来永远是
@@ -174,6 +203,8 @@ public:
         setFrameShape(QFrame::NoFrame);
         setAttribute(Qt::WA_StyledBackground, false);
         setAutoFillBackground(false);
+        // 登记为深色作用域：本面板及其全部子控件的样式在换算时整块跳过
+        registerDarkScopeWidget(this);
     }
 
 protected:

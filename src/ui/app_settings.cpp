@@ -18,6 +18,7 @@ constexpr const char* kSettingsApp = "ZhiYou";
 constexpr const char* kSplashModeKey = "app/splash/mode";
 constexpr const char* kSplashShownAtKey = "app/splash/shownAt";
 constexpr const char* kUiScaleKey = "app/ui/scale";
+constexpr const char* kThemeModeKey = "app/ui/theme";
 
 QString modeKey(AppSettings::SplashMode mode) {
     switch (mode) {
@@ -28,6 +29,18 @@ QString modeKey(AppSettings::SplashMode mode) {
         case AppSettings::SplashMode::kFirstRun:
         default:
             return QStringLiteral("first");
+    }
+}
+
+QString themeKey(AppSettings::ThemeMode mode) {
+    switch (mode) {
+        case AppSettings::ThemeMode::kDark:
+            return QStringLiteral("dark");
+        case AppSettings::ThemeMode::kSystem:
+            return QStringLiteral("system");
+        case AppSettings::ThemeMode::kLight:
+        default:
+            return QStringLiteral("light");
     }
 }
 
@@ -103,7 +116,37 @@ void AppSettings::resetStartupPreferences() {
     store.remove(QString::fromUtf8(kSplashModeKey));
     store.remove(QString::fromUtf8(kSplashShownAtKey));
     store.remove(QString::fromUtf8(kUiScaleKey));
+    store.remove(QString::fromUtf8(kThemeModeKey));
     store.sync();
+}
+
+// ---------------------------------------------------------------------------
+// 外观：主题
+// ---------------------------------------------------------------------------
+AppSettings::ThemeMode AppSettings::themeMode() {
+    QSettings store(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    const QString value = store.value(QString::fromUtf8(kThemeModeKey)).toString();
+    if (value == QStringLiteral("dark")) return ThemeMode::kDark;
+    if (value == QStringLiteral("system")) return ThemeMode::kSystem;
+    return ThemeMode::kLight;  // 未设置 / 写坏都回到浅色
+}
+
+void AppSettings::setThemeMode(ThemeMode mode) {
+    QSettings store(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    store.setValue(QString::fromUtf8(kThemeModeKey), themeKey(mode));
+    store.sync();
+}
+
+QString AppSettings::themeModeName(ThemeMode mode) {
+    switch (mode) {
+        case ThemeMode::kDark:
+            return QStringLiteral("深色");
+        case ThemeMode::kSystem:
+            return QStringLiteral("跟随系统");
+        case ThemeMode::kLight:
+        default:
+            return QStringLiteral("浅色");
+    }
 }
 
 // ---------------------------------------------------------------------------

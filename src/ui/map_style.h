@@ -11,6 +11,7 @@
 
 #include <QColor>
 #include <QString>
+#include <QtGlobal>
 
 namespace travel::ui {
 
@@ -48,7 +49,31 @@ struct MapStyle {
     // 背景
     QColor background = QColor(242, 245, 240);
 
+    // 深色皮肤开关。地图是 QPainter 自绘的，不走 QSS，换算器管不到，
+    // 只能靠这个标志拿到当前主题（由 ThemeManager 在切换时写入）。
+    static inline bool darkSkin = false;
+
     static MapStyle forZoom(int zoom);
 };
+
+// ---------------------------------------------------------------------------
+// 底图皮肤：把浅色底图色换成深色底图色。
+//
+// 只动「底图」，不动「标注」：路线高亮、选点图钉这类高饱和色必须原样保留，
+// 否则深色地图上路线就认不出来了。判定用亮度——底图色都是低饱和的浅灰绿，
+// 品牌色则饱和且偏深，两者不会混淆。
+// ---------------------------------------------------------------------------
+inline QColor mapSkin(const QColor& c) {
+    if (!MapStyle::darkSkin) return c;
+    const qreal mx = qMax(c.redF(), qMax(c.greenF(), c.blueF()));
+    const qreal mn = qMin(c.redF(), qMin(c.greenF(), c.blueF()));
+    const qreal l = (mx + mn) / 2.0;
+    // 纯白在底图里是「道路芯线」，要比底色亮一档，否则路网直接消失
+    if (l >= 0.98) return QColor(58, 74, 102);
+    if (l >= 0.90) return QColor(16, 23, 36);   // 底图底色
+    if (l >= 0.78) return QColor(24, 34, 52);   // 次级底 / 建筑
+    if (l >= 0.60) return QColor(42, 55, 82);   // 描边 / 建筑轮廓
+    return c;
+}
 
 }  // namespace travel::ui

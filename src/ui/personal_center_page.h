@@ -77,6 +77,7 @@ private:
     void onPreviewSplash();
     void onResetSplashFirstRun();
     void onUiScaleChanged(int index);
+    void onThemeModeChanged(int index);
     void onRestartApp();
     void onToggleRemember(bool on);
     void onClearRemembered();
@@ -144,6 +145,8 @@ private:
     QComboBox* uiScaleBox_ = nullptr;
     QLabel* uiScaleHint_ = nullptr;
     QLabel* uiScaleStatus_ = nullptr;
+    QComboBox* themeModeBox_ = nullptr;
+    QLabel* themeHint_ = nullptr;
     QCheckBox* rememberCheck_ = nullptr;
     QLabel* rememberHint_ = nullptr;
     QLabel* rememberStatus_ = nullptr;
