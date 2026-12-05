@@ -191,6 +191,8 @@ if(TS_BUILD_GUI)
             src/ui/nearby_map_widget.h
             src/ui/map_tiles.cpp
             src/ui/map_tiles.h
+            src/ui/map_quality.cpp
+            src/ui/map_quality.h
             src/ui/remote_store.cpp
             src/ui/remote_store.h
             src/ui/vector_tile.cpp
@@ -336,6 +338,8 @@ if(TS_BUILD_GUI)
             src/ui/map_style.h
             src/ui/tile_source.cpp
             src/ui/tile_source.h
+            src/ui/map_quality.cpp
+            src/ui/map_quality.h
         )
         target_include_directories(test_vector_tile PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include

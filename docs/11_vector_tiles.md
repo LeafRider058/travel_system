@@ -478,15 +478,123 @@ public:
   `--zoom-steps 0/3/6/9/12` 之间无差异（4.0±0.2 s），说明换级不引入可感知停顿。
 - 瓦片层级切换阈值：`chooseTileZoom()` 按「屏幕宽度 / 256」取 2 的幂次，
   视野每翻一倍升一级，落在 `[z13, z18]`。
-- 单元测试：`test_vector_tile.exe` → **通过 40 项，失败 0 项**。
-- 回归：`ts_tests` **117 passed / 0 failed**；`test_member_b` **3255 通过 / 0 失败**；
+- 单元测试：`test_vector_tile.exe` → **通过 61 项，失败 0 项**（第二轮补了 21 项，见第七章）。
+- 回归：`ts_tests` **149 passed / 0 failed**；`test_member_b` **3255 通过 / 0 失败**；
   `test_member_c` Huffman 72.3%、LZ77 6.2%，均 `校验=PASS`。
 
 ### 6.5 仍然存在的限制
 
-1. 卫星图层（`AmapSatellite`）仍是栅格，放大必然模糊——这是影像数据的本质，无法矢量化。
+1. 卫星图层（`AmapSatellite`）仍是栅格，无法矢量化。第二轮已补**影像金字塔**（z13~z18 按视图
+   比例换级，见 7.1），放大到数据源原生分辨率（z18）为止都清晰；超过 z18 只剩插值放大，
+   高德在 z19 起返回「此区域无卫星图」占位图，已做识别与父层降级。
 2. `Schematic`（纯路网）模式仍走原来的 `drawRoads()` 直接绘制图元，未切换到矢量瓦片管线；
    两条路径并存，行为一致但存在重复代码。
 3. 建筑是数据模型里的「点 + 固定半边长」生成的方块，不是真实轮廓；
    接入真实建筑轮廓需要 `(待补充)` 来源的矢量面数据。
 4. 预生成覆盖范围与提交物体积上限仍为 `(待补充)`：当前运行时生成，不产生提交物。
+
+## 七、第二轮：四个渲染问题的修复记录
+
+本轮针对「卫星图放大不清晰 / 标记路线后缩放路线消失 / 同一路双向线路重叠 / 道路拟合瑕疵」
+四个问题做修复。除问题 1 需要改动卫星栅格管线外，其余三项都在矢量管线内完成。
+
+### 7.1 问题一：卫星影像金字塔
+
+**根本原因**：`MapView::loadRealMapTiles()` 只用站点基准层级（约 z16）下载一次 4×3 共 12 张
+256 px 瓦片，之后所有放大都靠 `QGraphicsPixmapItem::setScale()` 双线性插值拉伸同一批位图，
+不存在任何换级逻辑。
+
+**改动**：
+
+| 文件:行 | 说明 |
+| --- | --- |
+| `src/ui/map_quality.h:21-29` | 新增 `kRasterZoomMin=13`、`kRasterZoomMax=18`、`clampRasterZoom(want, baseZoom)` |
+| `src/ui/map_quality.cpp` | 实现层级夹取；`baseZoom` 本身也夹在 `[13,18]`，保证任何输入都安全 |
+| `src/ui/map_view.h:124,127,196` | 新增 `refreshRasterTiles()`、`fetchSatelliteAncestor()`、`layoutRasterGrid()` 声明与 `activeRasterZoom_` 等成员 |
+| `src/ui/map_view.cpp:333-352` | `loadRealMapTiles()` 记录基准层级并改调 `layoutRasterGrid(want, true)`；首次布局即按 `viewScale()` 反推层级，不再固定基准层级 |
+| `src/ui/map_view.cpp:356-520` | `layoutRasterGrid()` 网格改为**覆盖当前可见矩形**（四角换算分数瓦片坐标，上限 10×8），并按 `metersPerPixel(lat, zoom)` 逐级重算 `cellW/cellH` 与 `setScale(mpp)` |
+| `src/ui/map_view.cpp:527-610` | 新增 `fetchSatelliteAncestor()`：占位图或缓存缺失时逐级向父层取瓦片，裁剪子块后再缩放到 256 px |
+| `src/ui/map_view.cpp:849-879` | 新增 `refreshRasterTiles()`：由 `viewScale()` 推导目标层级，变化时递增 `tileGen_`、清空旧瓦片并重新铺排 |
+| `src/ui/map_view.cpp:1306,1314,1343` | `zoomIn` / `zoomOut` / `wheelEvent` 末尾调用 `refreshRasterTiles()` |
+
+**两个必须记住的判据**：
+
+1. **占位图不能用亮度标准差识别。** 实测高德 z19 占位图 std≈0.78，但 z18 的真实水域/夜景
+   影像 std 也只有 2.77，标准差判据会把真实影像误判成占位图，于是一路退到 z13，整屏发灰。
+   最终判据是「缩到 64×64 后颜色种类 ≤ 40 且主色占比 ≥ 0.85」，实测 z19 命中
+   （`uniq64=23, dom=0.907`），z18 不命中（`uniq64=114, dom=0.416`）。
+2. **高德注记层（`style=8`）在深层级不是透明注记。** z16 不透明像素仅 2.2%，z17/z18 为 0%，
+   低层级却是整幅底图渲染结果，被放大后就是那块「巨大模糊字」。现在只有
+   `zoom <= rasterBaseZoom_` 才请求注记层，深层级改用我们自己的矢量注记。
+
+### 7.2 问题二：缩放后路线消失
+
+**根本原因**：`redrawGraphOverlay()` → `clearGraphItems()` 会 `removeList(pathItems_)` 并
+`delete` 掉路线缎带，而重画时只调 `drawRoads/drawNodes/drawFocusLandmark/drawSelection`，
+**从不重画路线**；`MapView` 也没有缓存路线节点序列，无从复现。
+
+| 文件:行 | 说明 |
+| --- | --- |
+| `src/ui/map_view.h:134,185` | 新增 `redrawCachedRoute()`，成员 `routePath_` / `routeCore_` / `routeHalo_` / `hasRoute_` |
+| `src/ui/map_view.cpp:1128-1133` | `drawRouteRibbon()` 开头缓存本次路线（绘制失败则 `hasRoute_=false`） |
+| `src/ui/map_view.cpp:1110` | `clearOverlay()` 同时清掉路线缓存 |
+| `src/ui/map_view.cpp:1116-1122` | `redrawCachedRoute()` 用局部副本调回 `drawRouteRibbon()`，避免递归清空 |
+| `src/ui/map_view.cpp:166,292` | `redrawGraphOverlay()` 与 `rebuild()` 末尾补调 `redrawCachedRoute()` |
+
+### 7.3 问题三：同一路双向线路重叠
+
+**根本原因**：往返路线被拼成一条 `path`（同一条路正反各走一遍），而 `drawRouteRibbon()`
+用单条 `QPainterPath` 直连节点坐标，两条重叠段的缎带完全重合。
+
+**改动**（`src/ui/map_view.cpp:1155-1190`）：按「行进方向右侧横移」处理。用
+`std::map<std::pair<int,int>,int>` 统计**无向线段** `(min(a,b),max(a,b))` 的出现次数，
+出现 ≥2 次的段判为双向；反向段的单位法向量 `(-dy, dx)/len` 自动取反，于是同一规则
+把两个方向推到道路两侧，**不依赖道路实际宽度数据**。横移量 `3.4 * pxToScene(1.0)` 屏幕像素。
+`QPainterPath` 按相邻段偏移量的 `manhattanLength() > 1e-6` 决定 `moveTo` 还是继续 `lineTo`，
+保证同偏移段之间连续性；箭头 chevron 也同步加偏移。
+
+### 7.4 问题四：道路拟合瑕疵
+
+**根本原因**：三条叠加 —— ① `Pt` 是整数像素坐标，Douglas-Peucker 输出仍是整数，量化抖动
+被直接放大成图节点坐标；② `simplifyPolyline(chain, 1.8)` 只做一次固定 eps 的 DP，90 度转折
+被保留成硬角；③ 骨架交叉口附近会分出极短分叉，放大后是一根根细刺。
+
+| 文件:行 | 说明 |
+| --- | --- |
+| `src/ui/map_quality.h:36-46` | 新增 `chaikinSmooth()`、`simplifyPolyline()`（浮点 DP）、`smoothRoadPolyline()` |
+| `src/ui/map_quality.cpp` | 实现角切与浮点 DP；`smoothRoadPolyline` = 角切 2 轮 + DP(0.6) |
+| `src/ui/map_road_extractor.cpp:286-291,376,402` | 新增 `nodeExact`（`QPointF` 亚像素坐标）与 `nodes` 一一对应 |
+| `src/ui/map_road_extractor.cpp:392` | 折线改为 `smoothRoadPolyline(coarseF, 2, 0.6)` 三段式 |
+| `src/ui/map_road_extractor.cpp:420-440` | 新增「剪毛刺」：反复剪掉「非路口、度数 1、边长 < 6 m」的末梢边 |
+| `src/ui/map_road_extractor.cpp:502-503` | 建图改用 `nodeExact` 亚像素坐标 |
+
+### 7.5 附带修复：纯矢量模式路网被挤到画布边缘
+
+`rebuild()` 的 `Schematic` 分支此前没有像 `Amap2D` 分支那样用 `sceneWorldRect()` 重建
+`mapBounds_`，仍沿用栅格坐标 `(0,0,W,H)`（y 正半平面），而节点坐标是
+`mapPoint(x,y)=(x,-y)`（y 负半平面），于是节点全在矩形之外。
+修复见 `src/ui/map_view.cpp` 的 `Schematic` 分支开头（用 `sceneWorldRect()` 重建
+`mapBounds_` 与 `focusScenePos_`）。
+
+### 7.6 可测试化重构
+
+把散落在 `map_view.cpp` / `map_road_extractor.cpp` 里的纯算法抽成
+`src/ui/map_quality.h` / `.cpp`（不依赖 `MapView` 与网络），使测试目标能直接链接。
+`tests/test_vector_tile.cpp` 新增 21 项断言：
+
+- `testRasterZoomClamp`（7 项）：层级夹取与单调性；
+- `testPlaceholderDetection`（4 项）：纯色 / 彩色噪声 / 棋盘格 / 空图；
+- `testPolylineSmoothing`（6 项）：共线直线不越界、90 度台阶产生斜边、端点保持、
+  DP 精简共线点、空/单点/两点边界。
+
+`test_vector_tile.exe` → **通过 61 项，失败 0 项**。
+
+### 7.7 本轮验证
+
+- 构建：`cmake --build build` 无 error。
+- 测试：`ts_tests` 149 / `test_member_b` 3255 / `test_member_c` 全绿 / `test_vector_tile` 61。
+- 截图（1920×1200，`--module=route --demo --zoom-steps N`）：
+  - 卫星 `--layer sat`：0/5/9/13 档均可见真实影像 + 路网叠层，无灰屏、无占位图；
+    清晰度量化（拉普拉斯方差，同区域）1470.9 / 975.3 / 804.6 / 830.6。
+  - 纯矢量 `--layer vec`：0/3 档路网铺满画布、折线平滑、注记胶囊清晰。
+  - 路线：放大 5 档后路线仍完整可见；往返路线在重叠段呈两条平行线。

@@ -2,11 +2,14 @@
 // 高德真实平面图 / 卫星图 + 精确 WGS-84->GCJ-02 火星坐标纠偏 + 高德纯路网骨架 1:1 贴路渲染
 #include "map_view.h"
 
+#include "map_quality.h"
+
 #include "map_tiles.h"
 
 #include <QBrush>
 #include <QCursor>
 #include <QDir>
+#include <QFile>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGraphicsEllipseItem>
@@ -23,6 +26,9 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
+#include <map>
+#include <utility>
+#include <vector>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QShowEvent>
@@ -46,6 +52,11 @@ constexpr int kNodeRole = 0;
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kGridX = 4;  // 4x3 紧凑高清真实视口（1024x768）
 constexpr int kGridY = 3;
+
+// 占位图判定、层级夹取与折线平滑都在 map_quality.h（纯函数，可单测）。
+// 高德影像在大多数区域只到 z18，z19 起返回「此区域无卫星图」占位图。
+using travel::ui::clampRasterZoom;
+using travel::ui::isPlaceholderTile;
 
 QPointF mapPoint(double x, double y) { return QPointF(x, -y); }
 
@@ -151,6 +162,8 @@ void MapView::redrawGraphOverlay() {
     drawNodes();
     drawFocusLandmark();
     drawSelection();
+    // clearGraphItems() 会连路径缎带一起删掉，这里必须补画，否则缩放一次路线就没了。
+    redrawCachedRoute();
 }
 
 void MapView::rebuild() {
@@ -200,6 +213,13 @@ void MapView::rebuild() {
     hasFocusPos_ = true;
 
     if (layerMode_ == MapLayerMode::Schematic) {
+        // 纯路网模式同样使用 mapPoint(x,y)=(x,-y) 的路网场景坐标，不能沿用
+        // 栅格瓦片的 (0,0,W,H) 矩形，否则节点全在矩形之外，路网被挤到画布边缘。
+        const QRectF world = sceneWorldRect();
+        if (!world.isEmpty()) {
+            mapBounds_ = world;
+            focusScenePos_ = world.center();
+        }
         setBackgroundBrush(QColor(242, 245, 240));
         drawBackdrop();
         emit tileStatusChanged(QStringLiteral("纯矢量路网模式"));
@@ -268,6 +288,8 @@ void MapView::rebuild() {
     fitAll();
     // 场景尺寸与视图变换都已确定，此时才能正确推导瓦片层级并加载可见瓦片。
     refreshVectorTiles();
+    // scene_->clear() 删掉了包括路线在内的所有图元，切站点/换图层后要补画。
+    redrawCachedRoute();
 }
 
 void MapView::drawBackdrop() {
@@ -292,47 +314,156 @@ void MapView::loadRealMapTiles() {
         zoom = raw.zoom;
     }
 
-    double fracX = 0.0, fracY = 0.0;
-    latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
-    const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
-    const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
+    // 记录基准层级信息，供影像金字塔换级时复用。
+    {
+        double fx = 0.0, fy = 0.0;
+        latLonToFracTileXY(gcjLat, gcjLon, zoom, fx, fy);
+        rasterBaseZoom_ = zoom;
+        rasterBaseFracX_ = fx;
+        rasterBaseFracY_ = fy;
+        rasterBaseCellW_ = 256.0 * metersPerPx_;
+    }
+    // 锚点就是站点在场景里的位置（与矢量路网同一坐标系）。
+    // 固定成中心点而不是「首帧反推」，才能保证任意层级下影像都
+    // 与路网对齐；不然重建（如真实路网提取完成后）会重新锚到错位置。
+    // 地理锚点就是「站点地理坐标」在场景里落在哪里——
+    // 即 focusScenePos_（景区图钉）。用路网包围盒中心会使影像与景区错位，
+    // 因为合成路网与真实地理点并不重合。
+    if (hasFocusPos_) {
+        rasterAnchorScene_ = focusScenePos_;
+        rasterAnchorSet_ = true;
+    } else if (mapBounds_.isValid() && mapBounds_.width() > 1.0) {
+        rasterAnchorScene_ = mapBounds_.center();
+        rasterAnchorSet_ = true;
+    } else {
+        rasterAnchorSet_ = false;
+    }
+    // 首次布局也要按当前视图比例选层级：重建往往发生在用户已经放大之后，
+    // 若还按基准层级铺布，会把一张低层瓦片拉成巨大的模糊块。
+    int want = rasterBaseZoom_;
+    const double vs = viewScale();
+    if (vs > 0.0) {
+        const double rawLevel =
+            std::log2(std::max(1e-9, 156543.03392 * std::cos(gcjLat * kPi / 180.0) * vs));
+        want = static_cast<int>(std::lround(rawLevel));
+        want = clampRasterZoom(want, rasterBaseZoom_);
+    }
+    activeRasterZoom_ = want;
+    layoutRasterGrid(want, true);
+}
 
-    const double cellW = 256.0 * metersPerPx_;
-    const double cellH = 256.0 * metersPerPx_;
+// 按给定层级铺一层 4x3 的影像瓦片网格。换级时只换 zoom，场景位置保持不变。
+void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
+    double fracX = 0.0, fracY = 0.0;
+    if (customGeoActive_) {
+        latLonToFracTileXY(customGcjLat_, customGcjLon_, zoom, fracX, fracY);
+    } else if (service_ != nullptr) {
+        double gcjLat = 0.0, gcjLon = 0.0;
+        const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
+        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
+        latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
+    } else {
+        return;
+    }
+    // 每个层级每像素米数不同，瓦片在场景里的尺寸必须按层级重算，
+    // 否则换级后影像会与矢量路网错位。
+    const double mpp = travel::ui::metersPerPixel(
+        customGeoActive_ ? customGcjLat_ : (service_ != nullptr ? siteGeoFor(service_->site()).lat : 0.0),
+        zoom);
+    const double cellW = 256.0 * mpp;
+    const double cellH = 256.0 * mpp;
+
+    // 网格必须盖住「当前可见区域」，而不是围绕站点画一个固定 4x3。
+    // 用户放大后视口只对应几张瓦片，固定网格会把大片区域留白。
+    // 这里把可视矩形的四角换算成瓦片坐标后取包围范围。
+    const double tileSceneSize = 256.0 * mpp;
+    double fLeft = fracX;
+    double fTop = fracY;
+    double fRight = fracX;
+    double fBottom = fracY;
+    if (rasterAnchorSet_ && tileSceneSize > 1e-9) {
+        const QRectF vis = mapToScene(viewport()->rect()).boundingRect();
+        const double baseFx = fracX + (vis.left() - rasterAnchorScene_.x()) / tileSceneSize;
+        const double baseFy = fracY + (vis.top() - rasterAnchorScene_.y()) / tileSceneSize;
+        const double rightFx = fracX + (vis.right() - rasterAnchorScene_.x()) / tileSceneSize;
+        const double bottomFy = fracY + (vis.bottom() - rasterAnchorScene_.y()) / tileSceneSize;
+        fLeft = std::min(baseFx, rightFx);
+        fRight = std::max(baseFx, rightFx);
+        fTop = std::min(baseFy, bottomFy);
+        fBottom = std::max(baseFy, bottomFy);
+    } else {
+        fLeft = fracX - kGridX * 0.5;
+        fRight = fracX + kGridX * 0.5;
+        fTop = fracY - kGridY * 0.5;
+        fBottom = fracY + kGridY * 0.5;
+    }
+    int startX = static_cast<int>(std::floor(fLeft)) - 1;
+    int startY = static_cast<int>(std::floor(fTop)) - 1;
+    int spanX = static_cast<int>(std::ceil(fRight)) + 1 - startX;
+    int spanY = static_cast<int>(std::ceil(fBottom)) + 1 - startY;
+    // 单次请求量上限：最多 10x8 张，超出就从中心往外裁。
+    const int maxSpanX = 10;
+    const int maxSpanY = 8;
+    if (spanX > maxSpanX) {
+        const int centre = static_cast<int>(std::floor(fracX));
+        startX = centre - maxSpanX / 2;
+        spanX = maxSpanX;
+    }
+    if (spanY > maxSpanY) {
+        const int centre = static_cast<int>(std::floor(fracY));
+        startY = centre - maxSpanY / 2;
+        spanY = maxSpanY;
+    }
+    spanX = std::max(1, spanX);
+    spanY = std::max(1, spanY);
+
+    // 网格原点必须落在「让站点中心保持在固定场景坐标」的位置上。
+    // 只按 (0,0) 起铺的话，换到更高层级后站点在地理上偏移了半个瓦片条，
+    // 影像就会和矢量路网/节点整体错开——这正是换级后对不上的原因。
+    const double localX = (fracX - startX) * cellW;
+    const double localY = (fracY - startY) * cellH;
+    if (!rasterAnchorSet_) {
+        rasterAnchorScene_ = QPointF(localX, localY);
+        rasterAnchorSet_ = true;
+    }
+    const QPointF gridOrigin(rasterAnchorScene_.x() - localX,
+                             rasterAnchorScene_.y() - localY);
+    rasterTileWorld_ = QRectF(gridOrigin, QSizeF(spanX * cellW, spanY * cellH));
+
     const int gen = tileGen_;
     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
     const bool needExtract = (extractedKey_ != curKey);
 
     if (needExtract) {
-        stitchedRoadImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
+        stitchedRoadImage_ = QImage(spanX * 256, spanY * 256, QImage::Format_ARGB32);
         stitchedRoadImage_.fill(Qt::transparent);
         stitchedRoadDone_ = 0;
-        stitchedRoadTotal_ = kGridX * kGridY;
+        stitchedRoadTotal_ = spanX * spanY;
     }
 
     QDir().mkpath(QStringLiteral("cache/tiles"));
 
     const bool isSat = (layerMode_ == MapLayerMode::AmapSatellite);
-    pendingTiles_ = isSat ? (kGridX * kGridY * 2) : (kGridX * kGridY);
+    pendingTiles_ = isSat ? (spanX * spanY * 2) : (spanX * spanY);
     if (needExtract) {
-        pendingTiles_ += kGridX * kGridY;
+        pendingTiles_ += spanX * spanY;
     }
     loadedTiles_ = 0;
     const QString targetTag = customGeoActive_ ? customGeoName_ : QString::fromStdString(service_->site().name);
     emit tileStatusChanged(isSat ? QStringLiteral("正在定位「%1」高德卫星图与真实路网...").arg(targetTag)
                                  : QStringLiteral("正在定位「%1」高德平面图与真实路网...").arg(targetTag));
 
-    for (int gy = 0; gy < kGridY; ++gy) {
-        for (int gx = 0; gx < kGridX; ++gx) {
+    for (int gy = 0; gy < spanY; ++gy) {
+        for (int gx = 0; gx < spanX; ++gx) {
             const int tx = startX + gx;
             const int ty = startY + gy;
-            const QPointF cellPos(gx * cellW, gy * cellH);
+            const QPointF cellPos = gridOrigin + QPointF(gx * cellW, gy * cellH);
             const int serverIdx = ((tx + ty) & 3) + 1;
 
             if (!isSat) {
                 auto* item = new QGraphicsPixmapItem();
                 item->setPos(cellPos);
-                item->setScale(metersPerPx_);
+                item->setScale(mpp);
                 item->setZValue(-10);
                 scene_->addItem(item);
                 tileItems_.append(item);
@@ -346,7 +477,7 @@ void MapView::loadRealMapTiles() {
             } else {
                 auto* satItem = new QGraphicsPixmapItem();
                 satItem->setPos(cellPos);
-                satItem->setScale(metersPerPx_);
+                satItem->setScale(mpp);
                 satItem->setZValue(-10);
                 scene_->addItem(satItem);
                 tileItems_.append(satItem);
@@ -358,19 +489,27 @@ void MapView::loadRealMapTiles() {
                 fetchSingleTile(QStringLiteral("amapsat"), satUrl, tx, ty, zoom, gx, gy,
                                 false, satItem, gen);
 
-                auto* lblItem = new QGraphicsPixmapItem();
-                lblItem->setPos(cellPos);
-                lblItem->setScale(metersPerPx_);
-                lblItem->setZValue(-9);
-                scene_->addItem(lblItem);
-                tileItems_.append(lblItem);
+                // 注：高德的注记层（style=8）在 z17 以上基本为空，
+                // 而它在低层级里是「整张地图」的渲染结果，被放大后会变成
+                // 巨大的模糊字块。因此只在基准层级使用它，深层级改用
+                // 我们自己的矢量注记（起点/终点/景区名）。
+                if (zoom <= rasterBaseZoom_) {
+                    auto* lblItem = new QGraphicsPixmapItem();
+                    lblItem->setPos(cellPos);
+                    lblItem->setScale(mpp);
+                    lblItem->setZValue(-9);
+                    scene_->addItem(lblItem);
+                    tileItems_.append(lblItem);
 
-                const QString lblUrl = QStringLiteral(
-                                           "https://webst0%1.is.autonavi.com/appmaptile?"
-                                           "style=8&x=%2&y=%3&z=%4")
-                                           .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
-                fetchSingleTile(QStringLiteral("amaplbl"), lblUrl, tx, ty, zoom, gx, gy,
-                                false, lblItem, gen);
+                    const QString lblUrl = QStringLiteral(
+                                               "https://webst0%1.is.autonavi.com/appmaptile?"
+                                               "style=8&x=%2&y=%3&z=%4")
+                                               .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
+                    fetchSingleTile(QStringLiteral("amaplbl"), lblUrl, tx, ty, zoom, gx, gy,
+                                    false, lblItem, gen);
+                } else {
+                    --pendingTiles_;
+                }
             }
 
             if (needExtract) {
@@ -383,6 +522,104 @@ void MapView::loadRealMapTiles() {
             }
         }
     }
+}
+
+void MapView::fetchSatelliteAncestor(int zoom, int tx, int ty, int gx, int gy,
+                                     QGraphicsPixmapItem* targetItem, int gen, int depth)
+{
+    Q_UNUSED(gx);
+    Q_UNUSED(gy);
+    if (targetItem == nullptr || gen != tileGen_) return;
+
+    // 从立即父层开始逐层往上找。已缓存的层直接判定，
+    // 避免为了一张占位图反复请求同一个 URL。
+    const int kMaxDepth = 6;
+    for (int d = std::max(1, depth); d <= kMaxDepth; ++d) {
+        const int pz = zoom - d;
+        if (pz < 10) break;
+        const int ptx = tx >> d;
+        const int pty = ty >> d;
+        const int subX = tx - (ptx << d);
+        const int subY = ty - (pty << d);
+        const int n = 1 << d;
+
+        const QString cacheFile = QStringLiteral("cache/tiles/amapsat_%1_%2_%3.png")
+                                      .arg(pz).arg(ptx).arg(pty);
+        if (!QFile::exists(cacheFile)) continue;
+
+        QImage cached(cacheFile);
+        if (cached.isNull() || isPlaceholderTile(cached)) continue;
+
+        // 在父瓦片里裁出当前瓦片对应的那一块，再放大到 256px。
+        const int cell = std::max(1, cached.width() / n);
+        QImage crop = cached.copy(QRect(subX * cell, subY * cell, cell, cell));
+        if (crop.isNull()) continue;
+        if (crop.width() != 256 || crop.height() != 256) {
+            crop = crop.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
+        targetItem->setPixmap(QPixmap::fromImage(crop));
+        targetItem->setVisible(true);
+        ++loadedTiles_;
+        return;
+    }
+
+    // 缓存里也没有可用的父层：网络请求紧邻的父瓦片，
+    // 若它也是占位图就再往上一层。
+    if (depth > kMaxDepth) {
+        targetItem->setVisible(false);
+        ++loadedTiles_;
+        return;
+    }
+    const int pz = zoom - depth;
+    if (pz < 10) {
+        targetItem->setVisible(false);
+        ++loadedTiles_;
+        return;
+    }
+    const int ptx = tx >> depth;
+    const int pty = ty >> depth;
+    const QString cacheFile = QStringLiteral("cache/tiles/amapsat_%1_%2_%3.png")
+                                  .arg(pz).arg(ptx).arg(pty);
+    const int serverIdx = ((ptx + pty) & 3) + 1;
+    const QString url = QStringLiteral("https://webst0%1.is.autonavi.com/appmaptile?"
+                                       "style=6&x=%2&y=%3&z=%4")
+                            .arg(serverIdx).arg(ptx).arg(pty).arg(pz);
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Mozilla/5.0"));
+    QNetworkReply* reply = net_->get(req);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, cacheFile, zoom, tx, ty, targetItem, gen, depth]() {
+        reply->deleteLater();
+        if (gen != tileGen_) return;
+        if (reply->error() != QNetworkReply::NoError) return;
+        const QImage img = QImage::fromData(reply->readAll());
+        if (img.isNull()) return;
+        img.save(cacheFile, "PNG");
+        if (isPlaceholderTile(img)) {
+            // 父层也是占位图，继续往上退。
+            fetchSatelliteAncestor(zoom, tx, ty, 0, 0, targetItem, gen, depth + 1);
+            return;
+        }
+        // 刚下载的就是可用父层，直接在这里裁切，
+        // 不能再走一遍搜索（那会把刚存下的层跳过去）。
+        const int shift = depth;
+        const int subX = tx - ((tx >> shift) << shift);
+        const int subY = ty - ((ty >> shift) << shift);
+        const int n = 1 << shift;
+        const int cell = std::max(1, img.width() / n);
+        QImage crop = img.copy(QRect(subX * cell, subY * cell, cell, cell));
+        if (crop.isNull()) {
+            targetItem->setVisible(false);
+            ++loadedTiles_;
+            return;
+        }
+        if (crop.width() != 256 || crop.height() != 256) {
+            crop = crop.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
+        targetItem->setPixmap(QPixmap::fromImage(crop));
+        targetItem->setVisible(true);
+        ++loadedTiles_;
+    });
 }
 
 void MapView::loadRoadSkeletonOnly() {
@@ -446,9 +683,22 @@ void MapView::fetchSingleTile(const QString& layerKey,
     const QString cacheFile = QStringLiteral("cache/tiles/%1_%2_%3_%4.png")
                                   .arg(layerKey).arg(zoom).arg(tx).arg(ty);
 
-    auto handleImage = [this, gx, gy, feedExtractor, targetItem, gen](const QImage& img) {
+    auto handleImage = [this, gx, gy, feedExtractor, targetItem, gen, zoom, tx, ty, layerKey](const QImage& img) {
         if (gen != tileGen_) return;
+        // 高德在没有影像覆盖的区域会回一张纯色占位图（带「此区域无卫星图」字样）。
+        // 把它当真实瓦片贴上去就会整屏发灰，所以先判掉。
+        if (!img.isNull() && isPlaceholderTile(img)) {
+            // 当前层级没有影像：向上取一层的父瓦片，裁出对应四分之一放大贴上去。
+            if (targetItem != nullptr && layerKey == QStringLiteral("amapsat")) {
+                fetchSatelliteAncestor(zoom, tx, ty, gx, gy, targetItem, gen, 1);
+                return;
+            }
+            if (targetItem != nullptr) targetItem->setVisible(false);
+            ++loadedTiles_;
+            return;
+        }
         if (!img.isNull()) {
+            if (targetItem != nullptr) targetItem->setVisible(true);
             if (targetItem != nullptr) {
                 targetItem->setPixmap(QPixmap::fromImage(img));
             }
@@ -596,10 +846,45 @@ void MapView::refreshVectorTiles() {
     vectorLayer_->refreshTiles(viewScale(), visible);
 }
 
+void MapView::refreshRasterTiles() {
+    // 卫星影像是位图，无法矢量重绘；唯一能把「放大后模糊」压下去的办法是
+    // 随视图比例切换到更高层级的影像瓦片。这里按当前 viewScale 反推每像素
+    // 代表多少米，再换算成合适的瓦片层级（256*mpp*viewScale ≈ 256px）。
+    if (layerMode_ != MapLayerMode::AmapSatellite) return;
+    if (service_ == nullptr && !customGeoActive_) return;
+    if (activeRasterZoom_ < 0) return;
+
+    const double lat = customGeoActive_ ? customGcjLat_ : siteGeoFor(service_->site()).lat;
+    const double vs = viewScale();
+    if (vs <= 0.0) return;
+
+    const double rawLevel = std::log2(std::max(1e-9, 156543.03392 * std::cos(lat * kPi / 180.0) * vs));
+    int want = static_cast<int>(std::lround(rawLevel));
+    // 下界固定在站点基准层级（再低只会更糊）；上界是「高德影像实际存在的最高层级」。
+    // 超过 18 级高德返回的是「此区域无卫星图」占位图（实测 z19 整块只有 49 种颜色），
+    // 再往上取只会得到一片灰，所以必须夹住。
+    want = clampRasterZoom(want, rasterBaseZoom_);
+    if (want == activeRasterZoom_) return;
+
+    // 先递增代号，让换级前发出、尚未回来的请求在 handleImage 里被丢弃，
+    // 否则它们会往即将销毁的图元里写像素。
+    ++tileGen_;
+    for (QGraphicsItem* it : tileItems_) {
+        scene_->removeItem(it);
+        delete it;
+    }
+    tileItems_.clear();
+
+    activeRasterZoom_ = want;
+    layoutRasterGrid(want, false);
+}
+
 void MapView::refreshZoomDependentOverlays() {
     // 叠加层（节点、图钉、路径）的线宽/字号按屏幕像素给定，
     // 视图缩放变化后必须重算一次，否则会跟着视图一起膨胀。
-    if (vectorLayer_ == nullptr) return;
+    // 注意：卫星模式下 vectorLayer_ 为空，但图钉/节点同样是按屏幕像素定尺的，
+    // 不能因此跳过重绘，否则放大后图钉会被拉成巨大的徽章。
+    if (service_ == nullptr && vectorLayer_ == nullptr) return;
     redrawGraphOverlay();
 }
 
@@ -822,22 +1107,96 @@ void MapView::clearOverlay() {
         delete item;
     }
     pathItems_.clear();
+    hasRoute_ = false;
+    routePath_.clear();
+}
+
+// 缩放后重建叠加层时复现路线。绕开 drawRouteRibbon 里的 clearOverlay：
+// 那条路径会把缓存清掉，导致路线只能画一次。
+void MapView::redrawCachedRoute() {
+    if (!hasRoute_ || routePath_.size() < 2 || service_ == nullptr) return;
+    const ts::ArrayList<ts::NodeId> path = routePath_;
+    const QColor core = routeCore_;
+    const QColor halo = routeHalo_;
+    drawRouteRibbon(path, core, halo);
 }
 
 void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
                               const QColor& coreColor,
                               const QColor& haloColor) {
     clearOverlay();
-    if (path.size() < 2 || service_ == nullptr) return;
+    // 缓存本次路线，缩放重建叠加层时由 redrawCachedRoute() 复现。
+    routePath_ = path;
+    routeCore_ = coreColor;
+    routeHalo_ = haloColor;
+    hasRoute_ = path.size() >= 2 && service_ != nullptr;
+    if (!hasRoute_) return;
     const ts::DirectedGraph& g = service_->graph();
     const double s = pxToScene(1.0);  // 屏幕像素 -> 场景单位：路径缎带宽度不随缩放膨胀
 
-    QPainterPath pp;
-    const auto& first = g.node(path[0]);
-    pp.moveTo(mapPoint(first.x, first.y));
-    for (int i = 1; i < path.size(); ++i) {
+    // ---- 双向重叠消解 ----
+    // 往返路线会沿同一条路正反各走一遍，两段缎带完全重合、无法区分。
+    // 做法：对有反向孪生段的线段，沿「行进方向右侧」横向偏移一个常量。
+    // 因为反向线段的垂直向量自动取反，同一规则会把两个方向推到路的两侧，
+    // 天然互不重叠，也不需要知道道路实际宽度。
+    std::vector<QPointF> pts;
+    pts.reserve(static_cast<size_t>(path.size()));
+    for (int i = 0; i < path.size(); ++i) {
         const auto& n = g.node(path[i]);
-        pp.lineTo(mapPoint(n.x, n.y));
+        pts.push_back(mapPoint(n.x, n.y));
+    }
+
+    // 统计无向线段出现次数：出现 >= 2 次说明这条路被正反各走了一遍。
+    std::map<std::pair<int, int>, int> segCount;
+    for (int i = 0; i + 1 < path.size(); ++i) {
+        const int a = path[i], b = path[i + 1];
+        segCount[std::make_pair(std::min(a, b), std::max(a, b))]++;
+    }
+    const double laneOffset = 3.4 * s;  // 屏幕像素 -> 场景单位
+
+    // 每段是否与反向孪生段重叠。
+    auto isDuplex = [&](int i) {
+        const int a = path[i], b = path[i + 1];
+        const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+        const auto it = segCount.find(key);
+        return it != segCount.end() && it->second >= 2;
+    };
+    // 线段 i 的平移量（纯横向）：返回的是要叠加到两个端点上的偏移向量。
+    auto offsetFor = [&](int i, QPointF* delta) {
+        if (!isDuplex(i)) {
+            *delta = QPointF(0.0, 0.0);
+            return;
+        }
+        const QPointF a = pts[static_cast<size_t>(i)];
+        const QPointF b = pts[static_cast<size_t>(i + 1)];
+        const double dx = b.x() - a.x();
+        const double dy = b.y() - a.y();
+        const double len = std::hypot(dx, dy);
+        if (len < 1e-9) {
+            *delta = QPointF(0.0, 0.0);
+            return;
+        }
+        // 行进方向右侧：单位法向量 (-dy, dx) / len 即逆时针转 90°
+        *delta = QPointF(-dy / len * laneOffset, dx / len * laneOffset);
+    };
+
+    QPainterPath pp;
+    {
+        bool subOpen = false;
+        QPointF prevDelta(0.0, 0.0);
+        for (int i = 0; i + 1 < path.size(); ++i) {
+            QPointF d(0.0, 0.0);
+            offsetFor(i, &d);
+            const QPointF a = pts[static_cast<size_t>(i)] + d;
+            const QPointF b = pts[static_cast<size_t>(i + 1)] + d;
+            // 偏移量相同则延续同一条子路径，保证圆角连接连续。
+            if (!subOpen || (d - prevDelta).manhattanLength() > 1e-6) {
+                pp.moveTo(a);
+                subOpen = true;
+            }
+            pp.lineTo(b);
+            prevDelta = d;
+        }
     }
 
     auto* halo = scene_->addPath(pp, QPen(haloColor, 13.0 * s, Qt::SolidLine,
@@ -858,8 +1217,10 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
     double accDist = 0.0;
     const double arrowStep = 45.0 * s;
     for (int i = 0; i + 1 < path.size(); ++i) {
-        const QPointF a = mapPoint(g.node(path[i]).x, g.node(path[i]).y);
-        const QPointF b = mapPoint(g.node(path[i + 1]).x, g.node(path[i + 1]).y);
+        QPointF d(0.0, 0.0);
+        offsetFor(i, &d);
+        const QPointF a = mapPoint(g.node(path[i]).x, g.node(path[i]).y) + d;
+        const QPointF b = mapPoint(g.node(path[i + 1]).x, g.node(path[i + 1]).y) + d;
         const double dx = b.x() - a.x();
         const double dy = b.y() - a.y();
         const double len = std::hypot(dx, dy);
@@ -942,6 +1303,7 @@ void MapView::zoomIn() {
     userZoomed_ = true;
     scale(1.22, 1.22);
     refreshVectorTiles();
+    refreshRasterTiles();
     refreshZoomDependentOverlays();
 }
 
@@ -949,6 +1311,7 @@ void MapView::zoomOut() {
     userZoomed_ = true;
     scale(1.0 / 1.22, 1.0 / 1.22);
     refreshVectorTiles();
+    refreshRasterTiles();
     refreshZoomDependentOverlays();
 }
 
@@ -977,6 +1340,7 @@ void MapView::wheelEvent(QWheelEvent* event) {
     // 关键：缩放后立刻由当前变换推导所需 zoom 层级并换片，
     // 而不是让已有位图被双线性插值拉伸。
     refreshVectorTiles();
+    refreshRasterTiles();
     refreshZoomDependentOverlays();
     event->accept();
 }

@@ -5,7 +5,8 @@
 //   1. 校验空瓦片、单要素、多要素的 serialize -> parse 往返一致；
 //   2. 校验非法输入（空数据、错误魔数、截断字节）返回 false 且不污染输出；
 //   3. 校验 chooseTileZoom() 的层级推导单调性；
-//   4. 校验 MapStyle::forZoom() 的关键档位约束（线宽字号随层级不倒退）。
+//   4. 校验 MapStyle::forZoom() 的关键档位约束（线宽字号随层级不倒退）；
+//   5. 校验占位图识别、卫星层级夹取与折线平滑/精简。
 // 时间复杂度：O(要素点数)，与生产路径同阶。
 // 空间复杂度：O(要素点数)。
 // 边界条件：空瓦片、非法魔数、截断数据、极端缩放比。
@@ -16,6 +17,7 @@
 #include <QByteArray>
 #include <QString>
 
+#include "map_quality.h"
 #include "map_style.h"
 #include "tile_source.h"
 #include "vector_tile.h"
@@ -197,6 +199,97 @@ void testMapStyleMonotonic() {
     check(hi.labelPx >= lo.labelPx, "高层级字号不应小于低层级");
 }
 
+void testRasterZoomClamp() {
+    using namespace travel::ui;
+    // 基准层级为 16 时：低于 16 的请求夹到 16，高于 18 的夹到 18。
+    check(clampRasterZoom(14, 16) == 16, "低于基准层级应被抬到基准层级");
+    check(clampRasterZoom(16, 16) == 16, "基准层级本身应保持");
+    check(clampRasterZoom(17, 16) == 17, "基准与上限之间应保持");
+    check(clampRasterZoom(25, 16) == 18, "超过上限应夹到 18（z19 只有占位图）");
+    check(clampRasterZoom(18, 12) == 18, "基准层级过低时也不应破坏上限");
+    // 单调性：want 递增时输出不应下降。
+    bool monotonic = true;
+    int prev = -1;
+    for (int want = 0; want <= 30; ++want) {
+        const int z = clampRasterZoom(want, 16);
+        if (prev > z) monotonic = false;
+        if (z < kRasterZoomMin || z > kRasterZoomMax) monotonic = false;
+        prev = z;
+    }
+    check(monotonic, "clampRasterZoom 应单调不减且恒在 [min,max]");
+}
+
+void testPlaceholderDetection() {
+    using namespace travel::ui;
+    // 纯色图 = 占位图（高德实测 z19 整块仅 20~30 种颜色）
+    QImage flat(256, 256, QImage::Format_RGB32);
+    flat.fill(QColor(129, 135, 120));
+    check(isPlaceholderTile(flat), "纯色瓦片应被判为占位图");
+
+    // 噪声图 = 真实影像（对比度楰不但颜色丰富）
+    QImage noise(256, 256, QImage::Format_RGB32);
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            const int v = (x * 7 + y * 13) % 256;
+            noise.setPixel(x, y, qRgb(v, (v * 3) % 256, (v * 5) % 256));
+        }
+    }
+    check(!isPlaceholderTile(noise), "颜色丰富的影像不应被当作占位图");
+
+    // 两种色的楼块图：主色占比 50%，不应误判
+    QImage checker(256, 256, QImage::Format_RGB32);
+    checker.fill(QColor(200, 200, 200));
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            if (((x / 8) + (y / 8)) % 2 == 0) checker.setPixel(x, y, qRgb(10, 90, 40));
+        }
+    }
+    check(!isPlaceholderTile(checker), "两种色的真实地表不应被当作占位图");
+
+    check(!isPlaceholderTile(QImage()), "空图不应被判为占位图");
+}
+
+void testPolylineSmoothing() {
+    using namespace travel::ui;
+    // 直线：平滑后仍应在同一条线上（不弯曲）
+    const std::vector<QPointF> line{QPointF(0, 0), QPointF(10, 0), QPointF(20, 0), QPointF(30, 0)};
+    const std::vector<QPointF> smoothedLine = smoothRoadPolyline(line, 2, 0.2);
+    check(smoothedLine.size() >= 2, "直线平滑后不应退化为空");
+    bool straight = true;
+    for (const QPointF& p : smoothedLine) {
+        if (std::fabs(p.y()) > 1e-6) straight = false;
+        if (p.x() < -1e-6 || p.x() > 30.0 + 1e-6) straight = false;
+    }
+    check(straight, "共线的直线平滑后应仍为直线，不得越界");
+
+    // 90 度台阶：角切后应产生斜边（出现非整数坐标），且端点保持
+    const std::vector<QPointF> stair{QPointF(0, 0), QPointF(5, 0), QPointF(5, 5), QPointF(10, 5)};
+    const std::vector<QPointF> cs = chaikinSmooth(stair, 2);
+    check(cs.size() > stair.size(), "角切应增加点数");
+    check(nearly(cs.front().x(), 0.0) && nearly(cs.front().y(), 0.0), "角切应保持首端点");
+    check(nearly(cs.back().x(), 10.0) && nearly(cs.back().y(), 5.0), "角切应保持末端点");
+    bool hasDiagonal = false;
+    for (const QPointF& p : cs) {
+        if (std::fabs(p.x() - 5.0) > 1e-6 && std::fabs(p.y() - 5.0) > 1e-6) hasDiagonal = true;
+    }
+    check(hasDiagonal, "角切应把 90 度转折变成斜边");
+
+    // 精简：共线中间点应被去掉
+    const std::vector<QPointF> many{QPointF(0, 0), QPointF(1, 0), QPointF(2, 0),
+                                    QPointF(3, 0), QPointF(4, 0), QPointF(5, 0)};
+    const std::vector<QPointF> simplified = simplifyPolyline(many, 0.5);
+    check(simplified.size() == 2, "共线折线应被精简为两端点");
+    check(simplified.size() == 2 && nearly(simplified.front().x(), 0.0) &&
+              nearly(simplified.back().x(), 5.0),
+          "精简后应保留首尾点");
+
+    // 边界：空折线、单点、两点不应崩
+    check(smoothRoadPolyline({}, 2, 0.6).empty(), "空折线平滑应为空");
+    check(smoothRoadPolyline({QPointF(1, 1)}, 2, 0.6).size() == 1, "单点折线应原样返回");
+    check(smoothRoadPolyline({QPointF(0, 0), QPointF(1, 1)}, 2, 0.6).size() == 2,
+          "两点折线应原样返回");
+}
+
 }  // namespace
 
 int main() {
@@ -207,6 +300,9 @@ int main() {
     testInvalidInput();
     testChooseTileZoom();
     testMapStyleMonotonic();
+    testRasterZoomClamp();
+    testPlaceholderDetection();
+    testPolylineSmoothing();
 
     std::printf("=== 汇总：通过 %d 项，失败 %d 项 ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

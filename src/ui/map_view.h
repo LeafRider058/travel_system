@@ -119,9 +119,19 @@ private:
     int currentTileZoom() const;
     void drawFocusLandmark();
     void drawSelection();
+    // 卫星图影像金字塔：按当前视图比例换算目标瓦片层级并重载。
+    // 影像本身不可矢量化，只能靠换更高层级的瓦片提升清晰度。
+    void refreshRasterTiles();
+    // 子瓦片缺失（高德返回「无影像」占位图）时向上递归取父瓦片裁切放大，
+    // 即标准金字塔降级：宁愿用一层的模糊影像，也不能留空白。
+    void fetchSatelliteAncestor(int zoom, int tx, int ty, int gx, int gy,
+                                QGraphicsPixmapItem* targetItem, int gen, int depth);
     void drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
                          const QColor& coreColor,
                          const QColor& haloColor);
+    // 用已缓存的路线重新生成缎带图元。缩放/换级后叠加层会被整体重建，
+    // 若不重新画一遍路线就会「一缩放路线就消失」。
+    void redrawCachedRoute();
     QColor roadColor(double congestion) const;
 
     const ts::RouteService* service_ = nullptr;
@@ -166,6 +176,24 @@ private:
     int tileGen_ = 0;
     int pendingTiles_ = 0;
     int loadedTiles_ = 0;
+
+    // ---- 路线状态（供缩放后重绘，问题：路线在缩放后消失）----
+    // 保存最近一次要显示的路线，使 refreshZoomDependentOverlays() 能重建缎带。
+    ts::ArrayList<ts::NodeId> routePath_;
+    QColor routeCore_ = QColor(22, 119, 255);
+    QColor routeHalo_ = QColor(22, 119, 255, 85);
+    bool hasRoute_ = false;
+
+    // ---- 卫星影像金字塔状态 ----
+    int rasterBaseZoom_ = 16;        // 站点默认层级（也是金字塔下界）
+    int activeRasterZoom_ = -1;      // 当前已加载的影像层级，-1 表示未加载
+    QPointF rasterAnchorScene_;      // 站点中心所在的场景坐标，换级时保持不变
+    bool rasterAnchorSet_ = false;   // 锚点是否已按基准层级确定
+    double rasterBaseCellW_ = 0.0;   // 基准层级下 256px 瓦片对应的场景宽度
+    double rasterBaseFracX_ = 0.0;   // 站点中心在基准层级上的分数瓦片坐标
+    double rasterBaseFracY_ = 0.0;
+    QRectF rasterTileWorld_;         // 最近一次影像网格覆盖的场景范围
+    void layoutRasterGrid(int zoom, bool feedExtractor);
 
     // ---- 矢量瓦片底图状态 ----
     travel::ui::TileSource tileSource_;        // 矢量瓦片数据源（内存/磁盘/即时生成）

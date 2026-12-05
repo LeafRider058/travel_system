@@ -7,6 +7,8 @@
 // 5. BFS 保留最大连通分量并挂载真实道路枢纽 POI
 #include "map_road_extractor.h"
 
+#include "map_quality.h"
+
 #include <QColor>
 #include <algorithm>
 #include <cmath>
@@ -279,9 +281,14 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     };
 
     std::vector<GraphNode> nodes;
+    // nodeExact 与 nodes 一一对应，保存亚像素坐标：栅格骨架只能是整数像素，
+    // 但路网几何没必要跟着量化，用 double 存下来道路弯道才不会一格一格地抖。
+    std::vector<QPointF> nodeExact;
     nodes.reserve(clusterCenters.size() * 2);
+    nodeExact.reserve(clusterCenters.size() * 2);
     for (const Pt& c : clusterCenters) {
         nodes.push_back(GraphNode{c, true, 0});
+        nodeExact.push_back(QPointF(c.x, c.y));
     }
     std::vector<GraphEdge> edges;
 
@@ -366,6 +373,7 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                     // 断头路终点：创建一个终点节点
                     endCid = static_cast<int>(nodes.size());
                     nodes.push_back(GraphNode{Pt{cx, cy}, false, 0});
+                    nodeExact.push_back(QPointF(cx, cy));
                     break;
                 }
                 prevIdx = curIdx;
@@ -374,21 +382,31 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
 
             if (endCid < 0 || chain.size() < 2) continue;
 
-            // Douglas-Peucker 简化（eps = 1.8 px，精确保留每一处真实弯道！）
-            std::vector<Pt> poly = simplifyPolyline(chain, 1.8);
+            // 先 DP 去掉共线冗余，再角切消掉单像素台阶，最后用浮点 DP 精简。
+            // 只做整数 DP 的话，90 度转折会被保留成锯齿，放大后非常明显。
+            std::vector<Pt> coarse = simplifyPolyline(chain, 1.8);
+            if (coarse.size() < 2) continue;
+            std::vector<QPointF> coarseF;
+            coarseF.reserve(coarse.size());
+            for (const Pt& q : coarse) coarseF.push_back(QPointF(q.x, q.y));
+            const std::vector<QPointF> poly = travel::ui::smoothRoadPolyline(coarseF, 2, 0.6);
             if (poly.size() < 2) continue;
 
             const bool isMajor = (majorVotes * 3 >= static_cast<int>(chain.size()));
             int prevNodeId = startCid;
             for (size_t i = 1; i + 1 < poly.size(); ++i) {
                 const int midNodeId = static_cast<int>(nodes.size());
-                nodes.push_back(GraphNode{poly[i], false, isMajor ? 1 : 0});
-                const double dPx = std::hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y);
+                nodes.push_back(GraphNode{Pt{static_cast<int>(std::lround(poly[i].x())),
+                                             static_cast<int>(std::lround(poly[i].y()))},
+                                         false, isMajor ? 1 : 0});
+                nodeExact.push_back(poly[i]);
+                const double dPx = std::hypot(poly[i].x() - poly[i - 1].x(),
+                                              poly[i].y() - poly[i - 1].y());
                 edges.push_back(GraphEdge{prevNodeId, midNodeId, std::max(3.0, dPx * metersPerPx), isMajor});
                 prevNodeId = midNodeId;
             }
-            const double lastPx = std::hypot(poly.back().x - poly[poly.size() - 2].x,
-                                             poly.back().y - poly[poly.size() - 2].y);
+            const double lastPx = std::hypot(poly.back().x() - poly[poly.size() - 2].x(),
+                                             poly.back().y() - poly[poly.size() - 2].y());
             if (prevNodeId != endCid) {
                 edges.push_back(GraphEdge{prevNodeId, endCid, std::max(3.0, lastPx * metersPerPx), isMajor});
             }
@@ -397,6 +415,43 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                 nodes[static_cast<size_t>(endCid)].majorHits++;
             }
         }
+    }
+
+    // 6.5 剪毛刺：骨架在交叉口附近会分出很短的分叉，
+    // 它在小图上看不出，放大后却是一根根细刺。这里反复剪掉
+    // 「度数 1 且长度 < 6 m」的末端边，直到没有可剪的为止。
+    {
+        std::vector<std::vector<int>> adjAll(nodes.size());
+        for (size_t ei = 0; ei < edges.size(); ++ei) {
+            adjAll[static_cast<size_t>(edges[ei].u)].push_back(static_cast<int>(ei));
+            adjAll[static_cast<size_t>(edges[ei].v)].push_back(static_cast<int>(ei));
+        }
+        std::vector<uint8_t> dead(edges.size(), 0);
+        bool pruned = true;
+        while (pruned) {
+            pruned = false;
+            for (size_t ni = 0; ni < nodes.size(); ++ni) {
+                if (nodes[ni].isJunction) continue;
+                int liveDeg = 0;
+                int liveEdge = -1;
+                for (int ei : adjAll[ni]) {
+                    if (dead[static_cast<size_t>(ei)]) continue;
+                    ++liveDeg;
+                    liveEdge = ei;
+                }
+                if (liveDeg == 1 && liveEdge >= 0 &&
+                    edges[static_cast<size_t>(liveEdge)].distMeters < 6.0) {
+                    dead[static_cast<size_t>(liveEdge)] = 1;
+                    pruned = true;
+                }
+            }
+        }
+        std::vector<GraphEdge> kept;
+        kept.reserve(edges.size());
+        for (size_t ei = 0; ei < edges.size(); ++ei) {
+            if (!dead[ei]) kept.push_back(edges[ei]);
+        }
+        edges.swap(kept);
     }
 
     if (edges.size() < 10) return false;
@@ -444,8 +499,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     std::vector<int> keptOldIds;
     for (size_t i = 0; i < nodes.size(); ++i) {
         if (comp[i] != bestCompId) continue;
-        const double gx = nodes[i].pt.x * metersPerPx;
-        const double gy = -nodes[i].pt.y * metersPerPx;
+        const double gx = nodeExact[i].x() * metersPerPx;
+        const double gy = -nodeExact[i].y() * metersPerPx;
         const std::string name = "道路节点_" + std::to_string(keptOldIds.size() + 1);
         oldToNew[i] = outGraph->addNode(name, gx, gy, ts::NodeKind::Intersection);
         keptOldIds.push_back(static_cast<int>(i));
