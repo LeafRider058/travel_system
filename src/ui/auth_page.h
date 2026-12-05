@@ -40,8 +40,9 @@ public:
     void showLoginTab();
     void showRegisterTab();
 
-    // 供演示 / 验收脚本：填入账号口令并提交，返回是否登录成功
-    bool loginWith(const QString& name, const QString& password);
+    // 供演示 / 验收脚本：填入账号口令并提交，返回是否登录成功。
+    // remember=true 时与用户勾选「记住账号」等价（用于验证下次启动自动登录）。
+    bool loginWith(const QString& name, const QString& password, bool remember = false);
 
 signals:
     // 登录成功或注册成功（账号已就绪）

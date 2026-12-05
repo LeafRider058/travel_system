@@ -8,8 +8,11 @@
 //   2) 登录 / 注册 / 改密 / 删号 / 权限变更后立即原子落盘，不依赖「保存」按钮；
 //   3) 把身份变化以信号广播出去，侧栏账号卡与个人中心据此刷新。
 //
-// 安全取向：只「记住用户名」，不实现免登录 token —— 自动登录等于绕开口令，
-// 与「身份切换必须校验口令」的目标冲突。
+// 安全取向：
+//   * 「记住账号」不保存明文口令。本地模式只存一枚免登录令牌，令牌由
+//     「用户名 / uid / 盐 / 口令摘要 / 本机密钥」派生 —— 改口令会换盐，旧令牌立即失效；
+//   * 服务器模式存服务端签发的 Bearer token（30 天），启动时用 /api/users/<uid> 验证；
+//   * 显式「退出登录」会清掉令牌，避免关掉窗口再打开又自动进去。
 #pragma once
 
 #include <QHash>
@@ -89,11 +92,29 @@ public:
     void rememberUserName(const QString& name);
     void forgetUserName();
 
+    // ---- 记住账号：同一设备下次启动自动登录 ----
+    // 令牌只在本机保存（QSettings），不落 CSV、不含明文口令。
+    // 本地模式：令牌 = SHA-256(本机密钥 | 账号表路径 | uid | 用户名 | 盐 | 口令摘要)，
+    //           所以改口令 / 换盐 / 换账号表后旧令牌自动失效；
+    // 服务器模式：令牌 = 服务端签发的 Bearer token，启动时联网验证（离线则本次不自动登录）。
+    void rememberAccount();
+    void forgetRememberedAccount();
+    // 静态版本：不依赖实例，供 main.cpp 在窗口构造前清理（--forget-login）
+    static void clearRememberedAccount();
+    bool hasRememberedAccount() const;
+    // 用户是否勾选了「记住账号」（默认勾选；取消后下次登录页不再默认勾上）
+    bool rememberAccountOptIn() const;
+    void setRememberAccountOptIn(bool on);
+    // 启动时尝试恢复上次身份；成功返回 true，失败返回 false 并把原因写进 error
+    bool tryAutoLogin(QString* error = nullptr);
+
     int remainingAttempts(const QString& name) const;
     int lockSecondsLeft(const QString& name) const;
 
     static constexpr int kMaxAttempts = 5;
     static constexpr int kLockSeconds = 30;
+    // 免登录令牌有效期（与服务器 30 天一致）
+    static constexpr int kRememberDays = 30;
 
 signals:
     // uid <= 0 表示退出登录
@@ -106,6 +127,8 @@ signals:
 private:
     void bumpFailure(const QString& name);
     void clearFailure(const QString& name);
+    // 本地免登录令牌：由账号记录与本机密钥派生，不存储口令
+    QString localRememberToken(const ts::UserRecord& record) const;
 
     ts::UserService* users_ = nullptr;
     QString usersPath_;

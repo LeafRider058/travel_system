@@ -13,8 +13,10 @@
 #include <QMainWindow>
 #include <QTabWidget>
 #include <QHash>
+#include <QMap>
 #include <QPair>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <functional>
@@ -61,13 +63,17 @@ public:
     const ts::AttractionCatalog* catalogPtr() const { return catalogReady_ ? &catalog_ : nullptr; }
     // 切到「多用户与兴趣画像」页（个人中心未登录时引导到这里）
     void showUserTab();
+    // 切到任意 Tab（0 推荐 / 1 查询 / 2 周边 / 3 多用户）：演示与验收截图用
+    void showTab(int index);
     // 按景点名直接展示查询详情（个人中心的收藏 / 足迹双击跳转）
     void focusSpotByName(const QString& name);
     // 外壳把「去登录 / 注册」接到独立登录页；未设置时（--module=memberb 单模块运行）
     // 同一份 AuthPage 会以模态对话框形式弹出，避免出现「无登录入口」的窗口。
     void setAuthLauncher(std::function<void()> launcher) { authLauncher_ = std::move(launcher); }
     // 演示 / 验收：直接走 UserSession 的完整登录（本地或服务器，均校验口令）
-    bool loginWithFeedback(const QString& name, const QString& password);
+    bool loginWithFeedback(const QString& name, const QString& password, bool remember = false);
+    // 演示 / 验收：预置地区分类（省名必填，市名可选），返回是否命中
+    bool selectRegion(const QString& province, const QString& city = QString());
 
 signals:
     void navigateToSiteRequested(const QString& siteName,
@@ -112,6 +118,20 @@ private:
 
     ts::UserInterest currentInterest() const;
     int currentUserId() const { return currentUserId_; }
+
+    // ---- 地区分类（省 → 市）----
+    // 一次扫描 459 条真实景点，按 "省 市" 拆出层级目录；查询、推荐与园区切换共用。
+    void rebuildRegionIndex();
+    // 用地区目录填「省 / 市」两个级联下拉；province 的 currentData 是省名，city 是市名。
+    void fillRegionCombos(QComboBox* province, QComboBox* city);
+    void syncCityCombo(QComboBox* province, QComboBox* city);
+    // 当前选中的地区过滤值：优先市，其次省，都未选返回空串
+    QString regionFilterOf(QComboBox* province, QComboBox* city) const;
+    // 按地区把候选集换成子集（全部地区则还原 459 条）
+    void applyRecommendRegionFilter();
+    // 周边页的园区下拉：按地区（城市）过滤 220 个内置园区
+    void rebuildNearbySiteCombo(int keepSiteIndex);
+
     // 由 session 的 currentUserChanged 驱动：同步画像输入、表格、徽标与推荐
     void applySessionUser(int uid);
     // 统一的身份变更入口：有 session 走 session（会回调 applySessionUser），否则本地生效
@@ -143,6 +163,8 @@ private:
 
     // ---- 后端 ----
     ts::AttractionCatalog catalog_;
+    // 省 -> (市 -> 景点数)，按省名、市名的字典序排列，供下拉框直接遍历
+    QMap<QString, QMap<QString, int>> regionTree_;
     ts::RecommendEngine recommend_;
     ts::PoiQueryEngine queryEngine_;
     ts::NearbyService nearby_;
@@ -175,6 +197,8 @@ private:
     QComboBox* recommendAlgoCombo_ = nullptr;
     QSpinBox* recommendKSpin_ = nullptr;
     QLineEdit* recommendInterestInput_ = nullptr;
+    QComboBox* recommendProvinceCombo_ = nullptr;
+    QComboBox* recommendCityCombo_ = nullptr;
     QTableWidget* recommendTable_ = nullptr;
     QLabel* recommendStatsLabel_ = nullptr;
     QLabel* spotCardTitle_ = nullptr;
@@ -189,7 +213,9 @@ private:
     // ---- Tab 2：查询 ----
     QLineEdit* queryKeywordInput_ = nullptr;
     QComboBox* queryCategoryCombo_ = nullptr;
-    QLineEdit* queryRegionInput_ = nullptr;
+    // 地区分类（省 / 市 级联），替代原先的自由文本地区输入
+    QComboBox* queryProvinceCombo_ = nullptr;
+    QComboBox* queryCityCombo_ = nullptr;
     QLineEdit* queryTagInput_ = nullptr;
     QDoubleSpinBox* queryMinRatingSpin_ = nullptr;
     QDoubleSpinBox* queryMaxTicketSpin_ = nullptr;
@@ -207,6 +233,7 @@ private:
 
     // ---- Tab 3：周边 ----
     QComboBox* siteCombo_ = nullptr;
+    QComboBox* nearbyRegionCombo_ = nullptr;  // 园区切换前先按地区（城市）收窄
     QComboBox* nearbyPoiCombo_ = nullptr;
     QDoubleSpinBox* nearbyRadiusSpin_ = nullptr;
     QComboBox* nearbyCategoryCombo_ = nullptr;

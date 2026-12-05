@@ -20,6 +20,7 @@
 #include "main_window.h"              // 路网导航与地图
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
 #include "remote_store.h"             // 服务器存储配置（--server / 配置文件）
+#include "user_session.h"             // 记住账号（--remember / --forget-login）
 #include "ui/diary_main_window.h"     // 日记社区 + 压缩 + AIGC
 #include "unified_app_window.h"       // 一体化现代主窗口
 
@@ -88,6 +89,16 @@ int main(int argc, char** argv) {
     QCommandLineOption authTabOption(QStringLiteral("auth"),
                                      QStringLiteral("登录页初始标签：login（默认）或 register（截图/验收用）"),
                                      QStringLiteral("tab"));
+    QCommandLineOption regionOption(
+        QStringLiteral("region"),
+        QStringLiteral("预置地区分类（演示/验收用）：省名，或 省名/市名，如 浙江省 或 浙江省/杭州市"),
+        QStringLiteral("spec"));
+    QCommandLineOption rememberOption(
+        QStringLiteral("remember"),
+        QStringLiteral("演示登录时同时勾选「记住账号」（用于验证下次启动自动登录）"));
+    QCommandLineOption forgetLoginOption(
+        QStringLiteral("forget-login"),
+        QStringLiteral("启动时清除本机记住的账号（免登录令牌），回到未登录启动页"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
@@ -99,7 +110,15 @@ int main(int argc, char** argv) {
     parser.addOption(loginOption);
     parser.addOption(pageOption);
     parser.addOption(authTabOption);
+    parser.addOption(regionOption);
+    parser.addOption(rememberOption);
+    parser.addOption(forgetLoginOption);
     parser.process(app);
+
+    // 清除免登录记录必须发生在任何窗口构造之前（构造时就会尝试自动登录）
+    if (parser.isSet(forgetLoginOption)) {
+        travel::ui::UserSession::clearRememberedAccount();
+    }
 
     // 必须在任何窗口构造之前生效：窗口构造时就会探测服务器并拉取数据
     if (parser.isSet(serverOption)) {
@@ -111,6 +130,13 @@ int main(int argc, char** argv) {
     const int loginSep = loginSpec.indexOf(QLatin1Char(':'));
     const QString loginUser = loginSep > 0 ? loginSpec.left(loginSep) : QString();
     const QString loginPassword = loginSep > 0 ? loginSpec.mid(loginSep + 1) : QString();
+
+    // 地区分类：省名 或 省名/市名
+    const QString regionSpec = parser.value(regionOption).trimmed();
+    const int regionSep = regionSpec.indexOf(QLatin1Char('/'));
+    const QString regionProvince = regionSep > 0 ? regionSpec.left(regionSep) : regionSpec;
+    const QString regionCity =
+        regionSep > 0 ? regionSpec.mid(regionSep + 1).trimmed() : QString();
 
     // 模块名既支持 --module=memberb，也支持裸位置参数 `run.bat memberb`。
     // 后者是 run.bat / run.sh 用法说明里写的写法，若只认 --module 会被静默忽略。
@@ -161,6 +187,7 @@ int main(int argc, char** argv) {
     // ---- 单模块模式：推荐 / 查询 / 周边 / 多用户 ----
     if (module == QStringLiteral("memberb")) {
         travel::ui::MemberBMainWindow window;
+        if (!regionProvince.isEmpty()) window.selectRegion(regionProvince, regionCity);
         window.show();
         if (parser.isSet(demoOption)) {
             const QString dir = parser.isSet(shotDirOption)
@@ -168,8 +195,14 @@ int main(int argc, char** argv) {
                                     : QStringLiteral("shots");
             QTimer::singleShot(600, &window, [&window, dir]() { window.runDemo(dir); });
         } else if (parser.isSet(shotOption)) {
-            if (parser.isSet(pageOption)) window.showUserTab();
-            if (!loginUser.isEmpty()) window.loginWithFeedback(loginUser, loginPassword);
+            if (parser.isSet(pageOption)) {
+                bool ok = false;
+                const int tab = parser.value(pageOption).toInt(&ok);
+                if (ok) window.showTab(tab);
+            }
+            if (!loginUser.isEmpty()) {
+                window.loginWithFeedback(loginUser, loginPassword, parser.isSet(rememberOption));
+            }
             scheduleScreenshot(&window, parser.value(shotOption), 1400);
         }
         return app.exec();
@@ -190,6 +223,9 @@ int main(int argc, char** argv) {
             if (parts.size() >= 3) {
                 window.focusAttraction(parts[0], QString(), parts[1].toDouble(), parts[2].toDouble(), false);
             }
+        }
+        if (!regionSpec.isEmpty()) {
+            window.selectRegion(regionCity.isEmpty() ? regionProvince : regionCity);
         }
         window.show();
         if (parser.isSet(zoomOption)) {
@@ -215,11 +251,14 @@ int main(int argc, char** argv) {
     if (!loginUser.isEmpty()) {
         // 走完整的登录校验：本地模式校验摘要，服务器模式由服务端校验。
         // 失败时留在登录页并显示行内错误，不再额外切换页面（那会清掉错误状态）。
-        unifiedWindow.loginForDemo(loginUser, loginPassword);
+        unifiedWindow.loginForDemo(loginUser, loginPassword, parser.isSet(rememberOption));
     }
     if (parser.isSet(authTabOption) &&
         parser.value(authTabOption).compare(QStringLiteral("register"), Qt::CaseInsensitive) == 0) {
         unifiedWindow.showRegisterTab();
+    }
+    if (!regionSpec.isEmpty()) {
+        unifiedWindow.selectRegion(regionProvince, regionCity);
     }
     if (parser.isSet(shotOption)) {
         // 截图不受物理屏幕尺寸限制：不真正上屏，但保留布局与绘制

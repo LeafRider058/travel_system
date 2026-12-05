@@ -28,6 +28,8 @@ public:
     void applyZoomSteps(int steps);  // 以视图中心为锚点连续放大/缩小，用于多层级自检
     void setMapLayer(int modeIndex);  // 0=高德平面图, 1=高德卫星图, 2=纯路网
     bool selectSiteByKeyword(const QString& keyword);  // 跨模块联动：按名称关键字定位景区/校园
+    // 演示 / 验收：把「当前地区」切到指定城市（空串=全部地区），返回是否命中
+    bool selectRegion(const QString& region);
     void focusAttraction(const QString& name,
                          const QString& region,
                          double wgsLat,
@@ -82,8 +84,14 @@ private:
                           const ts::ArrayList<uint8_t>* modes);
     void setStepsExpanded(bool expanded);
 
+    // --- 园区切换（按地区过滤）---
+    void rebuildSiteRegionCombo();                              // 从 220 个园区汇总城市目录
+    void rebuildSiteCombo(int keepSiteIndex);                   // 按当前地区重填园区下拉（itemData=站点号）
+    void activateSiteFromCombo();                               // 手动触发一次站点加载（组合框信号被临时屏蔽时用）
+
     ts::RouteService service_;
     MapView* map_ = nullptr;
+    QComboBox* siteRegionCombo_ = nullptr;
     QComboBox* siteCombo_ = nullptr;
     QSlider* timeSlider_ = nullptr;
     QLabel* timeLabel_ = nullptr;

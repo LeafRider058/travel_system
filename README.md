@@ -242,6 +242,12 @@ cmake --build build
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234         # 走登录页表单登录（失败会显示行内红字）
 ./build/bin/travel_system.exe --page=5            # 直达个人中心（账号资料 / 画像 / 收藏足迹 / 用户管理）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=5 --shot pc.png
+./build/bin/travel_system.exe --login=xiaoyu:demo1234 --remember   # 勾选「记住账号」→ 下次启动自动登录
+./build/bin/travel_system.exe                       # 已记住账号时直接进主界面；否则停在登录页
+./build/bin/travel_system.exe --forget-login        # 清除本机免登录令牌，回到登录页
+./build/bin/travel_system.exe --page=1 --region=浙江省        # 景点推荐/检索只保留浙江（省 → 市 两级分类）
+./build/bin/travel_system.exe --page=1 --region=浙江省/杭州市  # 精确到市
+./build/bin/travel_system.exe --module=route --region=杭州市  # 实景地图的「当前园区」先按城市收窄
                                                  # 演示登录后截图（仍走完整口令校验）
 ```
 

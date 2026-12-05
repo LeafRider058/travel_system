@@ -16,6 +16,7 @@
 #include <QLayoutItem>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMap>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -146,19 +147,25 @@ void MainWindow::buildUi() {
     rcLayout->setContentsMargins(14, 12, 14, 12);
     rcLayout->setSpacing(8);
 
+    // 园区按地区分类：220 个内置园区平铺一格很难找，先选城市再选园区
+    auto* regionRow = new QHBoxLayout();
+    auto* regionIcon = new QLabel(QStringLiteral("当前地区"), routeCard);
+    regionIcon->setStyleSheet(QStringLiteral(
+        "background:#f1f5f9; color:#475569; padding:3px 8px; border-radius:6px; font-weight:700; font-size:12px;"));
+    siteRegionCombo_ = new QComboBox(routeCard);
+    siteRegionCombo_->setToolTip(QStringLiteral("按城市收窄园区列表；括号内是该城市的园区数量"));
+    rebuildSiteRegionCombo();
+    regionRow->addWidget(regionIcon);
+    regionRow->addWidget(siteRegionCombo_, 1);
+    rcLayout->addLayout(regionRow);
+
     auto* siteRow = new QHBoxLayout();
     auto* siteIcon = new QLabel(QStringLiteral("当前园区"), routeCard);
     siteIcon->setStyleSheet(QStringLiteral(
         "background:#eff6ff; color:#1d4ed8; padding:3px 8px; border-radius:6px; font-weight:700; font-size:12px;"));
     siteCombo_ = new QComboBox(routeCard);
-    for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
-        const ts::SiteInfo info = ts::Dataset::siteInfo(i);
-        siteCombo_->addItem(QStringLiteral("%1. %2（%3）")
-                                .arg(i + 1, 3, 10, QLatin1Char('0'))
-                                .arg(QString::fromStdString(info.name))
-                                .arg(info.kind == ts::SiteKind::Campus ? QStringLiteral("校园")
-                                                                       : QStringLiteral("景区")));
-    }
+    siteCombo_->setToolTip(QStringLiteral("园区（景区 / 校园）；编号按当前地区内的顺序重新排列"));
+    rebuildSiteCombo(-1);
     siteRow->addWidget(siteIcon);
     siteRow->addWidget(siteCombo_, 1);
     rcLayout->addLayout(siteRow);
@@ -621,6 +628,12 @@ void MainWindow::buildUi() {
     setCentralWidget(wrapper);
 
     // ---------------- 信号 ----------------
+    connect(siteRegionCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                // 换城市：当前园区不在新地区就落到该地区第一个；仍在新地区则保持
+                rebuildSiteCombo(service_.siteIndex());
+                activateSiteFromCombo();
+            });
     connect(siteCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &MainWindow::onSiteChanged);
     connect(timeSlider_, &QSlider::valueChanged, this, &MainWindow::onTimeChanged);
@@ -668,12 +681,9 @@ void MainWindow::focusAttraction(const QString& name,
     if (!map_) return;
     // 若坐标有效（中国境内真实经纬度），直接精准纠偏落图并高亮标出该景点
     if (wgsLat > 15.0 && wgsLat < 55.0 && wgsLon > 70.0 && wgsLon < 140.0) {
-        // 同步左侧「当前园区」下拉框显示：匹配预置园区则选中，否则显示临时「★ 实时定位」项，绝不滞留旧园区名
-        if (siteCombo_) {
-            const QSignalBlocker blocker(siteCombo_);
-            while (siteCombo_->count() > ts::Dataset::siteCount()) {
-                siteCombo_->removeItem(siteCombo_->count() - 1);
-            }
+        // 同步左侧「地区 + 园区」下拉：匹配到预置园区就把地区切到该城市并选中园区；
+        // 否则先解除地区过滤，末尾追加临时「★ 实时定位」项，绝不滞留旧园区名。
+        if (siteCombo_ && siteRegionCombo_) {
             const QString k = name.trimmed();
             int matched = -1;
             for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
@@ -684,13 +694,28 @@ void MainWindow::focusAttraction(const QString& name,
                 }
             }
             if (matched >= 0) {
-                siteCombo_->setCurrentIndex(matched);
-                service_.selectSite(matched);
+                const QString matchedRegion =
+                    QString::fromStdString(ts::Dataset::siteInfo(matched).region);
+                for (int i = 0; i < siteRegionCombo_->count(); ++i) {
+                    if (siteRegionCombo_->itemData(i).toString() == matchedRegion) {
+                        const QSignalBlocker blocker(siteRegionCombo_);
+                        siteRegionCombo_->setCurrentIndex(i);
+                        break;
+                    }
+                }
+                rebuildSiteCombo(matched);
+                activateSiteFromCombo();  // 与手动切换园区同一条加载路径（刷新 POI / 快捷路线）
             } else {
+                {
+                    const QSignalBlocker blocker(siteRegionCombo_);
+                    siteRegionCombo_->setCurrentIndex(0);
+                }
+                rebuildSiteCombo(-1);  // 内部已屏蔽信号，不会误切路网
+                const QSignalBlocker blocker(siteCombo_);
                 const QString customLabel = region.isEmpty()
                                                 ? QStringLiteral("★ 实时定位：%1").arg(name)
                                                 : QStringLiteral("★ 实时定位：%1（%2）").arg(name, region);
-                siteCombo_->addItem(customLabel);
+                siteCombo_->addItem(customLabel, -1);
                 siteCombo_->setCurrentIndex(siteCombo_->count() - 1);
             }
         }
@@ -731,7 +756,19 @@ bool MainWindow::selectSiteByKeyword(const QString& keyword) {
     for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
         const QString name = QString::fromStdString(ts::Dataset::siteInfo(i).name);
         if (name.contains(k, Qt::CaseInsensitive) || k.contains(name, Qt::CaseInsensitive)) {
-            siteCombo_->setCurrentIndex(i);
+            // 园区可能被当前地区过滤掉：先把地区切到它所在的城市
+            if (siteRegionCombo_ != nullptr) {
+                const QString matchedRegion = QString::fromStdString(ts::Dataset::siteInfo(i).region);
+                for (int r = 0; r < siteRegionCombo_->count(); ++r) {
+                    if (siteRegionCombo_->itemData(r).toString() == matchedRegion) {
+                        const QSignalBlocker blocker(siteRegionCombo_);
+                        siteRegionCombo_->setCurrentIndex(r);
+                        break;
+                    }
+                }
+            }
+            rebuildSiteCombo(i);
+            activateSiteFromCombo();
             return true;
         }
     }
@@ -870,15 +907,89 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     }
 }
 
-void MainWindow::onSiteChanged(int index) {
-    if (index < 0 || index >= ts::Dataset::siteCount()) return;
-    if (siteCombo_ && siteCombo_->count() > ts::Dataset::siteCount()) {
-        const QSignalBlocker blocker(siteCombo_);
-        while (siteCombo_->count() > ts::Dataset::siteCount()) {
-            siteCombo_->removeItem(siteCombo_->count() - 1);
-        }
+void MainWindow::rebuildSiteRegionCombo() {
+    if (siteRegionCombo_ == nullptr) return;
+    // 220 个园区只覆盖 30 余个城市：按城市汇总数量，供「当前地区」下拉使用
+    QMap<QString, int> counts;
+    for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
+        counts[QString::fromStdString(ts::Dataset::siteInfo(i).region)] += 1;
     }
-    if (!service_.selectSite(index)) return;
+    const QSignalBlocker blocker(siteRegionCombo_);
+    siteRegionCombo_->clear();
+    siteRegionCombo_->addItem(QStringLiteral("全部地区（%1）").arg(ts::Dataset::siteCount()),
+                              QString());
+    for (auto it = counts.constBegin(); it != counts.constEnd(); ++it) {
+        siteRegionCombo_->addItem(QStringLiteral("%1（%2）").arg(it.key()).arg(it.value()), it.key());
+    }
+}
+
+void MainWindow::rebuildSiteCombo(int keepSiteIndex) {
+    if (siteCombo_ == nullptr) return;
+    const QString region = siteRegionCombo_ != nullptr
+                               ? siteRegionCombo_->currentData().toString()
+                               : QString();
+    int restore = -1;
+    {
+        const QSignalBlocker blocker(siteCombo_);
+        siteCombo_->clear();
+        int seq = 0;
+        for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
+            const ts::SiteInfo info = ts::Dataset::siteInfo(i);
+            const QString siteRegion = QString::fromStdString(info.region);
+            if (!region.isEmpty() && siteRegion != region) continue;
+            ++seq;
+            siteCombo_->addItem(QStringLiteral("%1. %2（%3）")
+                                    .arg(seq, 2, 10, QLatin1Char('0'))
+                                    .arg(QString::fromStdString(info.name))
+                                    .arg(info.kind == ts::SiteKind::Campus ? QStringLiteral("校园")
+                                                                           : QStringLiteral("景区")),
+                                i);
+            if (i == keepSiteIndex) restore = siteCombo_->count() - 1;
+        }
+        siteCombo_->setCurrentIndex(restore >= 0 ? restore : 0);
+    }
+    siteCombo_->setEnabled(siteCombo_->count() > 0);
+}
+
+void MainWindow::activateSiteFromCombo() {
+    if (siteCombo_ == nullptr) return;
+    onSiteChanged(siteCombo_->currentIndex());
+}
+
+bool MainWindow::selectRegion(const QString& region) {
+    if (siteRegionCombo_ == nullptr) return false;
+    int target = 0;
+    if (!region.isEmpty()) {
+        target = -1;
+        for (int i = 0; i < siteRegionCombo_->count(); ++i) {
+            const QString data = siteRegionCombo_->itemData(i).toString();
+            if (!data.isEmpty() && (data == region || data.startsWith(region) || region.startsWith(data))) {
+                target = i;
+                break;
+            }
+        }
+        if (target < 0) return false;
+    }
+    {
+        const QSignalBlocker blocker(siteRegionCombo_);
+        siteRegionCombo_->setCurrentIndex(target);
+    }
+    rebuildSiteCombo(-1);
+    activateSiteFromCombo();
+    return true;
+}
+
+void MainWindow::onSiteChanged(int index) {
+    if (siteCombo_ == nullptr || index < 0 || index >= siteCombo_->count()) return;
+    const int siteIndex = siteCombo_->itemData(index).toInt();
+    // 负数/无 data 的是「★ 实时定位」临时条目：不切换路网，只保留地图上的精准定位
+    if (siteIndex < 0) return;
+    // 选回预置园区后，顺手清掉末尾残留的临时定位条目（重建下拉时也会自动清空）
+    if (siteCombo_->count() > 1 && !siteCombo_->itemData(siteCombo_->count() - 1).isValid()) {
+        const QSignalBlocker blocker(siteCombo_);
+        siteCombo_->removeItem(siteCombo_->count() - 1);
+    }
+    if (!service_.selectSite(siteIndex)) return;
     endPick();
     history_.clear();
     hasPlanned_ = false;

@@ -1,8 +1,10 @@
 // src/ui/user_session.cpp
 #include "user_session.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QSettings>
+#include <QUuid>
 
 #include "remote_store.h"
 #include "services/user_service.h"
@@ -15,6 +17,39 @@ namespace {
 constexpr const char* kSettingsOrg = "TravelAI";
 constexpr const char* kSettingsApp = "ZhiYou";
 constexpr const char* kRememberNameKey = "login/lastUserName";
+
+// ---- 记住账号（免登录）----
+constexpr const char* kAutoUidKey = "auth/rememberUid";
+constexpr const char* kAutoNameKey = "auth/rememberName";
+constexpr const char* kAutoTokenKey = "auth/rememberToken";
+constexpr const char* kAutoRemoteKey = "auth/rememberRemote";
+constexpr const char* kAutoExpireKey = "auth/rememberExpires";
+constexpr const char* kMachineSecretKey = "auth/machineSecret";
+constexpr const char* kAutoOptInKey = "auth/rememberOptIn";
+
+// 本机密钥：首次使用时生成，仅存于本机 QSettings。
+// 它的作用不是防御「能同时读到 QSettings 与 users.csv 的人」，而是让免登录令牌
+// 无法从账号表单独伪造 —— 也保证令牌不能跨设备复制后直接使用。
+QString machineSecret() {
+    QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    QString secret = settings.value(QString::fromUtf8(kMachineSecretKey)).toString();
+    if (secret.isEmpty()) {
+        secret = QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
+        settings.setValue(QString::fromUtf8(kMachineSecretKey), secret);
+        settings.sync();
+    }
+    return secret;
+}
+
+void clearRememberRecord() {
+    QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    settings.remove(QString::fromUtf8(kAutoUidKey));
+    settings.remove(QString::fromUtf8(kAutoNameKey));
+    settings.remove(QString::fromUtf8(kAutoTokenKey));
+    settings.remove(QString::fromUtf8(kAutoRemoteKey));
+    settings.remove(QString::fromUtf8(kAutoExpireKey));
+    settings.sync();
+}
 
 QString toQt(const std::string& text) { return QString::fromStdString(text); }
 
@@ -234,6 +269,8 @@ int UserSession::registerAndLogin(const QString& name, const QString& password, 
 
 void UserSession::logout() {
     if (currentUid_ <= 0) return;
+    // 显式退出即撤销本机免登录：否则关掉窗口再打开又会自动进来
+    forgetRememberedAccount();
     setCurrentUser(-1, false);
 }
 
@@ -266,6 +303,8 @@ bool UserSession::changePassword(const QString& oldPassword, const QString& newP
     persistQuietly();
     // 改密后旧口令立即失效，失败计数也该清掉
     if (const ts::UserRecord* me = currentUser()) clearFailure(toQt(me->name));
+    // 免登录令牌是按「盐 + 口令摘要」派生的，换盐后旧令牌已失效；若本机记着账号则重签一枚
+    if (hasRememberedAccount()) rememberAccount();
     if (error != nullptr) error->clear();
     return true;
 }
@@ -369,6 +408,139 @@ bool UserSession::recordVisit(int poiUid, QString* error) {
 // ---------------------------------------------------------------------------
 // 记住用户名
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 记住账号：同一设备下次自动登录（只存令牌，不存明文口令）
+// ---------------------------------------------------------------------------
+QString UserSession::localRememberToken(const ts::UserRecord& record) const {
+    // 令牌把「账号表路径 + uid + 用户名 + 盐 + 口令摘要」绑在一起：
+    // 改口令会 deriveSalt 换盐，摘要随之变化，旧令牌自然对不上。
+    const QString seed = QStringLiteral("%1|%2|%3|%4|%5|%6")
+                             .arg(machineSecret(), usersPath_)
+                             .arg(record.uid)
+                             .arg(toQt(record.name), toQt(record.salt), toQt(record.passwordHash));
+    return QString::fromLatin1(
+        QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+void UserSession::rememberAccount() {
+    if (!isLoggedIn()) return;
+    const ts::UserRecord* me = currentUser();
+    if (me == nullptr) return;
+
+    const bool remoteRecord = remoteBacked_ && remote_ != nullptr;
+    QString token;
+    if (remoteRecord) {
+        token = remote_->tokenFor(me->uid);
+        // 服务端没发令牌（或已过期被清），就不写免登录，避免留一条永远验证不过的记录
+        if (token.isEmpty()) return;
+    } else {
+        token = localRememberToken(*me);
+    }
+
+    QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    settings.setValue(QString::fromUtf8(kAutoUidKey), me->uid);
+    settings.setValue(QString::fromUtf8(kAutoNameKey), toQt(me->name));
+    settings.setValue(QString::fromUtf8(kAutoTokenKey), token);
+    settings.setValue(QString::fromUtf8(kAutoRemoteKey), remoteRecord);
+    settings.setValue(QString::fromUtf8(kAutoExpireKey),
+                      QDateTime::currentSecsSinceEpoch() + qint64(kRememberDays) * 86400);
+    settings.sync();
+}
+
+void UserSession::forgetRememberedAccount() {
+    clearRememberRecord();
+}
+
+void UserSession::clearRememberedAccount() {
+    clearRememberRecord();
+}
+
+bool UserSession::hasRememberedAccount() const {
+    QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    const int uid = settings.value(QString::fromUtf8(kAutoUidKey), -1).toInt();
+    const QString token = settings.value(QString::fromUtf8(kAutoTokenKey)).toString();
+    const qint64 expires = settings.value(QString::fromUtf8(kAutoExpireKey), 0).toLongLong();
+    if (uid <= 0 || token.isEmpty()) return false;
+    return expires <= 0 || QDateTime::currentSecsSinceEpoch() <= expires;
+}
+
+bool UserSession::rememberAccountOptIn() const {
+    QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    return settings.value(QString::fromUtf8(kAutoOptInKey), true).toBool();
+}
+
+void UserSession::setRememberAccountOptIn(bool on) {
+    QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    settings.setValue(QString::fromUtf8(kAutoOptInKey), on);
+    settings.sync();
+}
+
+bool UserSession::tryAutoLogin(QString* error) {
+    if (users_ == nullptr) {
+        if (error != nullptr) *error = QStringLiteral("用户服务未初始化");
+        return false;
+    }
+    QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    const int uid = settings.value(QString::fromUtf8(kAutoUidKey), -1).toInt();
+    const QString name = settings.value(QString::fromUtf8(kAutoNameKey)).toString().trimmed();
+    const QString token = settings.value(QString::fromUtf8(kAutoTokenKey)).toString();
+    const bool remoteRecord = settings.value(QString::fromUtf8(kAutoRemoteKey), false).toBool();
+    const qint64 expires = settings.value(QString::fromUtf8(kAutoExpireKey), 0).toLongLong();
+
+    if (uid <= 0 || token.isEmpty()) return false;
+    if (expires > 0 && QDateTime::currentSecsSinceEpoch() > expires) {
+        forgetRememberedAccount();
+        if (error != nullptr) {
+            *error = QStringLiteral("上次免登录已超过 %1 天，请重新登录").arg(kRememberDays);
+        }
+        return false;
+    }
+
+    if (remoteRecord) {
+        if (!remoteBacked_ || remote_ == nullptr) {
+            // 服务器不可达：保留记录，下次联网再试；本次退回登录页（不拿本地快照顶替）
+            if (error != nullptr) *error = QStringLiteral("服务器暂不可达，无法校验免登录令牌");
+            return false;
+        }
+        remote_->rememberToken(uid, token);
+        QString pullError;
+        if (!pullRemoteProfile(remote_, users_, uid, &pullError)) {
+            remote_->forgetToken(uid);
+            forgetRememberedAccount();
+            if (error != nullptr) *error = QStringLiteral("免登录令牌已失效：%1").arg(pullError);
+            return false;
+        }
+        const ts::UserRecord* record = users_->findByUid(uid);
+        if (record == nullptr || toQt(record->name) != name) {
+            remote_->forgetToken(uid);
+            forgetRememberedAccount();
+            if (error != nullptr) *error = QStringLiteral("账号资料已变化，请重新登录");
+            return false;
+        }
+        rememberUserName(name);
+        setCurrentUser(uid, false);
+        emit usersChanged();
+        if (error != nullptr) error->clear();
+        return true;
+    }
+
+    // 本地记录：服务器托管时不能用本地摘要绕过服务端校验
+    if (remoteBacked_) return false;
+    const ts::UserRecord* record = users_->findByUid(uid);
+    if (record == nullptr || toQt(record->name) != name ||
+        localRememberToken(*record) != token) {
+        forgetRememberedAccount();
+        if (error != nullptr) {
+            *error = QStringLiteral("本地账号已变化（可能修改过口令），请重新登录");
+        }
+        return false;
+    }
+    rememberUserName(name);
+    setCurrentUser(uid, false);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
 QString UserSession::rememberedUserName() const {
     QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
     return settings.value(QString::fromUtf8(kRememberNameKey)).toString();

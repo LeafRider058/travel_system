@@ -295,9 +295,16 @@ QWidget* AuthPage::createLoginForm() {
     loginErrorLabel_ = makeErrorLabel(form);
     layout->addWidget(loginErrorLabel_);
 
-    rememberNameCheck_ = new QCheckBox(QStringLiteral("记住用户名（下次自动填入，不自动登录）"), form);
+    rememberNameCheck_ = new QCheckBox(QStringLiteral("记住账号（下次自动登录）"), form);
+    rememberNameCheck_->setToolTip(
+        QStringLiteral("在本机保存免登录令牌，不保存明文口令；退出登录或修改口令后失效"));
     layout->addWidget(rememberNameCheck_);
-    layout->addSpacing(12);
+    auto* rememberHint = new QLabel(
+        QStringLiteral("令牌仅存在本机；退出登录后需重新输入口令"), form);
+    rememberHint->setWordWrap(true);
+    rememberHint->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
+    layout->addWidget(rememberHint);
+    layout->addSpacing(10);
 
     loginBtn_ = new QPushButton(QStringLiteral("登录"), form);
     loginBtn_->setMinimumHeight(44);
@@ -454,10 +461,12 @@ void AuthPage::refresh() {
     if (loginNameInput_ != nullptr && !session_->isLoggedIn() &&
         loginNameInput_->text().trimmed().isEmpty()) {
         const QString remembered = session_->rememberedUserName();
-        if (!remembered.isEmpty()) {
-            loginNameInput_->setText(remembered);
-            if (rememberNameCheck_ != nullptr) rememberNameCheck_->setChecked(true);
-        }
+        if (!remembered.isEmpty()) loginNameInput_->setText(remembered);
+    }
+    // 「记住账号」默认沿用上次的选择（默认勾选）；已存在免登录令牌时也保持勾选
+    if (rememberNameCheck_ != nullptr) {
+        rememberNameCheck_->setChecked(session_->rememberAccountOptIn() ||
+                                       session_->hasRememberedAccount());
     }
     if (loginPasswordInput_ != nullptr) loginPasswordInput_->clear();
     if (registerPasswordInput_ != nullptr) registerPasswordInput_->clear();
@@ -592,7 +601,13 @@ void AuthPage::doLogin() {
 
     loginPasswordInput_->clear();
     loginNameInput_->deselect();
-    if (rememberNameCheck_ != nullptr && !rememberNameCheck_->isChecked()) {
+    // 勾选则写入本机免登录令牌；不勾选则清掉旧令牌与记住的用户名
+    const bool remember = rememberNameCheck_ != nullptr && rememberNameCheck_->isChecked();
+    session_->setRememberAccountOptIn(remember);
+    if (remember) {
+        session_->rememberAccount();
+    } else {
+        session_->forgetRememberedAccount();
         session_->forgetUserName();
     }
     updateIdentityBanner();
@@ -638,19 +653,34 @@ void AuthPage::doRegister() {
     registerNameInput_->clear();
     registerPasswordInput_->clear();
     registerConfirmInput_->clear();
-    if (rememberNameCheck_ != nullptr && !rememberNameCheck_->isChecked()) {
+    const bool remember = rememberNameCheck_ != nullptr && rememberNameCheck_->isChecked();
+    session_->setRememberAccountOptIn(remember);
+    if (remember) {
+        session_->rememberAccount();
+    } else {
+        session_->forgetRememberedAccount();
         session_->forgetUserName();
     }
     updateIdentityBanner();
     emit authenticated();
 }
 
-bool AuthPage::loginWith(const QString& name, const QString& password) {
+bool AuthPage::loginWith(const QString& name, const QString& password, bool remember) {
     if (loginNameInput_ == nullptr || loginPasswordInput_ == nullptr) return false;
     showLoginTab();
+    const bool priorOptIn = session_ != nullptr ? session_->rememberAccountOptIn() : true;
+    if (rememberNameCheck_ != nullptr) rememberNameCheck_->setChecked(remember);
     loginNameInput_->setText(name);
     loginPasswordInput_->setText(password);
     doLogin();
+    if (!remember) {
+        // 演示 / 验收登录不该改变用户的「记住账号」偏好，也不该留下免登录令牌
+        if (session_ != nullptr) {
+            session_->forgetRememberedAccount();
+            session_->setRememberAccountOptIn(priorOptIn);
+        }
+        if (rememberNameCheck_ != nullptr) rememberNameCheck_->setChecked(priorOptIn);
+    }
     return isLoggedIn();
 }
 

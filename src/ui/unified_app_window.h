@@ -29,7 +29,9 @@ public:
     // 当前身份中枢（由成员 B 创建）：供需要读取「谁登录了」的外部入口使用
     UserSession* userSession() const { return session_; }
     // 演示 / 验收用登录：委托成员 B 的完整登录流程（本地或服务器，均校验口令）
-    bool loginForDemo(const QString& name, const QString& password);
+    bool loginForDemo(const QString& name, const QString& password, bool remember = false);
+    // 演示 / 验收：预置地区分类（省名 + 可选市名），同时作用于推荐/查询与实景地图的园区切换
+    bool selectRegion(const QString& province, const QString& city = QString());
     // 显示 / 隐藏独立登录页（启动门与「去登录」都走这里）
     void showAuthPage();
     // 登录页初始标签切到注册（截图 / 验收用）

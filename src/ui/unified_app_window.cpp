@@ -350,12 +350,25 @@ QWidget* UnifiedAppWindow::createAccountCard() {
     return card;
 }
 
-bool UnifiedAppWindow::loginForDemo(const QString& name, const QString& password) {
+bool UnifiedAppWindow::loginForDemo(const QString& name, const QString& password, bool remember) {
     // 演示登录也走登录页表单：失败时行内红字与红框就是用户会看到的那个状态，
-    // 而不是绕过界面在后台默默失败。
+    // 而不是绕过界面在后台默默失败。remember=true 等价于用户勾选「记住账号」。
     if (authPage_ == nullptr) return false;
-    const bool ok = authPage_->loginWith(name, password);
+    const bool ok = authPage_->loginWith(name, password, remember);
     if (ok) enterApp();
+    return ok;
+}
+
+bool UnifiedAppWindow::selectRegion(const QString& province, const QString& city) {
+    bool ok = false;
+    if (recommendPage_ != nullptr) {
+        ok = recommendPage_->selectRegion(province, city) || ok;
+    }
+    if (routePage_ != nullptr) {
+        // 园区目录用的是城市名（如「杭州」），有市名按市筛，否则按省名做前缀匹配
+        const QString target = city.isEmpty() ? province : city;
+        if (!target.isEmpty()) ok = routePage_->selectRegion(target) || ok;
+    }
     return ok;
 }
 

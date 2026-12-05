@@ -132,6 +132,40 @@ assert engine.bumpHeat(295, 1.0)                  # 热度增量更新成功
 ```
 `recommendFromIndex` 不重扫候选集，只从堆里弹 1 次，复杂度 `O(k log N)`。测试同时验证了「索引堆里的分数 == 候选集重算的分数」这一不变量在动态更新后仍成立。
 
+### 2.7 地区分类：先收窄候选集，再取 Top-K
+
+459 个景点横跨 30 余个省（直辖市 / 自治区）、上百个市。改造前「Top-K 推荐」只能全国混排，
+用户想看「浙江有什么」只能自己在结果表里翻。现在推荐页、查询页与实景地图（园区切换）三处共用同一套「省 → 市」分类。
+
+目录直接来自 `attractions.csv` 的 `province` / `city` 两列（`AttractionCatalog` 里已拼成 `region = "省 市"`）：
+`rebuildRegionIndex()` 一次扫描拆成 `QMap<省, QMap<市, 数量>>`（界面层用 Qt 容器；核心算法库仍只用自研结构，红线不破），
+建目录 `O(N)`，N = 459，实测 < 1 ms。
+
+| 落点 | 控件 | 做法 |
+| :--- | :--- | :--- |
+| 推荐页 | 「地区分类」省 / 市两级下拉 | `applyRecommendRegionFilter()` 生成子集后 `RecommendEngine::setCandidates()`，再跑原来的三种 Top-K |
+| 查询页 | 同两级下拉 | 「市优先、省兜底」写入 `QueryFilter::region`，仍是二次筛选，索引路径扫描数保持 0 |
+| 实景地图 | 「当前地区」+「当前园区」 | 220 个内置园区按城市过滤；`itemData` 存真实站点号，编号按当前地区重排 |
+| 周边设施页 | 「地区」+「园区」 | 同一套园区过滤（`rebuildNearbySiteCombo`），切地区即重载该城市第一个园区 |
+
+下拉文字不带数量（340 px 窄栏会截断），数量放进状态栏与 `Qt::ToolTipRole`。实测（`--region=` 预置，命令见 README）：
+
+| 地区 | 推荐候选 | 说明 |
+| :--- | ---: | :--- |
+| 全部地区 | 459 | 与改造前一致 |
+| 浙江省 | 18 | 算法只在 18 条里比 Top-10，其余结果与全国榜完全无关 |
+| 北京市 | 18 | 直辖市省 = 市，只剩一级 |
+| 浙江省 / 杭州市 | 1 | 精确到市（西湖） |
+
+复杂度：地区过滤 `O(N·|needle|)`（子串匹配），推荐 `O(m log K)`（m 为地区内候选数），
+比全国候选少一个数量级时 `log K` 的意义反而更明显。这一步刻意放在界面层：
+`RecommendEngine` 只认「候选集」、不认地区，三种排序算法与索引堆的语义完全不变，
+`crossCheckTopK` 在子集上仍然为 0。
+
+对应代码：`src/ui/member_b_main_window.cpp` 的 `rebuildRegionIndex` / `fillRegionCombos` /
+`syncCityCombo` / `regionFilterOf` / `applyRecommendRegionFilter` / `rebuildNearbySiteCombo`。
+
+
 ## 3. 多关键字查询引擎
 ### 3.1 三层索引协同
 | 层次 | 结构 | 承担 | 为什么是它 |
@@ -215,6 +249,12 @@ query(keywords, filter, limit, mode, stats):
 树规模：**50013 个节点、50012 条边**（5 万个键共享「景点名称」前缀，键长逐位递增）。关键点：`countPrefix` 是 `O(|prefix|)` 而不是 `O(命中数 + 子树大小)`，因为每个节点维护 `subtreeCount` 增量计数（`include/ds/trie.h:57`、`:62`：插入路径上每经过一个节点就 `+1`）。正因如此，**命中 5 万条与命中 1.1
 万条的耗时只差 3.6 倍**（0.012 → 0.043 μs），差异全部来自前缀长度而非结果规模。这也是它能做剪枝的前提：`countPrefix(prefix) == 0` 的分支可以直接放弃，不需要展开子树。若改成「遍历子树计数」，5 万键的一次前缀计数就是 5 万次访问，前缀联想会退化成全表扫描。
 `collectPrefix` 是 `O(|prefix| + K)`，`limit <= 0` 表示不限，`limit` 有效时提前返回（`include/ds/trie.h:155`、`:160`），因此 `autoComplete(prefix, 5)` 不会枚举整棵子树。
+
+### 3.6 地区分类作为二次筛选
+
+查询页的「地区分类」没有新增查询路径：省 / 市选择只是填进 `QueryFilter::region`（市优先），
+走的是原有的二次筛选，因此「扫描全表次数 = 0」的结论不受影响（实现见 2.7）。
+
 
 ## 4. 周边设施查询
 ### 4.1 一次单源 Dijkstra 替代逐点 n 次
@@ -360,7 +400,8 @@ passwordHash = toHex(digest) + toHex( fnv1a(salt + toHex(digest)) )    # 32 hex 
 | 登录节流 | 同一用户名连续 5 次口令错误锁定 30 秒（内存计数），返回「还可尝试 N 次」 |
 
 启动改为**游客态**：需要身份的操作会明确提示去登录，个性化推荐回落为「评分 + 热度」排序。
-「记住用户名」用 `QSettings`（`TravelAI/ZhiYou`）只回填用户名，**不做免登录 token** —— 自动登录等于绕开口令，与「身份切换必须校验口令」的目标冲突。
+「记住账号」用 `QSettings`（`TravelAI/ZhiYou`）保存一枚**免登录令牌**（不保存明文口令），
+下次启动自动恢复身份；令牌如何派生、何时失效见 5.10。
 
 侧栏底部新增账号卡（首字母渐变头像 + 名字 + 角色），点击直达个人中心；
 `--login=user:password` 与 `--page=N` 只用于演示与自动化验收，仍然走完整口令校验。
@@ -394,7 +435,7 @@ passwordHash = toHex(digest) + toHex( fnv1a(salt + toHex(digest)) )    # 32 hex 
 | 口令可见 | 无 | 「显示 / 隐藏」切换按钮（登录与注册各一个） |
 | 注册 | 单框 + 无校验 | **确认口令** + 口令下限 6 位 + 用户名输入时即时判断「已被占用 / 可用 / 将成为首位管理员」 |
 | 演示 | 分组标题里硬编码 `demo1234` | 「填入演示账号」链接，只填不代办登录 |
-| 记住 | 无 | 记住用户名（可取消），下次自动回填 |
+| 记住 | 无 | **记住账号（下次自动登录）**：本机存免登录令牌，不存明文口令；取消勾选即清除 |
 
 账号页右栏随之退化为**账号摘要卡**（头像 / 名字 / 角色 / 兴趣·收藏·足迹计数 + 「切换 / 注册其他账号」+「退出登录」），
 账号总览重新占满左栏 —— 登录界面不再与账号表抢位置。
@@ -459,6 +500,45 @@ passwordHash = toHex(digest) + toHex( fnv1a(salt + toHex(digest)) )    # 32 hex 
 口令错误会显示成 `http://…:8710：Host requires authentication`。现在只要**收到了 HTTP 状态码**就把
 状态码与 JSON 错误体交还调用方（`probe` / `login` / `registerUser` 等 17 处调用点本来都检查了 `status != 200`），
 因此错误口令显示的是服务端文案「用户名或密码错误」，只有真连不上才报主机与超时。
+
+### 5.10 记住账号：同一设备下次自动登录
+
+勾选「记住账号」后，登录成功会写一枚**免登录令牌**到本机 `QSettings`（`TravelAI/ZhiYou`，Windows 下即注册表
+`HKCU\Software\TravelAI\ZhiYou`），下次启动 `UserSession::tryAutoLogin()` 恢复身份；统一外壳检测到已登录便直接进主界面，
+不再经过启动门。
+
+令牌不是口令，也不是口令摘要：
+
+| 通道 | 令牌是什么 | 启动时如何验证 | 失效条件 |
+| :--- | :--- | :--- | :--- |
+| 本地 CSV | `SHA-256(本机密钥 \| 账号表路径 \| uid \| 用户名 \| 盐 \| 口令摘要)` | 用当前 `UserRecord` 重算并比对 | 改口令（`deriveSalt` 换盐）→ 摘要变 → 不匹配；换账号表 / 换设备 → 不匹配 |
+| 服务器托管 | 服务端签发的 Bearer token（HMAC，30 天） | 带令牌请求 `GET /api/users/<uid>`，能读到本人资料才算有效 | 服务端 30 天到期、账号被删、角色/资料不存在 |
+
+几条边界：
+
+1. **明文口令从不落盘**：`QSettings` 里只有令牌、uid、用户名与到期时间（30 天，与服务器一致）；
+   本机密钥同样只存本机，令牌无法从 `users.csv` 单独伪造，也不能复制到另一台设备直接用。
+2. **显式退出会撤销**：`UserSession::logout()` 先 `forgetRememberedAccount()` 再清身份，避免「关掉窗口再打开又自动进去」。
+3. **服务器不可达时不降级**：若令牌是服务器令牌而本次探活失败，`tryAutoLogin` 返回 false 并**保留**记录，
+   本次走登录页（绝不拿本地快照顶替服务端校验）；令牌本身失效（401/404）才会删除记录。
+4. **本地记录不能绕过服务器**：服务器托管时，本地令牌一律不自动登录。
+5. 改密成功后若本机记着账号，会立即重签一枚新令牌（旧令牌因换盐已失效）。
+
+验收命令（`--remember` 等价于勾选，`--forget-login` 清记录）：
+
+```bash
+# 1) 本地模式登录并记住
+./travel_system.exe --server=http://127.0.0.1:9 --login=xiaoyu:demo1234 --remember --page=1 --shot a.png
+# 2) 再启动一次：应直接进入主界面（左侧账号卡 xiaoyu，顶部「已登录」）
+./travel_system.exe --server=http://127.0.0.1:9 --page=1 --shot b.png
+# 3) 清理，回到启动登录页
+./travel_system.exe --forget-login --shot c.png
+```
+
+服务器模式同理（去掉 `--server` 即可）：第一次 `--login --remember`，第二次直接启动会带 Bearer token
+请求 `/api/users/<uid>` 验证后恢复身份。演示登录（`--login` 不带 `--remember`）不会留下令牌，
+避免自动化验收污染本机状态。
+
 
 ## 6. 模块集成说明
 `ts_recommend_core` 静态库由 **7 个 `.cpp` **组成（`CMakeLists.txt:63`）：

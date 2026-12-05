@@ -101,6 +101,16 @@ MemberBMainWindow::MemberBMainWindow(QWidget* parent) : QMainWindow(parent) {
     });
 
     setupUi();
+    // 同一设备上次勾选过「记住账号」：令牌有效就直接恢复身份。
+    // 统一外壳随后会检测到已登录，从而跳过启动登录页。
+    QString autoLoginError;
+    if (!session_->isLoggedIn() && session_->tryAutoLogin(&autoLoginError)) {
+        if (userStatusLabel_ != nullptr) {
+            userStatusLabel_->setText(QStringLiteral("已自动登录 · 记住账号（本机令牌）"));
+        }
+    } else if (!autoLoginError.isEmpty() && userStatusLabel_ != nullptr) {
+        userStatusLabel_->setText(QStringLiteral("未自动登录：%1").arg(autoLoginError));
+    }
     applySessionUser(session_->currentUid());
     refreshNearbyPoiList();
     if (catalogReady_) {
@@ -126,6 +136,8 @@ void MemberBMainWindow::loadBackendData() {
             catalogReady_ = true;
             recommend_.setCandidates(catalog_.candidates());
             queryEngine_.build(catalog_.candidates());
+            // 地区分类目录要在建界面之前准备好：省 / 市下拉直接遍历它
+            rebuildRegionIndex();
         }
     }
 
@@ -313,6 +325,18 @@ QWidget* MemberBMainWindow::createRecommendTab() {
         QStringLiteral("兴趣标签，用逗号或空格分隔；留空则只看评分与热度"));
     form->addRow(QStringLiteral("兴趣标签"), recommendInterestInput_);
 
+    // 地区分类：省 → 市 级联，先把候选集收窄到该地区，再在其中做 Top-K
+    recommendProvinceCombo_ = new QComboBox();
+    recommendProvinceCombo_->setToolTip(QStringLiteral("按省份收窄候选集；推荐算法只在省内的景点里比 Top-K"));
+    recommendCityCombo_ = new QComboBox();
+    recommendCityCombo_->setToolTip(QStringLiteral("进一步按城市收窄；选「全部城市」即整省"));
+    auto* recommendRegionRow = new QHBoxLayout();
+    recommendRegionRow->setSpacing(6);
+    recommendRegionRow->addWidget(recommendProvinceCombo_, 3);
+    recommendRegionRow->addWidget(recommendCityCombo_, 2);
+    form->addRow(QStringLiteral("地区分类"), recommendRegionRow);
+    fillRegionCombos(recommendProvinceCombo_, recommendCityCombo_);
+
     recommendKSpin_ = new QSpinBox();
     recommendKSpin_->setRange(1, 50);
     recommendKSpin_->setValue(10);
@@ -479,6 +503,115 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     return page;
 }
 
+// ---------------------------------------------------------------------------
+// 地区分类：省 → 市
+// ---------------------------------------------------------------------------
+void MemberBMainWindow::rebuildRegionIndex() {
+    regionTree_.clear();
+    if (!catalogReady_) return;
+    const ts::ArrayList<ts::PoiCandidate>& items = catalog_.items();
+    for (int i = 0; i < items.size(); ++i) {
+        // 目录里的 region 是「省 市」拼接（见 attraction_catalog.cpp）；
+        // 少数只有一级（如直辖市），此时省与市同名。
+        const QString region = toQt(items[i].region).trimmed();
+        if (region.isEmpty()) continue;
+        const int space = region.indexOf(QLatin1Char(' '));
+        const QString province = space > 0 ? region.left(space) : region;
+        const QString city = space > 0 ? region.mid(space + 1).trimmed() : region;
+        regionTree_[province][city.isEmpty() ? province : city] += 1;
+    }
+}
+
+void MemberBMainWindow::fillRegionCombos(QComboBox* province, QComboBox* city) {
+    if (province == nullptr || city == nullptr) return;
+    province->clear();
+    int total = 0;
+    for (auto p = regionTree_.constBegin(); p != regionTree_.constEnd(); ++p) {
+        int count = 0;
+        for (auto c = p.value().constBegin(); c != p.value().constEnd(); ++c) count += c.value();
+        total += count;
+    }
+    province->addItem(QStringLiteral("全部地区"), QString());
+    province->setItemData(0, QStringLiteral("全部 %1 个景点").arg(total), Qt::ToolTipRole);
+    for (auto p = regionTree_.constBegin(); p != regionTree_.constEnd(); ++p) {
+        int count = 0;
+        for (auto c = p.value().constBegin(); c != p.value().constEnd(); ++c) count += c.value();
+        province->addItem(p.key(), p.key());
+        province->setItemData(province->count() - 1, QStringLiteral("%1 · %2 个景点").arg(p.key()).arg(count), Qt::ToolTipRole);
+    }
+    syncCityCombo(province, city);
+
+    // 只在首次填充时接线，避免重复连接导致一次切换触发多次查询
+    if (!province->property("regionWired").toBool()) {
+        province->setProperty("regionWired", true);
+        connect(province, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this, province, city](int) {
+                    syncCityCombo(province, city);
+                    if (province == recommendProvinceCombo_) {
+                        applyRecommendRegionFilter();
+                        onRecommend();
+                    } else if (province == queryProvinceCombo_) {
+                        onQuery();
+                    }
+                });
+        connect(city, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this, province](int) {
+                    if (province == recommendProvinceCombo_) {
+                        applyRecommendRegionFilter();
+                        onRecommend();
+                    } else if (province == queryProvinceCombo_) {
+                        onQuery();
+                    }
+                });
+    }
+}
+
+void MemberBMainWindow::syncCityCombo(QComboBox* province, QComboBox* city) {
+    if (province == nullptr || city == nullptr) return;
+    const QString selected = province->currentData().toString();
+    const QSignalBlocker blocker(city);
+    city->clear();
+    city->addItem(QStringLiteral("全部"), QString());
+    city->setItemData(0, QStringLiteral("该省全部城市"), Qt::ToolTipRole);
+    if (selected.isEmpty() || !regionTree_.contains(selected)) {
+        city->setEnabled(false);
+        city->setCurrentIndex(0);
+        return;
+    }
+    city->setEnabled(true);
+    const QMap<QString, int>& cities = regionTree_.value(selected);
+    for (auto c = cities.constBegin(); c != cities.constEnd(); ++c) {
+        city->addItem(c.key(), c.key());
+        city->setItemData(city->count() - 1, QStringLiteral("%1 · %2 个景点").arg(c.key()).arg(c.value()), Qt::ToolTipRole);
+    }
+}
+
+QString MemberBMainWindow::regionFilterOf(QComboBox* province, QComboBox* city) const {
+    if (city != nullptr) {
+        const QString selectedCity = city->currentData().toString();
+        if (!selectedCity.isEmpty()) return selectedCity;
+    }
+    return province != nullptr ? province->currentData().toString() : QString();
+}
+
+void MemberBMainWindow::applyRecommendRegionFilter() {
+    if (!catalogReady_) return;
+    const QString region = regionFilterOf(recommendProvinceCombo_, recommendCityCombo_);
+    if (region.isEmpty()) {
+        recommend_.setCandidates(catalog_.candidates());
+        return;
+    }
+    // 地区筛选在界面层完成：推荐引擎只会遍历传入的候选集，
+    // 因此把「该地区的子集」交给它，算法本身不必知道地区概念（也不破坏三种排序的可比性）。
+    const std::string needle = toStd(region);
+    ts::ArrayList<ts::PoiCandidate> filtered;
+    const ts::ArrayList<ts::PoiCandidate>& all = catalog_.items();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all[i].region.find(needle) != std::string::npos) filtered.pushBack(all[i]);
+    }
+    recommend_.setCandidates(filtered);
+}
+
 ts::UserInterest MemberBMainWindow::currentInterest() const {
     ts::UserInterest interest;
     // 始终优先响应输入框中的实时兴趣标签（登录/切换用户时会自动同步用户画像到输入框）
@@ -582,6 +715,7 @@ void MemberBMainWindow::onRecommend() {
     const ts::RecommendAlgo algo =
         static_cast<ts::RecommendAlgo>(recommendAlgoCombo_->currentData().toInt());
     const ts::UserInterest interest = currentInterest();
+    const QString regionFilter = regionFilterOf(recommendProvinceCombo_, recommendCityCombo_);
 
     ts::AlgoStats stats;
     const ts::ArrayList<ts::RecommendItem> items = recommend_.recommend(k, interest, algo, &stats);
@@ -599,6 +733,16 @@ void MemberBMainWindow::onRecommend() {
                        .arg(stats.compared)
                        .arg(stats.micros, 0, 'f', 1)
                        .arg(recommend_.indexSize());
+    text += QStringLiteral("\n地区筛选：%1")
+                .arg(regionFilter.isEmpty()
+                         ? QStringLiteral("全部地区（%1 个候选）").arg(catalog_.size())
+                         : QStringLiteral("%1（%2 / %3 个候选）")
+                               .arg(regionFilter)
+                               .arg(recommend_.candidateCount())
+                               .arg(catalog_.size()));
+    if (items.size() == 0) {
+        text += QStringLiteral("\n该地区暂无可用景点，请放宽地区或降低筛选条件");
+    }
     if (recommend_.crossCheckTopK(k, interest) == 0) {
         text += QStringLiteral("\n三种算法结果一致（crossCheck = 0）");
     } else {
@@ -711,11 +855,21 @@ QWidget* MemberBMainWindow::createQueryTab() {
                                          QString::number(top[i].second));
         }
     }
-    form->addRow(QStringLiteral("类别（二次筛选）"), queryCategoryCombo_);
+    // 标签收短一点，给「地区分类」的省 / 市两个下拉留出宽度
+    queryCategoryCombo_->setToolTip(QStringLiteral("类别二次筛选（可输入自定义类别）"));
+    form->addRow(QStringLiteral("类别"), queryCategoryCombo_);
 
-    queryRegionInput_ = new QLineEdit();
-    queryRegionInput_->setPlaceholderText(QStringLiteral("如：浙江"));
-    form->addRow(QStringLiteral("地区"), queryRegionInput_);
+    // 地区分类：省 → 市 级联（原来是一格自由文本「如：浙江」）
+    queryProvinceCombo_ = new QComboBox();
+    queryProvinceCombo_->setToolTip(QStringLiteral("先按省份分类；括号内是该省景点数"));
+    queryCityCombo_ = new QComboBox();
+    queryCityCombo_->setToolTip(QStringLiteral("省内有多个城市时可再收窄到市"));
+    auto* queryRegionRow = new QHBoxLayout();
+    queryRegionRow->setSpacing(6);
+    queryRegionRow->addWidget(queryProvinceCombo_, 3);
+    queryRegionRow->addWidget(queryCityCombo_, 2);
+    form->addRow(QStringLiteral("地区分类"), queryRegionRow);
+    fillRegionCombos(queryProvinceCombo_, queryCityCombo_);
 
     queryTagInput_ = new QLineEdit();
     queryTagInput_->setPlaceholderText(QStringLiteral("如：5A"));
@@ -822,7 +976,6 @@ QWidget* MemberBMainWindow::createQueryTab() {
     connect(queryBtn, &QPushButton::clicked, this, &MemberBMainWindow::onQuery);
     connect(resetBtn, &QPushButton::clicked, this, &MemberBMainWindow::onResetQueryFilters);
     connect(queryKeywordInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onQuery);
-    connect(queryRegionInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onQuery);
     connect(queryTagInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onQuery);
     connect(queryModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) { onQuery(); });
@@ -832,8 +985,14 @@ QWidget* MemberBMainWindow::createQueryTab() {
         if (!item) return;
         queryKeywordInput_->setText(item->text());
         queryCategoryCombo_->setCurrentIndex(0);
-        queryRegionInput_->clear();
         queryTagInput_->clear();
+        {
+            // 联想直达表示「只想搜这个景点」，地区分类归零，避免残留筛选把结果筛空
+            const QSignalBlocker pb(queryProvinceCombo_);
+            const QSignalBlocker cb(queryCityCombo_);
+            queryProvinceCombo_->setCurrentIndex(0);
+            syncCityCombo(queryProvinceCombo_, queryCityCombo_);
+        }
         onQuery();
     });
     connect(queryTable_, &QTableWidget::cellClicked, this,
@@ -887,7 +1046,8 @@ void MemberBMainWindow::onQuery() {
 
     ts::QueryFilter filter;
     filter.category = toStd(queryCategoryCombo_->currentText());
-    filter.region = toStd(queryRegionInput_->text());
+    // 地区分类的结果直接作为二次筛选条件：市优先，其次省
+    filter.region = toStd(regionFilterOf(queryProvinceCombo_, queryCityCombo_));
     filter.tag = toStd(queryTagInput_->text());
     filter.minRating = queryMinRatingSpin_->value();
     filter.maxTicket = queryMaxTicketSpin_->value();
@@ -923,13 +1083,22 @@ void MemberBMainWindow::onQuery() {
         queryDetailInfo_->setText(QStringLiteral("尝试放宽筛选条件，或点击「重置筛选」查看全部景点"));
     }
 
+    const QString regionText = regionFilterOf(queryProvinceCombo_, queryCityCombo_);
     setQueryStatus(QStringLiteral("%1\n候选 %2 条 -> 返回 %3 条，扫描全表次数 %4，耗时 %5 μs\n"
-                                  "索引规模：Trie %6 节点 / 倒排 %7 词条 / %8 倒排项")
+                                  "地区分类：%6（省 %7 · 市 %8）\n"
+                                  "索引规模：Trie %9 节点 / 倒排 %10 词条 / %11 倒排项")
                        .arg(QString::fromUtf8(ts::queryModeName(mode)))
                        .arg(stats.candidates)
                        .arg(stats.returned)
                        .arg(stats.scanned)
                        .arg(stats.micros, 0, 'f', 1)
+                       .arg(regionText.isEmpty() ? QStringLiteral("全部地区") : regionText)
+                       .arg(queryProvinceCombo_->currentIndex() > 0
+                                ? queryProvinceCombo_->currentData().toString()
+                                : QStringLiteral("全部"))
+                       .arg(queryCityCombo_->currentIndex() > 0
+                                ? queryCityCombo_->currentData().toString()
+                                : QStringLiteral("全部"))
                        .arg(queryEngine_.trieNodeCount())
                        .arg(queryEngine_.tokenCount())
                        .arg(queryEngine_.postingCount()));
@@ -938,7 +1107,11 @@ void MemberBMainWindow::onQuery() {
 void MemberBMainWindow::onResetQueryFilters() {
     queryKeywordInput_->clear();
     queryCategoryCombo_->setCurrentIndex(0);
-    queryRegionInput_->clear();
+    {
+        const QSignalBlocker pb(queryProvinceCombo_);
+        queryProvinceCombo_->setCurrentIndex(0);
+        syncCityCombo(queryProvinceCombo_, queryCityCombo_);
+    }
     queryTagInput_->clear();
     queryMinRatingSpin_->setValue(0.0);
     queryMaxTicketSpin_->setValue(-1.0);
@@ -1010,12 +1183,28 @@ QWidget* MemberBMainWindow::createNearbyTab() {
     auto* form = new QFormLayout(left);
     form->setSpacing(8);
 
-    siteCombo_ = new QComboBox();
-    for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
-        const ts::SiteInfo info = ts::Dataset::siteInfo(i);
-        siteCombo_->addItem(QStringLiteral("%1 · %2").arg(toQt(info.name), toQt(info.region)), i);
+    // 园区切换先按地区（城市）收窄：220 个内置园区平铺在一格里很难找
+    nearbyRegionCombo_ = new QComboBox();
+    nearbyRegionCombo_->addItem(QStringLiteral("全部地区"), QString());
+    nearbyRegionCombo_->setItemData(0, QStringLiteral("全部 %1 个园区").arg(ts::Dataset::siteCount()),
+                                    Qt::ToolTipRole);
+    {
+        QMap<QString, int> siteRegions;
+        for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
+            siteRegions[toQt(ts::Dataset::siteInfo(i).region)] += 1;
+        }
+        for (auto it = siteRegions.constBegin(); it != siteRegions.constEnd(); ++it) {
+            nearbyRegionCombo_->addItem(it.key(), it.key());
+            nearbyRegionCombo_->setItemData(nearbyRegionCombo_->count() - 1,
+                                            QStringLiteral("%1 · %2 个园区").arg(it.key()).arg(it.value()),
+                                            Qt::ToolTipRole);
+        }
     }
-    form->addRow(QStringLiteral("站点"), siteCombo_);
+    form->addRow(QStringLiteral("地区"), nearbyRegionCombo_);
+
+    siteCombo_ = new QComboBox();
+    form->addRow(QStringLiteral("园区"), siteCombo_);
+    rebuildNearbySiteCombo(-1);
 
     nearbyPoiCombo_ = new QComboBox();
     form->addRow(QStringLiteral("起点（POI）"), nearbyPoiCombo_);
@@ -1140,6 +1329,12 @@ QWidget* MemberBMainWindow::createNearbyTab() {
     rightVBox->addWidget(right, 1);
     layout->addWidget(rightPanel, 1);
 
+    connect(nearbyRegionCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                // 换地区时尽量保留当前园区；它不在新地区里就落到该地区第一个
+                rebuildNearbySiteCombo(route_.siteIndex());
+                onSiteChanged(siteCombo_->currentIndex());
+            });
     connect(siteCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &MemberBMainWindow::onSiteChanged);
     connect(nearbyPoiCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1163,6 +1358,30 @@ QWidget* MemberBMainWindow::createNearbyTab() {
     });
 
     return page;
+}
+
+void MemberBMainWindow::rebuildNearbySiteCombo(int keepSiteIndex) {
+    if (siteCombo_ == nullptr) return;
+    const QString region = nearbyRegionCombo_ != nullptr
+                               ? nearbyRegionCombo_->currentData().toString()
+                               : QString();
+    const QSignalBlocker blocker(siteCombo_);
+    siteCombo_->clear();
+    int seq = 0;
+    int restore = -1;
+    for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
+        const ts::SiteInfo info = ts::Dataset::siteInfo(i);
+        const QString siteRegion = toQt(info.region);
+        if (!region.isEmpty() && siteRegion != region) continue;
+        ++seq;
+        siteCombo_->addItem(QStringLiteral("%1. %2 · %3")
+                                .arg(seq, 2, 10, QLatin1Char('0'))
+                                .arg(toQt(info.name), siteRegion),
+                            i);
+        if (i == keepSiteIndex) restore = siteCombo_->count() - 1;
+    }
+    siteCombo_->setCurrentIndex(restore >= 0 ? restore : 0);
+    siteCombo_->setEnabled(siteCombo_->count() > 0);
 }
 
 void MemberBMainWindow::refreshNearbyPoiList() {
@@ -1649,7 +1868,13 @@ void MemberBMainWindow::showUserTab() {
     if (tabs_ != nullptr) tabs_->setCurrentIndex(3);
 }
 
-bool MemberBMainWindow::loginWithFeedback(const QString& name, const QString& password) {
+void MemberBMainWindow::showTab(int index) {
+    if (tabs_ == nullptr) return;
+    tabs_->setCurrentIndex(qBound(0, index, tabs_->count() - 1));
+}
+
+bool MemberBMainWindow::loginWithFeedback(const QString& name, const QString& password,
+                                          bool remember) {
     if (session_ == nullptr) return false;
     QString error;
     if (!session_->login(name, password, &error)) {
@@ -1659,6 +1884,13 @@ bool MemberBMainWindow::loginWithFeedback(const QString& name, const QString& pa
         }
         return false;
     }
+    // 与登录页勾选「记住账号」等价；未勾选时清掉旧令牌，避免演示登录留下免登录
+    if (remember) {
+        session_->setRememberAccountOptIn(true);
+        session_->rememberAccount();
+    } else {
+        session_->forgetRememberedAccount();
+    }
     return session_->isLoggedIn();
 }
 
@@ -1666,10 +1898,70 @@ void MemberBMainWindow::focusSpotByName(const QString& name) {
     if (queryKeywordInput_ == nullptr) return;
     queryKeywordInput_->setText(name);
     if (queryCategoryCombo_ != nullptr) queryCategoryCombo_->setCurrentIndex(0);
-    if (queryRegionInput_ != nullptr) queryRegionInput_->clear();
+    if (queryProvinceCombo_ != nullptr) {
+        // 个人中心跳转是「按名直达」，地区分类归零，避免景点被地区筛掉
+        const QSignalBlocker pb(queryProvinceCombo_);
+        queryProvinceCombo_->setCurrentIndex(0);
+        syncCityCombo(queryProvinceCombo_, queryCityCombo_);
+    }
     if (queryTagInput_ != nullptr) queryTagInput_->clear();
     if (tabs_ != nullptr) tabs_->setCurrentIndex(1);
     onQuery();
+}
+
+bool MemberBMainWindow::selectRegion(const QString& province, const QString& city) {
+    if (!catalogReady_ || recommendProvinceCombo_ == nullptr) return false;
+    const int pIdx = recommendProvinceCombo_->findData(province);
+    if (pIdx < 0) return false;
+    {
+        const QSignalBlocker blocker(recommendProvinceCombo_);
+        recommendProvinceCombo_->setCurrentIndex(pIdx);
+        syncCityCombo(recommendProvinceCombo_, recommendCityCombo_);
+    }
+    if (recommendCityCombo_ != nullptr) {
+        const int cIdx = city.isEmpty() ? 0 : recommendCityCombo_->findData(city);
+        const QSignalBlocker blocker(recommendCityCombo_);
+        recommendCityCombo_->setCurrentIndex(cIdx >= 0 ? cIdx : 0);
+    }
+    applyRecommendRegionFilter();
+    onRecommend();
+
+    // 查询页是同一套分类：一起切过去，避免来回切页后筛选状态互相矛盾
+    if (queryProvinceCombo_ != nullptr) {
+        const int qp = queryProvinceCombo_->findData(province);
+        {
+            const QSignalBlocker blocker(queryProvinceCombo_);
+            queryProvinceCombo_->setCurrentIndex(qp >= 0 ? qp : 0);
+            syncCityCombo(queryProvinceCombo_, queryCityCombo_);
+        }
+        if (queryCityCombo_ != nullptr) {
+            const QSignalBlocker blocker(queryCityCombo_);
+            const int qc = city.isEmpty() ? 0 : queryCityCombo_->findData(city);
+            queryCityCombo_->setCurrentIndex(qc >= 0 ? qc : 0);
+        }
+        onQuery();
+    }
+
+    // 周边页的园区切换：把 220 个园区也收窄到同一城市（城市名可能是「阿坝」对「阿坝藏族羌族自治州」，
+    // 所以用前缀匹配而不是全等；直辖市没有市名时直接用省名试）
+    const QString siteTarget = city.isEmpty() ? province : city;
+    if (nearbyRegionCombo_ != nullptr && !siteTarget.isEmpty()) {
+        for (int i = 0; i < nearbyRegionCombo_->count(); ++i) {
+            const QString data = nearbyRegionCombo_->itemData(i).toString();
+            if (data.isEmpty()) continue;
+            if (siteTarget.startsWith(data) || data.startsWith(siteTarget)) {
+                {
+                    const QSignalBlocker blocker(nearbyRegionCombo_);
+                    nearbyRegionCombo_->setCurrentIndex(i);
+                    rebuildNearbySiteCombo(route_.siteIndex());
+                }
+                // 重建时信号被屏蔽，这里显式加载新园区（否则地图与设施表还是旧园区）
+                onSiteChanged(siteCombo_->currentIndex());
+                break;
+            }
+        }
+    }
+    return true;
 }
 
 void MemberBMainWindow::onQuickUserSwitch(int index) {
@@ -1940,7 +2232,11 @@ void MemberBMainWindow::runDemo(const QString& outDir) {
 
     // ③ 周边：选一个校园站点（设施语义完整），起点 POI 0、半径 600 米
     tabs_->setCurrentIndex(2);
-    if (siteCombo_->count() > 100) siteCombo_->setCurrentIndex(100);
+    // 园区下拉现在按地区过滤，索引不再等于站点号，用 itemData 反查
+    if (siteCombo_ != nullptr) {
+        const int campusPos = siteCombo_->findData(100);
+        if (campusPos >= 0) siteCombo_->setCurrentIndex(campusPos);
+    }
     if (nearbyPoiCombo_->count() > 0) nearbyPoiCombo_->setCurrentIndex(0);
     onNearbyQuery();
     // 底图瓦片是异步下载的，截图前给实景图一点时间（真实使用时不阻塞界面）
