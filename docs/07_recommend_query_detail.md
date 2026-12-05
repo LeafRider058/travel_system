@@ -405,6 +405,26 @@ passwordHash = toHex(digest) + toHex( fnv1a(salt + toHex(digest)) )    # 32 hex 
 账号页保留的「立即保存到 users.csv」退化为管理员的**显式确认**入口，旁边标注「变更已自动落盘」；
 普通用户不再需要（也无法）手动整表写盘。
 
+### 5.9 与服务器存储并存时的身份语义
+
+账号/画像/收藏/足迹存在两条通道，启动时 `RemoteStore::probe()`（`GET /api/health`，3 s 预算）决定主通道：
+
+| 状态 | 判定 | 登录由谁校验 | 写操作 |
+| :--- | :--- | :--- | :--- |
+| 服务器优先 | 探活成功（`remoteReady_ = true`） | 服务器 `POST /api/login`，PBKDF2 + 令牌 | 先推服务器，成功后写本地 CSV 快照 |
+| 离线回退 | 探活失败 / 断网 | 本地 `UserService`（FNV-1a + 每用户盐） | 只写本地 CSV，`data/users/users.csv` 即真相 |
+
+`UserSession::setRemoteBacked(true)` 会在**服务器托管时关闭本地账号治理**，避免本地改动与服务端不一致：
+
+- 个人中心的「修改口令」输入与按钮禁用，管理员按钮（设/降角色、重置口令、删除）全部禁用；
+- 显示橙色说明「账号表由服务器托管：角色与口令请在服务端管理。本地只能同步兴趣画像、收藏与足迹。」；
+- 兴趣画像、收藏、足迹仍可编辑 —— 它们走 `pushInterests / pushFavorite / pushVisit`，是**本人数据**而不是账号表。
+
+另外修了一处错误翻译：`RemoteStore::request()` 原先把 `QNetworkReply` 的 4xx 一律当网络故障，
+口令错误会显示成 `http://…:8710：Host requires authentication`。现在只要**收到了 HTTP 状态码**就把
+状态码与 JSON 错误体交还调用方（`probe` / `login` / `registerUser` 等 17 处调用点本来都检查了 `status != 200`），
+因此错误口令显示的是服务端文案「用户名或密码错误」，只有真连不上才报主机与超时。
+
 ## 6. 模块集成说明
 `ts_recommend_core` 静态库由 **7 个 `.cpp` **组成（`CMakeLists.txt:63`）：
 ```text

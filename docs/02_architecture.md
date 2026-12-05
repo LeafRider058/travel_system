@@ -44,6 +44,12 @@
 依赖方向自上而下单向：UI 只依赖 `RouteService` 的公开接口，Service 只依赖 `core/` 与 `ds/`，
 `ds/` 不认识任何业务概念。
 
+表现层内部另有一个**身份中枢** `src/ui/user_session.{h,cpp}`（`UserSession : QObject`）：
+它持有全局唯一的 `UserService` 与 `currentUid_`，把「我是谁 / 我能不能改这个账号 / 改完是否落盘」
+收在一处，侧栏账号卡、多用户页、个人中心都向它取状态，不再各自维护 `currentUserId_`。
+它同时是**本地 CSV 与服务器存储的切换点**：`setRemoteBacked(true)` 时账号表由服务端托管、
+本地改密与账号治理自动禁用。详见 `docs/07_recommend_query_detail.md` 的 5.5–5.9 与 `docs/10_server_storage.md`。
+
 ## 3. 关键数据结构设计
 
 ### 3.1 ArrayList&lt;T&gt;（`include/ds/array_list.h`）
