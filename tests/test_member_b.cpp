@@ -571,7 +571,23 @@ void testAttractionCatalog() {
     CHECK(stats.withHours == withHours);
     CHECK(stats.withTicket == withTicket);
 
-    // 导入后直接喂给推荐与查询引擎
+    // 地区归一化：直辖市 / 带后缀的省名统一成短名，空地区按坐标补全。
+    // 这里以「上海」为例守住修复过的回归点——此前只有 8 条带省市字段，
+    // 推荐页选上海只剩迪士尼系，实景地图更是只剩校园。
+    CHECK(first.region == "北京");
+    int shanghai = 0;
+    int emptyRegion = 0;
+    bool hasBund = false;
+    for (int i = 0; i < catalog.size(); ++i) {
+        const ts::PoiCandidate& poi = catalog.items()[i];
+        if (poi.region.find("上海") != std::string::npos) ++shanghai;
+        if (poi.region.empty()) ++emptyRegion;
+        if (poi.name == "外滩") hasBund = true;
+    }
+    CHECK(shanghai >= 15);
+    CHECK(hasBund);
+
+    // 推荐与查询引擎直接喂真实数据
     ts::RecommendEngine engine;
     engine.setCandidates(catalog.candidates());
     ts::UserInterest interest;
@@ -596,8 +612,10 @@ void testAttractionCatalog() {
               hits[i]->tags.find("故宫") != std::string::npos);
     }
 
-    std::cout << "[PASS] 真实景点目录：载入 " << catalog.size() << " 条，"
-              << "有开放时间 " << stats.withHours << " 条，有门票 " << stats.withTicket
+    std::cout << "[PASS] 真实景点目录：载入 " << catalog.size() << " 条（上海 " << shanghai
+              << " 条，空地区 " << emptyRegion << " 条），"
+              << "索引 token " << query.tokenCount() << " / 倒排 " << query.postingCount()
+              << "，有开放时间 " << stats.withHours << " 条，有门票 " << stats.withTicket
               << " 条，可直接驱动推荐与查询\n";
 }
 

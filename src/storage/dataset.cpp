@@ -25,21 +25,86 @@ struct Rng {
     double between(double a, double b) { return a + (b - a) * uni(); }
 };
 
-const char* kScenicNames[] = {
-    "西湖",     "黄山",       "颐和园",   "泰山",     "张家界",   "九寨沟",   "丽江古城",
-    "鼓浪屿",   "长白山",     "婺源",     "峨眉山",   "华山",     "千岛湖",   "武夷山",
-    "普陀山",   "云台山",     "喀纳斯",   "莫高窟",   "平遥古城", "乌镇",     "周庄",
-    "泸沽湖",   "玉龙雪山",   "香格里拉", "神农架",   "雁荡山",   "天山天池", "青海湖",
-    "黄果树",   "桂林漓江",
+// 景区站点：名称与所在城市成对出现。
+// 主表 30 条保持原有编号（0..29），额外表补齐上海、南京等只有校园、没有景区的城市，
+// 避免「实景地图里选上海只剩校园」这类地区内容单一的问题。
+struct ScenicSpot {
+    const char* name;
+    const char* region;
 };
-const char* kScenicRegions[] = {
-    "杭州",     "黄山",       "北京",     "泰安",     "张家界",   "阿坝",     "丽江",
-    "厦门",     "延边",       "上饶",     "乐山",     "渭南",     "杭州",     "南平",
-    "舟山",     "焦作",       "阿勒泰",   "敦煌",     "晋中",     "嘉兴",     "苏州",
-    "丽江",     "丽江",       "迪庆",     "神农架",   "温州",     "昌吉",     "海北",
-    "安顺",     "桂林",
+const ScenicSpot kScenicMain[] = {
+    {"西湖", "杭州"},       {"黄山", "黄山"},         {"颐和园", "北京"},
+    {"泰山", "泰安"},       {"张家界", "张家界"},     {"九寨沟", "阿坝"},
+    {"丽江古城", "丽江"},   {"鼓浪屿", "厦门"},       {"长白山", "延边"},
+    {"婺源", "上饶"},       {"峨眉山", "乐山"},       {"华山", "渭南"},
+    {"千岛湖", "杭州"},     {"武夷山", "南平"},       {"普陀山", "舟山"},
+    {"云台山", "焦作"},     {"喀纳斯", "阿勒泰"},     {"莫高窟", "敦煌"},
+    {"平遥古城", "晋中"},   {"乌镇", "嘉兴"},         {"周庄", "苏州"},
+    {"泸沽湖", "丽江"},     {"玉龙雪山", "丽江"},     {"香格里拉", "迪庆"},
+    {"神农架", "神农架"},   {"雁荡山", "温州"},       {"天山天池", "昌吉"},
+    {"青海湖", "海北"},     {"黄果树", "安顺"},       {"桂林漓江", "桂林"},
 };
-const int kScenicNameCount = static_cast<int>(sizeof(kScenicNames) / sizeof(kScenicNames[0]));
+const ScenicSpot kScenicExtra[] = {
+    // 上海
+    {"外滩", "上海"},           {"豫园", "上海"},         {"东方明珠", "上海"},
+    {"上海博物馆", "上海"},     {"田子坊", "上海"},       {"朱家角古镇", "上海"},
+    {"南京路步行街", "上海"},   {"上海中心大厦", "上海"},
+    // 南京
+    {"中山陵", "南京"},         {"夫子庙", "南京"},       {"总统府", "南京"},
+    {"玄武湖", "南京"},
+    // 成都
+    {"宽窄巷子", "成都"},       {"武侯祠", "成都"},       {"杜甫草堂", "成都"},
+    {"锦里", "成都"},
+    // 西安
+    {"兵马俑", "西安"},         {"大雁塔", "西安"},       {"华清宫", "西安"},
+    {"西安城墙", "西安"},
+    // 武汉
+    {"黄鹤楼", "武汉"},         {"东湖", "武汉"},         {"湖北省博物馆", "武汉"},
+    {"户部巷", "武汉"},
+    // 广州
+    {"陈家祠", "广州"},         {"沙面", "广州"},         {"白云山", "广州"},
+    {"广州塔", "广州"},
+    // 深圳
+    {"世界之窗", "深圳"},       {"欢乐谷", "深圳"},       {"大梅沙", "深圳"},
+    // 天津
+    {"天津之眼", "天津"},       {"五大道", "天津"},       {"古文化街", "天津"},
+    // 重庆
+    {"洪崖洞", "重庆"},         {"磁器口", "重庆"},       {"解放碑", "重庆"},
+    // 长沙
+    {"岳麓山", "长沙"},         {"橘子洲", "长沙"},       {"湖南省博物馆", "长沙"},
+    // 合肥
+    {"包公园", "合肥"},         {"李鸿章故居", "合肥"},   {"三河古镇", "合肥"},
+    // 郑州
+    {"少林寺", "郑州"},         {"黄河风景名胜区", "郑州"}, {"河南博物院", "郑州"},
+    // 兰州
+    {"中山桥", "兰州"},
+    // 长春
+    {"伪满皇宫", "长春"},       {"净月潭", "长春"},
+    // 哈尔滨
+    {"中央大街", "哈尔滨"},     {"圣索菲亚教堂", "哈尔滨"}, {"太阳岛", "哈尔滨"},
+    // 济南
+    {"趵突泉", "济南"},         {"大明湖", "济南"},         {"千佛山", "济南"},
+    // 沈阳
+    {"沈阳故宫", "沈阳"},
+    // 昆明
+    {"滇池", "昆明"},           {"石林", "昆明"},           {"翠湖", "昆明"},
+    // 南昌
+    {"滕王阁", "南昌"},         {"八一起义纪念馆", "南昌"},
+    // 南宁
+    {"青秀山", "南宁"},         {"南湖公园", "南宁"},
+    // 海口
+    {"骑楼老街", "海口"},       {"假日海滩", "海口"},
+    // 福州
+    {"三坊七巷", "福州"},       {"鼓山", "福州"},
+    // 贵阳
+    {"甲秀楼", "贵阳"},         {"黔灵山", "贵阳"},
+    // 乌鲁木齐
+    {"国际大巴扎", "乌鲁木齐"},
+};
+const int kScenicMainCount =
+    static_cast<int>(sizeof(kScenicMain) / sizeof(kScenicMain[0]));
+const int kScenicExtraCount =
+    static_cast<int>(sizeof(kScenicExtra) / sizeof(kScenicExtra[0]));
 
 const char* kCampusNames[] = {
     "北京大学",   "清华大学",   "北京邮电大学", "复旦大学",   "上海交通大学", "浙江大学",
@@ -93,16 +158,29 @@ SiteInfo Dataset::siteInfo(int index) {
     const bool scenic = index < 100;
     info.kind = scenic ? SiteKind::Scenic : SiteKind::Campus;
     const int local = scenic ? index : index - 100;
-    const char* base = scenic ? kScenicNames[local % kScenicNameCount]
+
+    if (scenic && (local < kScenicMainCount ||
+                   local - kScenicMainCount < kScenicExtraCount)) {
+        // 景区：名称与城市都来自同一行，避免两表错位
+        const ScenicSpot& spot = local < kScenicMainCount
+                                     ? kScenicMain[local]
+                                     : kScenicExtra[local - kScenicMainCount];
+        info.name = spot.name;
+        info.region = spot.region;
+        return info;
+    }
+
+    // 校园（以及超出景区表的兜底）：30 个校名 × 4 轮校区后缀
+    const char* base = scenic ? kScenicMain[local % kScenicMainCount].name
                               : kCampusNames[local % kCampusNameCount];
-    const int round = local / (scenic ? kScenicNameCount : kCampusNameCount);
+    const int round = local / (scenic ? kScenicMainCount : kCampusNameCount);
     std::string name(base);
     if (round > 0) {
         name += "·";
         name += kZones[round % kZoneCount];
     }
     info.name = name;
-    info.region = scenic ? kScenicRegions[local % kScenicNameCount]
+    info.region = scenic ? kScenicMain[local % kScenicMainCount].region
                          : kCampusRegions[local % kCampusNameCount];
     return info;
 }

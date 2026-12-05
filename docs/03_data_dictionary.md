@@ -10,7 +10,7 @@
 
 ```text
 [L0 原始数据层]
-  data/raw/attractions.csv 459x18   data/users/users.csv 12x8
+  data/raw/attractions.csv 471x18   data/users/users.csv 12x8
   attractions_sparql.json / attractions_enrich.json / attractions.meta.json
   站点路网 CSV  nodes.csv / edges.csv（契约见 2.3）
         |  AttractionCatalog::load / UserStore::loadUsers / Dataset::loadNodesCsv
@@ -44,8 +44,13 @@
 
 ### 2.1 `data/raw/attractions.csv`
 
-编码 UTF-8 无 BOM、换行 LF、逗号分隔、首行为表头，共 **459 条**记录。按 `-popularity_score` 降序、
-同分按 `qid` 升序写出，因此文件顺序本身是确定的，可逐字节复现。
+编码 UTF-8 无 BOM、换行 LF、逗号分隔、首行为表头，共 **471 条**记录：459 条维基采集 + 12 条上海补充。
+按 `-popularity_score` 降序、同分按 `qid` 升序写出，因此文件顺序本身是确定的，可逐字节复现。
+
+> **补充条目的口径**：新增的 12 条（外滩、豫园、上海博物馆、田子坊、南京路步行街、新天地、朱家角古镇、
+> 上海中心大厦、思南公馆、武康路、静安寺、龙华寺）是为修正「上海只有迪士尼系」问题人工整理的公开景点，
+> `qid` / `wikidata` 留空、字段覆盖按人工整理计。下表「实测填充」列的分母仍是**原始采集的 459 条**，
+> 以便与采集脚本 `validate_data.py` 的口径对齐。
 
 | # | 字段 | 类型 | 可空 | 含义 | 取值范围 / 枚举 | 来源 | 实测填充 | 示例 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -253,7 +258,7 @@ password_hash = hex(digest) + hex(fnv1a(salt + hex(digest)))   # 拼接为 32 �
 | 空间复杂度 | `O(Σ 倒排项数)`，即 token 出现总次数的整数数组开销 |
 | 边界条件 | 空倒排链参与求交直接得空集；任一 token 不在词表 → 交集为空（AND 语义）；单 token 查询退化为直接返回该链；`removeDocument` 需同步清理空链，否则 `tokenCount` 虚高 |
 
-实测：459 条真实景点建成 **104 个 token / 153 条倒排项**；索引路径 `scanned = 0`，线性对照组 `scanned = N`。
+实测：471 条真实景点建成 **3018 个 token / 20677 条倒排项**；索引路径 `scanned = 0`，线性对照组 `scanned = N`。
 
 ### 3.8 `IndexedTopK`（`include/ds/topk.h`，338 行）
 
@@ -300,7 +305,7 @@ password_hash = hex(digest) + hex(fnv1a(salt + hex(digest)))   # 拼接为 32 �
 ### 4.2 关系图
 
 ```text
-  attractions.csv (459 x 18)              users.csv (12 x 8)
+  attractions.csv (471 x 18)              users.csv (12 x 8)
         |  AttractionCatalog::load              |  UserStore::loadUsers
         v                                       v
   PoiCandidate                            UserRecord
@@ -330,7 +335,7 @@ password_hash = hex(digest) + hex(fnv1a(salt + hex(digest)))   # 拼接为 32 �
 | 指标 | 课程底线 | 实际值 | 校验方式 |
 | :--- | :--- | :--- | :--- |
 | 景区 / 校园总数 | ≥ 200 | **220**（100 景区 + 120 校园） | `Dataset::siteCount()`；`test_core [3]` 对全部 220 个站点逐个 `buildSite`，要求每站 `arcCount() >= 200` 且 `pois >= 70` |
-| 真实景点条目 | 无硬性要求 | **459** | `validate_data.py` 行数校验（≥ 200）；`test_member_b` 载入计数 |
+| 真实景点条目 | 无硬性要求 | **471**（459 采集 + 12 补充，上海 27） | `validate_data.py` 行数校验（≥ 200）；`test_member_b` 载入计数 |
 | 省级行政区覆盖 | 无硬性要求 | **34** | `validate_data.py` 去重统计 |
 | 单站点建筑物 | ≥ 20 | **20** | `test_core [3]` 按 `kind != Facility` 计数 |
 | 服务设施种类 | ≥ 10 种 | **10** | `test_core [3]` 用 10 位类别位图，要求全 10 位被置 |
@@ -339,7 +344,7 @@ password_hash = hex(digest) + hex(fnv1a(salt + hex(digest)))   # 拼接为 32 �
 | 内部道路有向边 | ≥ 200 | **348 条弧**（174 条道路） | `test_core [3]` 断言 `arcCount() >= 200` |
 | 系统用户数 | ≥ 10 | **12** | `validate_data.py` 计数；`test_member_b` 全部登录成功 |
 | Trie 索引规模 | 无硬性要求 | 5 万键 → **50013 节点 / 50012 边** | `test_member_b` 基准输出 |
-| 倒排索引规模 | 无硬性要求 | 459 景点 → **104 token / 153 倒排项** | `test_member_b` 打印 `tokenCount` / `postingCount` |
+| 倒排索引规模 | 无硬性要求 | 471 景点 → **3018 token / 20677 倒排项** | `test_member_b` 打印 `tokenCount` / `postingCount` |
 
 自动化校验分两道：
 
@@ -359,12 +364,12 @@ password_hash = hex(digest) + hex(fnv1a(salt + hex(digest)))   # 拼接为 32 �
 | :--- | :--- | :--- | :--- | :--- |
 | ① 拉取 | `stage_fetch_sparql` | Wikidata SPARQL 端点 | `attractions_sparql.json`（479 条） | 以 `P31/P279* = Q570116`（旅游景区）为根，限定 `P17 = Q148`（中国），聚合类别、行政区祖先链、官网、跨语言条目数 |
 | ② 富化 | `stage_enrich` | 中文维基 REST API | `attractions_enrich.json` | 逐条补首段简介、信息框开放时间与门票、中文条目标题；每 25 条回写一次，支持断点续跑 |
-| ③ 构建 | `build_csv` + `write_meta` | 前两阶段 JSON | `attractions.csv`（459 行）+ `attractions.meta.json` | 应用四条剔除规则、清理 `city == province`、按 `-popularity_score` 与 `qid` 排序、以 LF 写出 |
+| ③ 构建 | `build_csv` + `write_meta` | 前两阶段 JSON | `attractions.csv`（459 行，后续人工补 12 行上海景点 → 471 行）+ `attractions.meta.json` | 应用四条剔除规则、清理 `city == province`、按 `-popularity_score` 与 `qid` 排序、以 LF 写出 |
 
 剔除规则全部记录在 `meta.json` 的 `rejected` 与 `reject_rules` 中，**不静默删数据**：
 `no_coord`（无坐标）、`outside_china_bbox`（出框，多为境外同名游乐设施）、`no_label`（无标签或退化为 QID）、
 `ride_without_region`（无类别且无行政区，通常是园区内单个游乐设施）。本次实际剔除 20 条
-（`no_label` 8 条、`outside_china_bbox` 12 条），479 − 20 = 459。
+（`no_label` 8 条、`outside_china_bbox` 12 条），479 − 20 = 459；此后又人工补充 12 条上海景点，最终 471 行。
 
 ### 6.2 离线重建一致性
 

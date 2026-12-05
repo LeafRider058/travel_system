@@ -47,7 +47,7 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 
 | Dimension | Course minimum | Delivered here | Where it lives / how it is verified |
 | :--- | :--- | :--- | :--- |
-| Scenic areas / campuses | ≥ 200 | **459 real attractions** + **220 procedural sites** (100 scenic + 120 campus) | `data/raw/attractions.csv`, `Dataset::siteCount()`; `validate_data.py` |
+| Scenic areas / campuses | ≥ 200 | **471 real attractions** (459 Wikipedia-sourced + 12 curated Shanghai entries) + **220 procedural sites** (100 scenic + 120 campus) | `data/raw/attractions.csv`, `Dataset::siteCount()`; `validate_data.py` |
 | Buildings per site | ≥ 20 | **20** (attractions / teaching buildings / dormitories / offices / library) | `src/storage/dataset.cpp`; `ts_tests` assertions |
 | Service facilities | ≥ 10 categories, ≥ 50 instances | **10 categories, 52 instances** (shop, canteen, restroom, clinic, parcel station, parking lot, …) | same as above |
 | Edges in the internal directed road graph | ≥ 200 | **348 directed arcs per site** (174 bidirectional roads expanded, 121 nodes) | same as above |
@@ -96,7 +96,7 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 |   HashTable (FNV-1a chaining) | SkipList | Trie | IndexedTopK                    |
 +----------------------------------------------------------------------------------+
 |                     Storage & external interfaces                                |
-|  459-attraction CSV | 220-site generator | LLM API (storyboard, FFmpeg)          |
+|  471-attraction CSV | 220-site generator | LLM API (storyboard, FFmpeg)          |
 |  Server SQLite: accounts / profiles / favourites / history / diaries             |
 |  Local CSV + .tdat: offline fallback, ready to serve when the server is gone     |
 ```
@@ -286,7 +286,7 @@ A git-ignored `config/secrets.local.json` is also supported. Without a key the A
 
 | Phase | Time | Goal | Status |
 | :--- | :--- | :--- | :---: |
-| 1. Requirements and contracts | 2026.9 | Requirements, architecture, frozen `include/` contracts, data collection | ✅ Done: 459 real attractions + 220-site generator + 12 users |
+| 1. Requirements and contracts | 2026.9 | Requirements, architecture, frozen `include/` contracts, data collection | ✅ Done: 471 real attractions + 220-site generator + 12 users |
 | 2. Data structures and algorithm library | 2026.10 | MinHeap, Trie, HashTable, graph, Dijkstra/`A*`, TSP, KMP/AC, Huffman/LZ77 | ✅ Done: 8 hand-written structures + 20+ algorithms, all unit-tested and benchmarked |
 | 3. Integration and Qt UI | 2026.11 | Multi-user, recommendation/search, map navigation, nearby facilities, diary community | ✅ Done: all three windows (routing, recommend/search with 4 tabs, diary) run against the real back end |
 | 4. AIGC and comparative experiments | 2026.12 | Animation generation, algorithm benchmarks, LLM comparison | 🟡 In progress: storyboard generation and 25 fps rendering done (with offline fallback); evaluation draft exists |

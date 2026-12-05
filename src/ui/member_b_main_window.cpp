@@ -594,6 +594,103 @@ QString MemberBMainWindow::regionFilterOf(QComboBox* province, QComboBox* city) 
     return province != nullptr ? province->currentData().toString() : QString();
 }
 
+bool MemberBMainWindow::locateRegion(const QString& keyword, QString* province,
+                                     QString* city) const {
+    if (province == nullptr || city == nullptr) return false;
+    QString key = keyword.trimmed();
+    if (key.isEmpty()) return false;
+    // 「上海市」「浙江省」「广西壮族自治区」都按短名处理，和地区目录保持同一口径
+    static const QStringList kSuffixes{QStringLiteral("特别行政区"), QStringLiteral("自治区"),
+                                       QStringLiteral("自治州"), QStringLiteral("地区"),
+                                       QStringLiteral("省"), QStringLiteral("市")};
+    for (const QString& suffix : kSuffixes) {
+        if (key.size() > suffix.size() && key.endsWith(suffix)) {
+            key.chop(suffix.size());
+            break;
+        }
+    }
+    if (key.isEmpty()) return false;
+    // 单字（如「州」）会把「杭州 / 苏州」一并命中，不足以判定地区
+    if (key.size() < 2) return false;
+    if (regionTree_.contains(key)) {
+        *province = key;
+        city->clear();
+        return true;
+    }
+    for (auto p = regionTree_.constBegin(); p != regionTree_.constEnd(); ++p) {
+        if (p.value().contains(key)) {
+            *province = p.key();
+            *city = key;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MemberBMainWindow::applyRegionKeyword(QString* consumed) {
+    if (consumed != nullptr) consumed->clear();
+    if (recommendInterestInput_ == nullptr || recommendProvinceCombo_ == nullptr ||
+        !catalogReady_) {
+        return false;
+    }
+    QString raw = recommendInterestInput_->text();
+    raw.replace(QStringLiteral("，"), QStringLiteral(","));
+    raw.replace(QStringLiteral(" "), QStringLiteral(","));
+    const QStringList parts = raw.split(QChar::fromLatin1(','), Qt::SkipEmptyParts);
+    if (parts.isEmpty()) return false;
+
+    QString hitProvince;
+    QString hitCity;
+    QString hitWord;
+    QStringList remain;
+    for (const QString& part : parts) {
+        const QString trimmed = part.trimmed();
+        if (trimmed.isEmpty()) continue;
+        QString p;
+        QString c;
+        // 只把第一个地名当地区；其余仍按兴趣标签处理（如「上海,亲子」）
+        if (hitWord.isEmpty() && locateRegion(trimmed, &p, &c)) {
+            hitProvince = p;
+            hitCity = c;
+            hitWord = trimmed;
+        } else {
+            remain << trimmed;
+        }
+    }
+    if (hitWord.isEmpty()) return false;
+
+    const QString target = hitCity.isEmpty() ? hitProvince : hitCity;
+    const QString current = regionFilterOf(recommendProvinceCombo_, recommendCityCombo_);
+    if (current.isEmpty() || !(current.startsWith(target) || target.startsWith(current))) {
+        // 推荐页与查询页共用同一套分类：两处一起切，避免来回切页后状态互相矛盾
+        QComboBox* const combos[2] = {recommendProvinceCombo_, queryProvinceCombo_};
+        for (QComboBox* provinceCombo : combos) {
+            if (provinceCombo == nullptr) continue;
+            const int pIdx = provinceCombo->findData(hitProvince);
+            if (pIdx < 0) continue;
+            QComboBox* cityCombo = (provinceCombo == recommendProvinceCombo_)
+                                       ? recommendCityCombo_
+                                       : queryCityCombo_;
+            {
+                const QSignalBlocker blocker(provinceCombo);
+                provinceCombo->setCurrentIndex(pIdx);
+                syncCityCombo(provinceCombo, cityCombo);
+            }
+            if (cityCombo != nullptr) {
+                const int cIdx = hitCity.isEmpty() ? 0 : cityCombo->findData(hitCity);
+                const QSignalBlocker blocker(cityCombo);
+                cityCombo->setCurrentIndex(cIdx >= 0 ? cIdx : 0);
+            }
+        }
+        applyRecommendRegionFilter();
+    }
+
+    // 把地名从兴趣标签里移除：它是地区条件，不该再参与兴趣加权
+    recommendInterestInput_->setText(remain.join(QStringLiteral(", ")));
+    if (consumed != nullptr) *consumed = hitWord;
+    return true;
+}
+
 void MemberBMainWindow::applyRecommendRegionFilter() {
     if (!catalogReady_) return;
     const QString region = regionFilterOf(recommendProvinceCombo_, recommendCityCombo_);
@@ -711,6 +808,10 @@ void MemberBMainWindow::onRecommend() {
         setRecommendStatus(QStringLiteral("景点目录未载入，无法推荐"));
         return;
     }
+    // 兴趣框里输「上海」本意多半是按地区找景点：先按地区解释，再从兴趣标签里剔除，
+    // 避免地名被当成兴趣词，把榜单拉到同一条街上（此前「上海」只剩迪士尼系）。
+    QString regionWord;
+    const bool autoRegion = applyRegionKeyword(&regionWord);
     const int k = recommendKSpin_->value();
     const ts::RecommendAlgo algo =
         static_cast<ts::RecommendAlgo>(recommendAlgoCombo_->currentData().toInt());
@@ -733,6 +834,9 @@ void MemberBMainWindow::onRecommend() {
                        .arg(stats.compared)
                        .arg(stats.micros, 0, 'f', 1)
                        .arg(recommend_.indexSize());
+    if (autoRegion) {
+        text = QStringLiteral("「%1」已按地区理解：兴趣条件转为地区筛选\n").arg(regionWord) + text;
+    }
     text += QStringLiteral("\n地区筛选：%1")
                 .arg(regionFilter.isEmpty()
                          ? QStringLiteral("全部地区（%1 个候选）").arg(catalog_.size())
@@ -1909,9 +2013,26 @@ void MemberBMainWindow::focusSpotByName(const QString& name) {
     onQuery();
 }
 
-bool MemberBMainWindow::selectRegion(const QString& province, const QString& city) {
-    if (!catalogReady_ || recommendProvinceCombo_ == nullptr) return false;
-    const int pIdx = recommendProvinceCombo_->findData(province);
+void MemberBMainWindow::setInterestKeyword(const QString& text) {
+    if (recommendInterestInput_ == nullptr) return;
+    recommendInterestInput_->setText(text);
+    onRecommend();
+}
+
+bool MemberBMainWindow::selectRegion(const QString& province, const QString& city) {    if (!catalogReady_ || recommendProvinceCombo_ == nullptr) return false;
+    // 允许「上海市」「浙江省」这类带后缀的写法：先归一化再查下拉
+    QString normProvince;
+    QString normCity;
+    if (!locateRegion(province, &normProvince, &normCity)) return false;
+    if (!city.isEmpty()) {
+        QString cityProvince;
+        QString cityName;
+        if (locateRegion(city, &cityProvince, &cityName)) {
+            normProvince = cityProvince;
+            normCity = cityName;
+        }
+    }
+    const int pIdx = recommendProvinceCombo_->findData(normProvince);
     if (pIdx < 0) return false;
     {
         const QSignalBlocker blocker(recommendProvinceCombo_);
@@ -1919,7 +2040,7 @@ bool MemberBMainWindow::selectRegion(const QString& province, const QString& cit
         syncCityCombo(recommendProvinceCombo_, recommendCityCombo_);
     }
     if (recommendCityCombo_ != nullptr) {
-        const int cIdx = city.isEmpty() ? 0 : recommendCityCombo_->findData(city);
+        const int cIdx = normCity.isEmpty() ? 0 : recommendCityCombo_->findData(normCity);
         const QSignalBlocker blocker(recommendCityCombo_);
         recommendCityCombo_->setCurrentIndex(cIdx >= 0 ? cIdx : 0);
     }
@@ -1928,7 +2049,7 @@ bool MemberBMainWindow::selectRegion(const QString& province, const QString& cit
 
     // 查询页是同一套分类：一起切过去，避免来回切页后筛选状态互相矛盾
     if (queryProvinceCombo_ != nullptr) {
-        const int qp = queryProvinceCombo_->findData(province);
+        const int qp = queryProvinceCombo_->findData(normProvince);
         {
             const QSignalBlocker blocker(queryProvinceCombo_);
             queryProvinceCombo_->setCurrentIndex(qp >= 0 ? qp : 0);
@@ -1936,7 +2057,7 @@ bool MemberBMainWindow::selectRegion(const QString& province, const QString& cit
         }
         if (queryCityCombo_ != nullptr) {
             const QSignalBlocker blocker(queryCityCombo_);
-            const int qc = city.isEmpty() ? 0 : queryCityCombo_->findData(city);
+            const int qc = normCity.isEmpty() ? 0 : queryCityCombo_->findData(normCity);
             queryCityCombo_->setCurrentIndex(qc >= 0 ? qc : 0);
         }
         onQuery();
@@ -1944,7 +2065,7 @@ bool MemberBMainWindow::selectRegion(const QString& province, const QString& cit
 
     // 周边页的园区切换：把 220 个园区也收窄到同一城市（城市名可能是「阿坝」对「阿坝藏族羌族自治州」，
     // 所以用前缀匹配而不是全等；直辖市没有市名时直接用省名试）
-    const QString siteTarget = city.isEmpty() ? province : city;
+    const QString siteTarget = normCity.isEmpty() ? normProvince : normCity;
     if (nearbyRegionCombo_ != nullptr && !siteTarget.isEmpty()) {
         for (int i = 0; i < nearbyRegionCombo_->count(); ++i) {
             const QString data = nearbyRegionCombo_->itemData(i).toString();

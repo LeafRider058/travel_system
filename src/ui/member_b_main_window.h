@@ -74,6 +74,8 @@ public:
     bool loginWithFeedback(const QString& name, const QString& password, bool remember = false);
     // 演示 / 验收：预置地区分类（省名必填，市名可选），返回是否命中
     bool selectRegion(const QString& province, const QString& city = QString());
+    // 演示 / 验收：预置推荐页兴趣标签，并立即刷新榜单（地名会自动转成地区筛选）
+    void setInterestKeyword(const QString& text);
 
 signals:
     void navigateToSiteRequested(const QString& siteName,
@@ -127,6 +129,11 @@ private:
     void syncCityCombo(QComboBox* province, QComboBox* city);
     // 当前选中的地区过滤值：优先市，其次省，都未选返回空串
     QString regionFilterOf(QComboBox* province, QComboBox* city) const;
+    // 兴趣框里直接输「上海」「杭州」时按地区理解：自动切到对应地区并返回 true。
+    // 返回 true 表示输入框已被消费（地名已从标签里移除），避免再把地名当兴趣词加权。
+    bool applyRegionKeyword(QString* consumed);
+    // 在地区目录里找省市：支持「上海市」「浙江省」这类带后缀的写法，返回是否命中
+    bool locateRegion(const QString& keyword, QString* province, QString* city) const;
     // 按地区把候选集换成子集（全部地区则还原 459 条）
     void applyRecommendRegionFilter();
     // 周边页的园区下拉：按地区（城市）过滤 220 个内置园区

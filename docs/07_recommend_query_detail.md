@@ -40,7 +40,7 @@ score           = wr·ratingPart + wh·heatPart + wi·interestPart
 1」这种非归一值，引擎内部仍得到合法的凸组合。热度取 `log1p` 而不是线性，是因为真实数据的热度跨度是三个数量级（浏览量 0 到十余万），线性归一化会让 Top-10 被少数超热景点完全垄断；取对数后中长尾景点才有机会进入候选。`heatMax` 在 `setCandidates` 时统计一次（`src/core/recommend.cpp:65`），是**静态基准**。兴趣匹配是**子串匹配**：
 `interestHitRatio`（`src/core/recommend.cpp:46`）先看类别是否包含该标签，再看标签串是否包含；命中即计数。这里刻意不做分词，因为兴趣标签本身就是短语（「山」「博物馆」「亲子」），子串匹配在中文里足够，且 `O(|tags|)` 可解释、可复现。
 ### 2.2 三种取 Top-K 的实现
-三条路径共用同一个比较器 `betterScored`（`src/core/recommend.cpp:23`）：分数降序，**同分按候选下标升序**。这条 tie-break 是三种算法结果能逐位一致的前提——真实数据里有大量同分（459 条里 Top-10 内部就有并列），没有确定性 tie-break 时，快排与归并的相等元素相对次序不同，
+三条路径共用同一个比较器 `betterScored`（`src/core/recommend.cpp:23`）：分数降序，**同分按候选下标升序**。这条 tie-break 是三种算法结果能逐位一致的前提——真实数据里有大量同分（471 条里 Top-10 内部就有并列），没有确定性 tie-break 时，快排与归并的相等元素相对次序不同，
 Top-10 会「看起来不一致」。
 **(a) 最小堆局部排序 `O(N log K)`**
 ```text
@@ -100,13 +100,11 @@ mergeSort(a, buffer, l, r):
 
 `bumpHeat(uid, delta)`（`src/core/recommend.cpp:204`）是 `applyDynamicUpdate` 的薄封装，热度下限截到 0，用于「浏览量 +1」「点赞 +1」这类高频场景。
 ### 2.5 推荐 Top-10 实测（三种算法对比）
-测试程序 `./build/bin/test_member_b.exe`，全部用例 PASS，**3255 项断言 0 失败**。每格取 5 次重复中的最快值（规避首次缓存抖动），数据集为真实景点 459 条与合成 5000 / 50000 条。
+测试程序 `./build/bin/test_member_b.exe`，全部用例 PASS，**3282 项断言 0 失败**。每格取 5 次重复中的最快值（规避首次缓存抖动），数据集为真实景点 471 条与合成 5000 / 50000 条。
 
 | 数据集 | 算法 | 比较次数 | 耗时（μs） | Top1 分数 |
 | :--- | :--- | ---: | ---: | ---: |
-| 真实景点 459 | 最小堆局部排序 Top-K | 647 | 36.0 | 0.9431 |
-| 真实景点 459 | 快速排序全排序 | 2058 | 47.0 | 0.9431 |
-| 真实景点 459 | 归并排序全排序 | 3496 | 46.0 | 0.9431 |
+| 真实景点 471 | 最小堆局部排序 Top-K | 529 | 20.2 | 0.7854 |
 | 合成 5000 | 最小堆局部排序 Top-K | 5284 | 407.0 | 0.9520 |
 | 合成 5000 | 快速排序全排序 | 30438 | 727.0 | 0.9520 |
 | 合成 5000 | 归并排序全排序 | 55014 | 753.0 | 0.9520 |
@@ -116,10 +114,10 @@ mergeSort(a, buffer, l, r):
 
 结论：
 
-1. **比较次数**：最小堆始终是 `N + K·log₂K` 量级。5 万候选时只用了快排的 **13.1%**、归并的 **7.0%**；459 条时是快排的 31.4%。规模越大，`log K` 相对 `log N` 的优势越明显。
+1. **比较次数**：最小堆始终是 `N + K·log₂K` 量级。5 万候选时只用了快排的 **13.1%**、归并的 **7.0%**；471 条真实数据时只用了 529 次比较。规模越大，`log K` 相对 `log N` 的优势越明显。
 2. **耗时**：5 万候选 3.9 ms vs 8.1 ms，约 2.1×；因为打分阶段（`O(N)`，含 `log1p` 与字符串子串匹配）是三条路径的公共开销，排序只占一部分，所以耗时倍率小于比较次数倍率。这也是为什么进一步优化应该先做**分数缓存**（`candidateScore_` 已预留）而不是继续压排序。
 3. **正确性**：三种算法 Top-10 逐位一致，`crossCheckTopK(10, interest)` 在全部数据集上返回**差异 0 处**。测试数据刻意制造了大量同分（`(i*37)%101`、`(i*31)%21` 两处取模），说明 tie-break 规则确实生效，不是「分数恰好都不同」的假一致。
-4. **真实数据 Top1 = 0.9431**：459 条真实景点在默认权重、兴趣「山」下，Top-1 分数低于合成的 0.9520。原因是真实数据的热度分布更平（`log1p` 压缩后区分度降低），且「山」类景点的评分并非最高。这说明打分模型对真实数据没有过拟合，也说明 `heat` 权重 0.40 在真实数据上偏大，后续可按 A/B 调参（见第 9 节）。
+4. **真实数据 Top1 = 0.7854**：471 条真实景点在默认权重、空兴趣下，Top-1（故宫）分数低于合成的 0.9520。原因是真实数据的热度分布更平（`log1p` 压缩后区分度降低），且「山」类景点的评分并非最高。这说明打分模型对真实数据没有过拟合，也说明 `heat` 权重 0.40 在真实数据上偏大，后续可按 A/B 调参（见第 9 节）。
 ### 2.6 动态更新的即时性验证
 `testRecommendEngine` 中的断言（`tests/test_member_b.cpp:236`）：
 ```text
@@ -134,36 +132,71 @@ assert engine.bumpHeat(295, 1.0)                  # 热度增量更新成功
 
 ### 2.7 地区分类：先收窄候选集，再取 Top-K
 
-459 个景点横跨 30 余个省（直辖市 / 自治区）、上百个市。改造前「Top-K 推荐」只能全国混排，
+471 个景点横跨 30 余个省（直辖市 / 自治区）、上百个市。改造前「Top-K 推荐」只能全国混排，
 用户想看「浙江有什么」只能自己在结果表里翻。现在推荐页、查询页与实景地图（园区切换）三处共用同一套「省 → 市」分类。
 
-目录直接来自 `attractions.csv` 的 `province` / `city` 两列（`AttractionCatalog` 里已拼成 `region = "省 市"`）：
+#### 2.7.1 先归一化地区字段，再建目录
+
+CSV 的 `province` / `city` 直接来自 Wikidata，写法并不统一：直辖市写成「上海市 / 上海市」，
+约三分之一的行 `city` 是「区 / 县 / 镇 / 街道」，还有 132 行（含上海市内 4 条）干脆没有省市字段。
+直接拿原始字段做分类，会出现三个具体问题（本轮修复的就是它们）：
+
+| 现象 | 原因 |
+| :--- | :--- |
+| 推荐页选「上海市」只剩 8 条，且大半是迪士尼系游乐园 | `province == city` 时只写「上海市」，另 4 条上海景点地区为空被直接跳过 |
+| 兴趣框输「上海」，榜单被迪士尼/创极速光轮/晶彩奇航占满 | 地名被当成兴趣标签参与加权；名称含「上海」的条目分数被抬高，外滩、豫园等反而排不进来 |
+| 实景地图选「上海」只有 12 个校园 | 景区站点表只有 30 个旅游城市，上海一个景区站点都没有 |
+
+`AttractionCatalog::resolveRegion()`（`src/storage/attraction_catalog.cpp`）在载入时统一：
+
+1. **省名去后缀**：`上海市 → 上海`、`浙江省 → 浙江`、`新疆维吾尔自治区 → 新疆`、`山東省 → 山东`；
+2. **市名校验**：只接受城市中心表里的地级市；`区 / 县 / 镇 / 街道 / 岛` 结尾的一律不用（避免把「西片」「坎下」这类村名当城市）；
+3. **坐标反查**：省市缺失或不可信时，用内置的 190 余个城市中心点做最近邻（省内 150 km、跨省 200 km），
+   只补地区标签，名称 / 简介 / 评分等原始字段不动；坐标也没有才留空；
+4. **直辖市收敛**：省与市同名时只保留一级（`上海`，而不是 `上海市 上海市`）。
+
+实测 471 条全部拿到「省 市」地区（空地区 0 条），上海从 8 条（可筛）变为 **27 条候选**；
+地区下拉的省名也统一为短名，`--region=上海市` 与 `--region=上海` 等价。
+
+#### 2.7.2 目录与三处落点
+
 `rebuildRegionIndex()` 一次扫描拆成 `QMap<省, QMap<市, 数量>>`（界面层用 Qt 容器；核心算法库仍只用自研结构，红线不破），
-建目录 `O(N)`，N = 459，实测 < 1 ms。
+建目录 `O(N)`，N = 471，实测 < 1 ms。
 
 | 落点 | 控件 | 做法 |
 | :--- | :--- | :--- |
 | 推荐页 | 「地区分类」省 / 市两级下拉 | `applyRecommendRegionFilter()` 生成子集后 `RecommendEngine::setCandidates()`，再跑原来的三种 Top-K |
+| 推荐页（地名直输） | 「兴趣标签」输入框 | `applyRegionKeyword()`：整词命中省市目录时自动切地区，并从兴趣标签里移除，避免地名参与加权 |
 | 查询页 | 同两级下拉 | 「市优先、省兜底」写入 `QueryFilter::region`，仍是二次筛选，索引路径扫描数保持 0 |
 | 实景地图 | 「当前地区」+「当前园区」 | 220 个内置园区按城市过滤；`itemData` 存真实站点号，编号按当前地区重排 |
 | 周边设施页 | 「地区」+「园区」 | 同一套园区过滤（`rebuildNearbySiteCombo`），切地区即重载该城市第一个园区 |
 
-下拉文字不带数量（340 px 窄栏会截断），数量放进状态栏与 `Qt::ToolTipRole`。实测（`--region=` 预置，命令见 README）：
+下拉文字不带数量（340 px 窄栏会截断），数量放进状态栏与 `Qt::ToolTipRole`。实测（`--region=` / `--interest=` 预置，命令见 README）：
 
 | 地区 | 推荐候选 | 说明 |
 | :--- | ---: | :--- |
-| 全部地区 | 459 | 与改造前一致 |
-| 浙江省 | 18 | 算法只在 18 条里比 Top-10，其余结果与全国榜完全无关 |
-| 北京市 | 18 | 直辖市省 = 市，只剩一级 |
-| 浙江省 / 杭州市 | 1 | 精确到市（西湖） |
+| 全部地区 | 471 | 459 条采集 + 12 条上海补充 |
+| 上海 | 27 | 直辖市省 = 市，只剩一级；类别覆盖地标 / 园林 / 博物馆 / 古镇 / 寺庙，不再只有游乐园 |
+| 浙江 | 25 | 区县名（西湖区、鄞州区…）已归到地级市 |
+| 北京 | 23 | 同上 |
+| 浙江 / 杭州 | 6 | 精确到市（西湖、西溪湿地、杭州宋城…） |
 
 复杂度：地区过滤 `O(N·|needle|)`（子串匹配），推荐 `O(m log K)`（m 为地区内候选数），
 比全国候选少一个数量级时 `log K` 的意义反而更明显。这一步刻意放在界面层：
 `RecommendEngine` 只认「候选集」、不认地区，三种排序算法与索引堆的语义完全不变，
 `crossCheckTopK` 在子集上仍然为 0。
 
-对应代码：`src/ui/member_b_main_window.cpp` 的 `rebuildRegionIndex` / `fillRegionCombos` /
-`syncCityCombo` / `regionFilterOf` / `applyRecommendRegionFilter` / `rebuildNearbySiteCombo`。
+#### 2.7.3 实景地图的景区站点表
+
+原实现只有 30 个景区名 / 城市循环 3 轮，导致「有校园、没景区」的城市（上海、南京、成都、西安、武汉、广州…）
+在「当前地区」下拉里只剩校园。现在 `src/storage/dataset.cpp` 拆成主表 30 条 + 扩展表 70 条
+（上海 8、南京 / 成都 / 西安 / 武汉 / 广州各 4、其余省会与旅游城市 1–3 个），前 30 个编号保持不变，
+100 个景区席位全部落到真实景点；上海因此有 **8 个景区 + 12 个校园 = 20 个园区**，默认打开「01. 外滩（景区）」。
+
+对应代码：`src/storage/attraction_catalog.cpp` 的 `resolveRegion` / `shortProvince` / `normalizeCity`；
+`src/ui/member_b_main_window.cpp` 的 `rebuildRegionIndex` / `fillRegionCombos` / `syncCityCombo` /
+`regionFilterOf` / `applyRegionKeyword` / `locateRegion` / `applyRecommendRegionFilter` / `rebuildNearbySiteCombo`；
+`src/storage/dataset.cpp` 的 `kScenicMain` / `kScenicExtra`。
 
 
 ## 3. 多关键字查询引擎
@@ -587,7 +620,7 @@ cmake --build build --target test_member_b seed_users
 该命令依次驱动四个 Tab（生成推荐 → 热度动态更新 → 关键字查询与前缀联想 → 校园站点周边查询 → 登录 xiaoyu），并把每页截图写入 `shots/`，用于报告配图与回归自检。
 
 ## 7. 测试用例清单
-`tests/test_member_b.cpp` 共 9 个测试函数，主函数按序调用后执行 4 组基准（`benchmarkRecommend` / `benchmarkQuery` / `benchmarkNearby` / `benchmarkTrieAndUsers`）。全部用例 PASS，**3255 项断言 0 失败**。
+`tests/test_member_b.cpp` 共 9 个测试函数，主函数按序调用后执行 4 组基准（`benchmarkRecommend` / `benchmarkQuery` / `benchmarkNearby` / `benchmarkTrieAndUsers`）。全部用例 PASS，**3282 项断言 0 失败**。
 
 | 测试函数 | 覆盖点 | 关键断言 |
 | :--- | :--- | :--- |
@@ -598,10 +631,10 @@ cmake --build build --target test_member_b seed_users
 | `testNearbyService` | 距离升序、半径约束、与逐点实现一致、类别过滤、半径 <= 0、非法起点 | `fast[i-1].roadDistance <= fast[i].roadDistance` ； `verifyConsistency(...) == -1` ；非法入参返回空 |
 | `testStraightLineIsNotUsed` | 构造「直线近 / 路网远」反例 | `items[0].nodeId == n2` 、 `items[1].roadDistance ≈ 200` 、 `items[0].straightDistance > items[1].straightDistance` |
 | `testUserService` | 注册/登录/重名/弱口令、密码不落明文、兴趣、收藏、历史去重、序列化往返 | `alice->passwordHash.find("pass1234") == npos` ； `history.size() == kHistoryLimit` ；恢复后 `login` 成功且新 uid 不冲突 |
-| `testAttractionCatalog` | 真实 CSV 载入、字段完整性、 `byQid` 定位、评分域、开放时间/门票计数、直接驱动推荐与查询 | `catalog.size() >= 200` ； `byQid("Q80290")->name == "故宫"` ； `poi.rating ∈ [3.0, 5.0]` （459 条逐条）； `qstats.scanned == 0` |
+| `testAttractionCatalog` | 真实 CSV 载入、字段完整性、地区归一化、 `byQid` 定位、评分域、开放时间/门票计数、直接驱动推荐与查询 | `catalog.size() >= 200` ； `first.region == "北京"` ；上海候选 `>= 15` 且含「外滩」； `poi.rating ∈ [3.0, 5.0]` （471 条逐条）； `qstats.scanned == 0` |
 | `testUserStoreFile` | 12 个账号全部可登录、文件无明文、往返无损、故障路径不清空 | `loaded >= 10` ； `raw.find("demo1234") == npos` ；每个用户 Top-5 至少一条命中兴趣； `loadUsers` 失败时 `userCount()` 不变 |
 
-`testAttractionCatalog` 与 `testUserStoreFile` 的断言量最大：前者对 459 条逐条校验评分域与热度非负（约 1300+ 项），后者对 12 个用户逐一登录 + 5 个字段的往返比对。3255 这个总数主要由这两条数据驱动的循环贡献。两个测试在找不到数据文件时打印 `[SKIP]` 而不是失败（`findDataFile` 会尝试 `""`、`"../"`、
+`testAttractionCatalog` 与 `testUserStoreFile` 的断言量最大：前者对 471 条逐条校验评分域、热度非负与地区非空（约 1400+ 项），后者对 12 个用户逐一登录 + 5 个字段的往返比对。3282 这个总数主要由这两条数据驱动的循环贡献。两个测试在找不到数据文件时打印 `[SKIP]` 而不是失败（`findDataFile` 会尝试 `""`、`"../"`、
 `"../../"`、`"D:/travel_system/travel_system/"` 四个前缀），这样在 `build/` 目录直接运行时也能定位到仓库根的数据，同时不把「缺数据」误判成「代码错」。
 
 ## 8. 边界条件汇总
@@ -638,7 +671,7 @@ cmake --build build --target test_member_b seed_users
 1. **评分是热度的单调映射，不是真实点评分。**`data/raw/attractions.csv` 没有可靠的评分字段，`scoreFromPopularity`（`src/storage/attraction_catalog.cpp:103`）把 `popularity_score`（0–100）线性映射到 `[3.0, 5.0]`：`3.0 + 2.0 · popularity / 100`。这个映射是**单调**的，因此不改变按评分的相对次序，但会让所有景点看起来都是「3
    分以上」。数据字典与 UI 均已标注「评分来源：热度映射」，不冒充真实点评分。改进方向：接入大众点评/携程类评分，或把 `popularity_score` 换成贝叶斯平均（`WR = (v/(v+m))·R + (m/(v+m))·C`），对小样本景点做收缩。
 
-2. **开放时间与门票覆盖率极低。**459 条中仅 **3 条**有开放时间、**0 条**有门票。原因是维基百科 infobox 模板不统一：中文维基的景区条目普遍不写 `opening_hours`，而 `ticket` 字段多数为空或写在正文里。直接后果是 `QueryFilter::requireHours` 几乎筛不出结果、`maxTicket` 条件基本失效。改进方向：用规则从
+2. **开放时间与门票覆盖率极低。**原始采集 459 条中仅 **3 条**有开放时间、**0 条**有门票（补充的 12 条上海景点另带 12 条开放时间与 12 条门票，合计 15 / 471、12 / 471）。原因是维基百科 infobox 模板不统一：中文维基的景区条目普遍不写 `opening_hours`，而 `ticket` 字段多数为空或写在正文里。直接后果是 `QueryFilter::requireHours` 几乎筛不出结果、`maxTicket` 条件基本失效。改进方向：用规则从
    `summary` 抽取「8:00-17:00」「门票 60 元」这类片段，或引入结构化数据源（如景区官网、文旅部公开数据）。当前**不做臆造填充**，`AttractionCatalog` 在字段缺失时保持空值并在 `CatalogStats` 里计数上报。
 
 3. **兴趣匹配是子串匹配，未做同义词与 embedding 扩展。**`interestHitRatio` 只判断「类别/标签串是否包含兴趣标签」，因此「博物馆」命中「博物馆」但不命中「博物院」，「山」命中「黄山」但也命中「山东」（后者是地区名误命中）。改进方向：建立同义词表（博物院→博物馆、地质公园→自然保护）、或对标签做

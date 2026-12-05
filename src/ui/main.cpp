@@ -93,6 +93,10 @@ int main(int argc, char** argv) {
         QStringLiteral("region"),
         QStringLiteral("预置地区分类（演示/验收用）：省名，或 省名/市名，如 浙江省 或 浙江省/杭州市"),
         QStringLiteral("spec"));
+    QCommandLineOption interestOption(
+        QStringLiteral("interest"),
+        QStringLiteral("预置推荐页兴趣标签（演示/验收用），如 上海 或 上海,亲子"),
+        QStringLiteral("tags"));
     QCommandLineOption rememberOption(
         QStringLiteral("remember"),
         QStringLiteral("演示登录时同时勾选「记住账号」（用于验证下次启动自动登录）"));
@@ -111,6 +115,7 @@ int main(int argc, char** argv) {
     parser.addOption(pageOption);
     parser.addOption(authTabOption);
     parser.addOption(regionOption);
+    parser.addOption(interestOption);
     parser.addOption(rememberOption);
     parser.addOption(forgetLoginOption);
     parser.process(app);
@@ -188,6 +193,9 @@ int main(int argc, char** argv) {
     if (module == QStringLiteral("memberb")) {
         travel::ui::MemberBMainWindow window;
         if (!regionProvince.isEmpty()) window.selectRegion(regionProvince, regionCity);
+        if (parser.isSet(interestOption)) {
+            window.setInterestKeyword(parser.value(interestOption).trimmed());
+        }
         window.show();
         if (parser.isSet(demoOption)) {
             const QString dir = parser.isSet(shotDirOption)
