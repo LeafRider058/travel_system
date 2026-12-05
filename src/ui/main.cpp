@@ -89,7 +89,22 @@ int main(int argc, char** argv) {
         travel::net::RemoteStore::setGlobalOverride(parser.value(serverOption));
     }
 
-    const QString module = parser.value(moduleOption).trimmed().toLower();
+    // 模块名既支持 --module=memberb，也支持裸位置参数 `run.bat memberb`。
+    // 后者是 run.bat / run.sh 用法说明里写的写法，若只认 --module 会被静默忽略。
+    QString module = parser.value(moduleOption).trimmed().toLower();
+    if (module.isEmpty()) {
+        const QStringList positional = parser.positionalArguments();
+        static const QStringList kKnownModules{
+            QStringLiteral("chat"), QStringLiteral("diary"), QStringLiteral("memberb"),
+            QStringLiteral("route")};
+        for (const QString& arg : positional) {
+            const QString candidate = arg.trimmed().toLower();
+            if (kKnownModules.contains(candidate)) {
+                module = candidate;
+                break;
+            }
+        }
+    }
 
     // ---- 单模块模式：AI 智游对话助手 ----
     if (module == QStringLiteral("chat")) {
