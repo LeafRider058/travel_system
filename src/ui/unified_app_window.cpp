@@ -753,6 +753,11 @@ void UnifiedAppWindow::switchToPage(int index) {
     updateNavSelection(index);
 }
 
+void UnifiedAppWindow::showSettingsPage() {
+    switchToPage(5);  // 设置挂在个人中心页内，导航高亮仍停在「个人中心」
+    if (personalPage_ != nullptr) personalPage_->showSettingsPage();
+}
+
 void UnifiedAppWindow::updateNavSelection(int index) {
     for (int i = 0; i < navButtons_.size(); ++i) {
         navButtons_[i]->setProperty("active", i == index);

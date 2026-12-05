@@ -237,15 +237,19 @@ cmake --build build
                                                  # 成员 B 依次驱动 4 个 Tab 并逐页截图
 ./build/bin/remote_check.exe --server=http://47.93.87.66:8710
                                                  # 服务器存储端到端自检（注册→画像→日记→回读）
-./build/bin/travel_system.exe                       # 先播 2.84s 开屏动画，再进独立登录页（Esc / 单击可跳过）
-./build/bin/travel_system.exe --no-splash           # 跳过开屏，直接进登录页
+./build/bin/travel_system.exe                       # 按设置启动：默认仅首次启动播 2.84s 开屏，再进独立登录页
+./build/bin/travel_system.exe --no-splash           # 本次跳过开屏，直接进登录页
+./build/bin/travel_system.exe --splash              # 本次强制播放（不消耗「首次启动」的机会）
+./build/bin/travel_system.exe --reset-splash        # 清掉「已播放过」，下次启动重新按首次处理
 ./build/bin/travel_system.exe --splash --shot sp.png  # 只截开屏的一帧（默认 1.6s）后退出
 TS_SPLASH_CAPTURE_MS=1950 ./build/bin/travel_system.exe --splash --shot sp.png
                                                  # 指定截帧时刻，逐帧核对动画
 ./build/bin/travel_system.exe --auth=register --shot reg.png   # 直接停在注册标签（验收截图用）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234         # 走登录页表单登录（失败会显示行内红字）
 ./build/bin/travel_system.exe --page=5            # 直达个人中心（头像 / 账号资料 / 画像 / 收藏足迹 / 用户管理）
+./build/bin/travel_system.exe --page=6            # 直达个人中心里的「设置」（开屏 / 记住账号 / 数据位置）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=5 --shot pc.png
+./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=6 --shot set.png
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --remember   # 勾选「记住账号」→ 下次启动自动登录
 ./build/bin/travel_system.exe                       # 已记住账号时直接进主界面；否则停在登录页
 ./build/bin/travel_system.exe --forget-login        # 清除本机免登录令牌，回到登录页
@@ -270,6 +274,23 @@ TS_SPLASH_CAPTURE_MS=1950 ./build/bin/travel_system.exe --splash --shot sp.png
 ./build/bin/travel_system.exe --page=5 --login=xiaoyu:demo1234   # 进个人中心看头像（演示账号已设一张示例图）
 ```
 
+#### 个人中心 · 设置（本机偏好）
+
+个人中心头部右上角「设置」（未登录时是登录卡片底部的「本机设置」文字链接）进入本机设置页，
+**不依赖登录**，也**不跟着账号走**——它描述的是这台机器：换人登录、掉线、服务器不可用都不影响。
+
+| 设置项 | 可选值 | 说明 |
+| :--- | :--- | :--- |
+| 开屏动画 | 仅首次启动播放（默认）/ 每次启动都播放 / 不播放 | 「预览一次」立即重播，不消耗首次机会；「重置为首次启动」清掉已播标记 |
+| 记住登录状态 | 勾选 / 取消 | 与登录页「记住账号」共用同一个偏好与令牌；「清除本机登录令牌」只清令牌、不退出当前登录 |
+| 账户数据位置 | 只读 | 显示 `users.csv` 与 `avatars/` 的绝对路径，可一键打开目录排障 |
+
+开屏默认**只在首次启动播一次**：第一次启动完整播完 2.84 s 并记录时间，之后启动直接进登录页；
+答辩 / 演示机想每次都播，把下拉框切到「每次启动都播放」即可（立即生效，下次启动开始）。
+
+偏好存在 `QSettings`（`TravelAI` / `ZhiYou`，键 `app/splash/*`），与免登录令牌同一处但互不影响；
+「恢复默认设置」只重置开屏相关项。细节与踩坑见 [docs/13_app_settings.md](docs/13_app_settings.md)。
+
 #### 开屏动画 · AI 智算路网
 
 启动时先播 2.84 s 的开屏：深色路网底上，扫描波自西向东点亮 15 个城市节点，
@@ -280,7 +301,10 @@ AI 先铺出两条虚线备选路线，再收束成一条发光主干线（昆�
 背景只渲染一次后逐帧贴图，描边与光标共用同一个「按长度截取折线」的函数。点击窗口或按 `Esc` 可跳过。
 
 `--shot` / `--demo` / `--module=*` 三种模式默认**不播开屏**，避免验收截图拍到开屏；
-需要单独截开屏时用 `--splash --shot`。设计与踩坑见 [docs/12_splash_animation.md](docs/12_splash_animation.md)。
+需要单独截开屏时用 `--splash --shot`。**默认策略是「仅首次启动播放」**，在
+「个人中心 → 设置 → 启动体验」里可改成每次播放 / 不播放，也可以用 `--reset-splash` 重新体验首次启动。
+设计与踩坑见 [docs/12_splash_animation.md](docs/12_splash_animation.md)，
+设置页与偏好存储见 [docs/13_app_settings.md](docs/13_app_settings.md)。
 
 #### 服务器存储（账号 / 画像 / 收藏 / 足迹 / 日记）
 
@@ -395,6 +419,9 @@ test(facility): 新增 200 边路网下周边设施查询正确性测试
 | [07 推荐 / 查询 / 周边详细设计与算法对比](docs/07_recommend_query_detail.md) | 成员 B 模块的伪码、复杂度表、实测对比与边界条件 | ✅ |
 | [09 环境搭建与问题记录](docs/09_env_and_issues.md) | 开发环境、配置步骤、常见编译与链接问题 | ✅ |
 | [10 服务器存储与部署](docs/10_server_storage.md) | 现状梳理、表结构、接口清单、部署命令、验证结果、回滚方式 | ✅ |
+| [11 矢量瓦片与地图渲染](docs/11_vector_tiles.md) | 瓦片格式、解析与渲染管线、精度与性能取舍 | ✅ |
+| [12 开屏动画「AI 智算路网」](docs/12_splash_animation.md) | 画面分层、2.84 s 时间轴、接入方式、启动策略、踩坑记录 | ✅ |
+| [13 个人中心设置与本机偏好](docs/13_app_settings.md) | 设置页结构、开屏三档策略、记住账号语义、存储键、验证与踩坑 | ✅ |
 | [data/README.md](data/README.md) | 数据来源与许可、字段字典、覆盖率与已知缺口、复现命令 | ✅ |
 
 课程要求最终交付目录命名为 `姓名1-姓名2-姓名3`，包含 `report.doc`、`run.exe`、`source_code/`、`document/` 四部分。

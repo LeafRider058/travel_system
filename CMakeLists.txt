@@ -187,6 +187,8 @@ if(TS_BUILD_GUI)
             src/ui/auth_page.h
             src/ui/personal_center_page.cpp
             src/ui/personal_center_page.h
+            src/ui/app_settings.cpp
+            src/ui/app_settings.h
             src/ui/splash_screen.cpp
             src/ui/splash_screen.h
             src/ui/nearby_map_widget.cpp

@@ -229,8 +229,10 @@ What the scripts do:
 ./build/bin/test_member_c.exe     # member C: search/compression/diary, with benchmark tables
 ./build/bin/ts_bench.exe          # member A: batch routing benchmark, CSV output
 
-./build/bin/travel_system.exe                      # splash (2.84 s) → standalone login page
-./build/bin/travel_system.exe --no-splash          # skip the splash
+./build/bin/travel_system.exe                      # first launch: splash (2.84 s) → login page; later launches go straight in
+./build/bin/travel_system.exe --no-splash          # skip the splash for this run
+./build/bin/travel_system.exe --splash             # force the splash for this run (does not consume "first launch")
+./build/bin/travel_system.exe --reset-splash       # clear "already played", so the next launch counts as first
 ./build/bin/travel_system.exe --splash --shot sp.png  # capture one splash frame (1.6 s) and exit
 ./build/bin/travel_system.exe --module=route       # member A: road-network navigation and map
 ./build/bin/travel_system.exe --module=route       # member A: road-network navigation and map
@@ -256,7 +258,27 @@ element, the background is rendered once and blitted per frame, and the stroke a
 same length-slicing helper. Click or press `Esc` to skip.
 
 `--shot` / `--demo` / `--module=*` skip the splash by default so screenshots never capture it; use
-`--splash --shot` to grab a splash frame. Design notes: [docs/12_splash_animation.md](docs/12_splash_animation.md).
+`--splash --shot` to grab a splash frame.
+
+**The default policy is "first launch only"**: the splash plays in full once on a fresh machine and later launches
+go straight to the login page. Change it under *Personal centre → Settings → Startup*, or use `--reset-splash`
+to replay the first-run experience. Design notes: [docs/12_splash_animation.md](docs/12_splash_animation.md);
+settings and preference storage: [docs/13_app_settings.md](docs/13_app_settings.md).
+
+#### Personal centre · Settings (machine-local preferences)
+
+The gear in the personal-centre header (or the "Local settings" link on the logged-out card) opens a settings
+page that does **not** require login and is **not tied to an account** — it describes this machine, so switching
+users, going offline or losing the server changes nothing.
+
+| Setting | Options | Notes |
+| :--- | :--- | :--- |
+| Splash animation | First launch only (default) / Every launch / Never | "Preview once" replays it without consuming the first-run chance; "Reset to first launch" clears the played flag |
+| Remember sign-in | on / off | Shares the preference and token with the login page's "Remember me"; "Clear local token" only clears the token, the current session stays |
+| Account data location | read-only | Absolute paths of `users.csv` and `avatars/`, plus a button to open the folder |
+
+Preferences live in `QSettings` (`TravelAI` / `ZhiYou`, keys `app/splash/*`), next to — but independent from —
+the auto-login token; "Restore defaults" only resets the splash options.
 
 #### Server storage (accounts / profiles / favourites / history / diaries)
 
@@ -373,6 +395,9 @@ test(facility): add correctness test for nearby lookup on a 200-edge network
 | [07 Recommendation / search / nearby design](docs/07_recommend_query_detail.md) | Member B pseudocode, complexity tables, measurements and edge cases | ✅ |
 | [09 Environment and issues](docs/09_env_and_issues.md) | Development environment, setup steps, common build and link problems | ✅ |
 | [10 Server storage and deployment](docs/10_server_storage.md) | Current state, schema, API list, deployment commands, verification, rollback | ✅ |
+| [11 Vector tiles and map rendering](docs/11_vector_tiles.md) | Tile format, parse/render pipeline, precision and performance trade-offs | ✅ |
+| [12 Splash animation "AI-computed route network"](docs/12_splash_animation.md) | Layered artwork, 2.84 s timeline, integration, startup policy, pitfalls | ✅ |
+| [13 Personal-centre settings and local preferences](docs/13_app_settings.md) | Settings page layout, three splash policies, remember-me semantics, storage keys, verification, pitfalls | ✅ |
 | [data/README.md](data/README.md) | Provenance and licensing, field dictionary, coverage, known gaps, reproduction | ✅ |
 
 The course requires the final delivery folder to be named `name1-name2-name3` and to contain `report.doc`, `run.exe`, `source_code/` and `document/`.

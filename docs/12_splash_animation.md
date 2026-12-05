@@ -77,11 +77,33 @@ splash->run([&unifiedWindow]() { unifiedWindow.show(); });
   中间不会露出桌面；
 - 播放中点击窗口 / 按 `Esc` / `Space` / `Enter` 直接跳到退出段（`skip()`）。
 
+### 播不播由「设置」决定，命令行只做临时覆盖
+
+默认策略是**仅首次启动播放**：新机器（或重置过）第一次启动完整播一次，之后直接进登录页。
+策略存在本机偏好里（`QSettings`，org/app = `TravelAI` / `ZhiYou`）：
+
+| 键 | 值 | 含义 |
+| :--- | :--- | :--- |
+| `app/splash/mode` | `first`（默认）/ `always` / `never` | 启动时怎么播 |
+| `app/splash/shownAt` | ISO 时间，如 `2026-12-05T16:14:28` | 上次完整播放的时刻；空 = 从没播过 |
+
+判定顺序（`src/ui/main.cpp`）：
+
+1. `--splash` → 强制播（不改 `shownAt`，因为它只是预览）；
+2. `--no-splash` / `--shot` / `--demo` / `--module=*` → 强制不播（自动化不能拍到开屏）；
+3. 其余情况 → `AppSettings::shouldPlaySplash()`，即上面的策略。
+
+播放结束（含被 Esc / 单击跳过）后调用 `AppSettings::noteSplashCompleted()` 记录 `shownAt`；
+「设置 → 启动体验 → 预览一次」走的是同一个 `SplashScreen`，但**不记账**，
+否则预览会把「首次启动」的机会吃掉。
+
 ## 5. 命令行
 
 ```bash
-./build/bin/travel_system.exe                            # 正常启动：先播开屏，再进登录页
-./build/bin/travel_system.exe --no-splash                # 跳过开屏
+./build/bin/travel_system.exe                            # 按设置决定：默认仅首次启动播一次
+./build/bin/travel_system.exe --no-splash                # 本次强制跳过
+./build/bin/travel_system.exe --splash                   # 本次强制播放（不消耗「首次」）
+./build/bin/travel_system.exe --reset-splash             # 清掉「已播放过」，下次启动重新按首次处理
 ./build/bin/travel_system.exe --splash --shot sp.png     # 只截开屏的一帧（默认 1.6 s）后退出
 TS_SPLASH_CAPTURE_MS=1950 ./build/bin/travel_system.exe --splash --shot sp.png
                                                          # 指定截帧时刻，用于逐帧核对

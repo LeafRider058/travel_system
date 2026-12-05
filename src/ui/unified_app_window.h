@@ -26,6 +26,8 @@ public:
     explicit UnifiedAppWindow(QWidget* parent = nullptr);
 
     void switchToPage(int index);
+    // 直达个人中心里的「设置」页（本机偏好；截图 / 验收用，--page=6）
+    void showSettingsPage();
     // 当前身份中枢（由成员 B 创建）：供需要读取「谁登录了」的外部入口使用
     UserSession* userSession() const { return session_; }
     // 演示 / 验收用登录：委托成员 B 的完整登录流程（本地或服务器，均校验口令）

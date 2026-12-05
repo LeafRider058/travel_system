@@ -112,6 +112,9 @@ public:
     // 静态版本：不依赖实例，供 main.cpp 在窗口构造前清理（--forget-login）
     static void clearRememberedAccount();
     bool hasRememberedAccount() const;
+    // 本机令牌记的是哪个 uid（<=0 表示没有有效令牌）。用于设置页如实显示
+    // 「记住的是不是当前这个人」——换个账号登录但没勾选记住时，旧令牌仍指向前一个人。
+    int rememberedUid() const;
     // 用户是否勾选了「记住账号」（默认勾选；取消后下次登录页不再默认勾上）
     bool rememberAccountOptIn() const;
     void setRememberAccountOptIn(bool on);

@@ -1,5 +1,5 @@
 // src/ui/personal_center_page.h
-// 个人中心：账号资料、兴趣画像、收藏与足迹、口令修改，以及管理员可见的用户管理。
+// 个人中心：账号资料、兴趣画像、收藏与足迹、口令修改、本机设置，以及管理员可见的用户管理。
 //
 // 设计取向：
 //   1) 所有数据都从 UserSession 取，本页不缓存「谁登录了」，避免与其它页面不一致；
@@ -9,6 +9,8 @@
 
 #include <QWidget>
 
+class QCheckBox;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -37,6 +39,8 @@ public:
 public slots:
     // 身份变化、资料变化后整体刷新
     void refresh();
+    // 直达设置页（侧栏 / 命令行走 --page=6 时用得上）
+    void showSettingsPage();
 
 signals:
     void loginRequested();                        // 未登录态「去登录」
@@ -45,12 +49,15 @@ signals:
 private:
     QWidget* buildLoggedOutPage();
     QWidget* buildLoggedInPage();
+    QWidget* buildSettingsPage();
     QWidget* createStatCard(QLabel** valueLabel, const QString& title, const QString& accent);
 
     void refreshHeader();
     void refreshLists();
     void refreshAdminTable();
     void refreshAdminAvailability();
+    // 设置页：本机偏好（开屏 / 记住账号 / 数据位置），未登录也可读
+    void refreshSettings();
 
     void onSavePassword();
     void onAddTag();
@@ -65,12 +72,22 @@ private:
     void onDeleteUser();
     int selectedAdminUid() const;
 
+    // 设置页交互
+    void onSplashModeChanged(int index);
+    void onPreviewSplash();
+    void onResetSplashFirstRun();
+    void onToggleRemember(bool on);
+    void onClearRemembered();
+    void onOpenDataDir();
+    void onResetSettings();
+
     UserSession* session_ = nullptr;
     const ts::AttractionCatalog* catalog_ = nullptr;
 
     QStackedWidget* stack_ = nullptr;
     QWidget* loggedOutPage_ = nullptr;
     QWidget* loggedInPage_ = nullptr;
+    QWidget* settingsPage_ = nullptr;
 
     // 头部
     QPushButton* avatarButton_ = nullptr;  // 头像本身可点（点击换图）
@@ -115,6 +132,18 @@ private:
     QPushButton* resetPwdBtn_ = nullptr;
     QPushButton* deleteBtn_ = nullptr;
     QLabel* adminGuardLabel_ = nullptr;
+
+    // 设置（本机偏好，与账号解耦）
+    QComboBox* splashModeBox_ = nullptr;
+    QLabel* splashHint_ = nullptr;
+    QLabel* splashStatus_ = nullptr;
+    QPushButton* previewSplashBtn_ = nullptr;
+    QCheckBox* rememberCheck_ = nullptr;
+    QLabel* rememberHint_ = nullptr;
+    QLabel* rememberStatus_ = nullptr;
+    QPushButton* clearRememberBtn_ = nullptr;
+    QLabel* dataPathLabel_ = nullptr;
+    QLabel* settingsStatus_ = nullptr;
 };
 
 }  // namespace travel::ui

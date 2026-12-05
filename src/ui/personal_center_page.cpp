@@ -2,7 +2,12 @@
 #include "personal_center_page.h"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QFrame>
 #include <QGroupBox>
@@ -19,15 +24,19 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSize>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include "app_icons.h"
+#include "app_settings.h"
 #include "app_theme.h"
 #include "services/user_service.h"
+#include "splash_screen.h"
 #include "storage/attraction_catalog.h"
 #include "user_session.h"
 
@@ -92,8 +101,10 @@ PersonalCenterPage::PersonalCenterPage(UserSession* session, QWidget* parent)
     stack_ = new QStackedWidget(this);
     loggedOutPage_ = buildLoggedOutPage();
     loggedInPage_ = buildLoggedInPage();
+    settingsPage_ = buildSettingsPage();
     stack_->addWidget(loggedOutPage_);
     stack_->addWidget(loggedInPage_);
+    stack_->addWidget(settingsPage_);
     root->addWidget(stack_);
 
     if (session_ != nullptr) {
@@ -155,6 +166,18 @@ QWidget* PersonalCenterPage::buildLoggedOutPage() {
     btnRow->addWidget(loginBtn);
     btnRow->addStretch(1);
     layout->addLayout(btnRow);
+
+    // 设置是「本机偏好」，不依赖登录：未登录也要能改开屏 / 记住账号，
+    // 否则第一次启动的人必须先注册才能关掉动画，顺序不合理。
+    auto* settingsLink = new QPushButton(QStringLiteral("本机设置（开屏动画、记住账号）"), card);
+    settingsLink->setCursor(Qt::PointingHandCursor);
+    settingsLink->setFlat(true);
+    settingsLink->setStyleSheet(QStringLiteral(
+        "QPushButton { border:none; background:transparent; color:#2563eb; font-size:12px;"
+        "font-weight:600; padding:2px 4px; }"
+        "QPushButton:hover { color:#1d4ed8; text-decoration:underline; }"));
+    connect(settingsLink, &QPushButton::clicked, this, &PersonalCenterPage::showSettingsPage);
+    layout->addWidget(settingsLink, 0, Qt::AlignHCenter);
 
     outer->addWidget(card, 0, Qt::AlignHCenter);
     outer->addStretch(1);
@@ -275,6 +298,18 @@ QWidget* PersonalCenterPage::buildLoggedInPage() {
     identityCol->addStretch(1);
     heroLayout->addLayout(identityCol, 1);
 
+    // 右上角动作：设置（本机偏好）+ 退出登录
+    auto* heroActions = new QVBoxLayout();
+    heroActions->setSpacing(8);
+    auto* settingsBtn = new QPushButton(QStringLiteral("设置"), hero);
+    settingsBtn->setCursor(Qt::PointingHandCursor);
+    settingsBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:rgba(255,255,255,0.10); color:#e2e8f0;"
+        "border:1px solid rgba(255,255,255,0.28); border-radius:8px;"
+        "padding:7px 18px; font-size:12.5px; font-weight:700; }"
+        "QPushButton:hover { background:rgba(255,255,255,0.22); color:#ffffff; }"));
+    connect(settingsBtn, &QPushButton::clicked, this, &PersonalCenterPage::showSettingsPage);
+
     auto* logoutBtn = new QPushButton(QStringLiteral("退出登录"), hero);
     logoutBtn->setCursor(Qt::PointingHandCursor);
     logoutBtn->setStyleSheet(QStringLiteral(
@@ -285,7 +320,10 @@ QWidget* PersonalCenterPage::buildLoggedInPage() {
     connect(logoutBtn, &QPushButton::clicked, this, [this]() {
         if (session_ != nullptr) session_->logout();
     });
-    heroLayout->addWidget(logoutBtn, 0, Qt::AlignTop);
+    heroActions->addWidget(settingsBtn, 0, Qt::AlignRight);
+    heroActions->addWidget(logoutBtn, 0, Qt::AlignRight);
+    heroActions->addStretch(1);
+    heroLayout->addLayout(heroActions);
     root->addWidget(hero);
 
     // ---- 统计条 ----
@@ -464,18 +502,277 @@ QWidget* PersonalCenterPage::buildLoggedInPage() {
 }
 
 // ---------------------------------------------------------------------------
+// 设置页（本机偏好）
+// ---------------------------------------------------------------------------
+// 放在个人中心里的第三页，而不是弹窗：设置项会越来越多（启动、动效、数据），
+// 弹窗迟早要加滚动条，不如一开始就是可滚动的整页。
+// 未登录也能进：开屏动画与「记住账号」都发生在登录之前。
+QWidget* PersonalCenterPage::buildSettingsPage() {
+    auto* scroll = new QScrollArea();
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+
+    auto* container = new QWidget();
+    container->setObjectName(QStringLiteral("PCSettingsContainer"));
+    container->setStyleSheet(QStringLiteral("QWidget#PCSettingsContainer { background:#f4f7fb; }"));
+    auto* root = new QVBoxLayout(container);
+    root->setContentsMargins(22, 18, 22, 22);
+    root->setSpacing(14);
+
+    // ---- 页头：返回 + 标题 ----
+    auto* head = new QHBoxLayout();
+    head->setSpacing(14);
+    auto* backBtn = new QPushButton(QStringLiteral("← 返回"), container);
+    backBtn->setProperty("role", QStringLiteral("secondary"));
+    backBtn->setCursor(Qt::PointingHandCursor);
+    connect(backBtn, &QPushButton::clicked, this, [this]() {
+        if (stack_ == nullptr) return;
+        const bool loggedIn = session_ != nullptr && session_->isLoggedIn();
+        stack_->setCurrentWidget(loggedIn ? loggedInPage_ : loggedOutPage_);
+    });
+    head->addWidget(backBtn, 0, Qt::AlignVCenter);
+
+    auto* headText = new QVBoxLayout();
+    headText->setSpacing(1);
+    auto* title = new QLabel(QStringLiteral("设置"), container);
+    title->setStyleSheet(QStringLiteral("font-size:20px; font-weight:800; color:#0f172a;"));
+    headText->addWidget(title);
+    headText->addWidget(makeHint(QStringLiteral("本机偏好：跟着这台设备走，换账号登录不会被改掉。")));
+    head->addLayout(headText, 1);
+    root->addLayout(head);
+
+    // ---- 启动体验 ----
+    auto* startupCard = new QGroupBox(QStringLiteral("启动体验"), container);
+    auto* startupLayout = new QVBoxLayout(startupCard);
+    startupLayout->setSpacing(9);
+
+    auto* splashRow = new QHBoxLayout();
+    splashRow->setSpacing(10);
+    auto* splashLabel = new QLabel(QStringLiteral("开屏动画"), startupCard);
+    splashLabel->setStyleSheet(QStringLiteral("font-size:12.5px; font-weight:700; color:#334155;"));
+    splashModeBox_ = new QComboBox(startupCard);
+    splashModeBox_->setCursor(Qt::PointingHandCursor);
+    splashModeBox_->setMinimumWidth(210);
+    for (const auto mode : {AppSettings::SplashMode::kFirstRun, AppSettings::SplashMode::kAlways,
+                            AppSettings::SplashMode::kNever}) {
+        // data 存枚举值：下拉框顺序变了也不会写错策略
+        splashModeBox_->addItem(AppSettings::splashModeName(mode), static_cast<int>(mode));
+    }
+    splashRow->addWidget(splashLabel);
+    splashRow->addWidget(splashModeBox_);
+    splashRow->addStretch(1);
+    startupLayout->addLayout(splashRow);
+
+    splashHint_ = makeHint(QString());
+    startupLayout->addWidget(splashHint_);
+
+    auto* splashBtns = new QHBoxLayout();
+    splashBtns->setSpacing(8);
+    previewSplashBtn_ = new QPushButton(QStringLiteral("预览一次"), startupCard);
+    previewSplashBtn_->setProperty("role", QStringLiteral("secondary"));
+    previewSplashBtn_->setCursor(Qt::PointingHandCursor);
+    splashBtns->addWidget(previewSplashBtn_);
+    auto* resetFirstBtn = new QPushButton(QStringLiteral("重置为首次启动"), startupCard);
+    resetFirstBtn->setProperty("role", QStringLiteral("secondary"));
+    resetFirstBtn->setCursor(Qt::PointingHandCursor);
+    splashBtns->addWidget(resetFirstBtn);
+    splashBtns->addStretch(1);
+    startupLayout->addLayout(splashBtns);
+
+    splashStatus_ = makeStatus();
+    startupLayout->addWidget(splashStatus_);
+    root->addWidget(startupCard);
+
+    // ---- 登录与本机 ----
+    auto* loginCard = new QGroupBox(QStringLiteral("登录与本机"), container);
+    auto* loginLayout = new QVBoxLayout(loginCard);
+    loginLayout->setSpacing(9);
+    rememberCheck_ = new QCheckBox(
+        QStringLiteral("在这台设备上记住登录状态（下次启动自动登录）"), loginCard);
+    rememberCheck_->setCursor(Qt::PointingHandCursor);
+    loginLayout->addWidget(rememberCheck_);
+
+    rememberHint_ = makeHint(QString());
+    loginLayout->addWidget(rememberHint_);
+
+    auto* rememberRow = new QHBoxLayout();
+    rememberRow->setSpacing(10);
+    clearRememberBtn_ = new QPushButton(QStringLiteral("清除本机登录令牌"), loginCard);
+    clearRememberBtn_->setProperty("role", QStringLiteral("secondary"));
+    clearRememberBtn_->setCursor(Qt::PointingHandCursor);
+    rememberStatus_ = makeStatus();
+    rememberRow->addWidget(clearRememberBtn_, 0);
+    // 显式占位：状态标签隐藏时若只靠它的 stretch，按钮会被摊满整行
+    rememberRow->addStretch(1);
+    rememberRow->addWidget(rememberStatus_, 1);
+    loginLayout->addLayout(rememberRow);
+    root->addWidget(loginCard);
+
+    // ---- 账户数据位置（只读，排障用） ----
+    auto* dataCard = new QGroupBox(QStringLiteral("账户数据位置"), container);
+    auto* dataLayout = new QVBoxLayout(dataCard);
+    dataLayout->setSpacing(9);
+    dataPathLabel_ = new QLabel(dataCard);
+    dataPathLabel_->setWordWrap(true);
+    dataPathLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    dataPathLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:12px;"));
+    dataLayout->addWidget(dataPathLabel_);
+
+    auto* dataRow = new QHBoxLayout();
+    auto* openDirBtn = new QPushButton(QStringLiteral("打开数据目录"), dataCard);
+    openDirBtn->setProperty("role", QStringLiteral("secondary"));
+    openDirBtn->setCursor(Qt::PointingHandCursor);
+    connect(openDirBtn, &QPushButton::clicked, this, &PersonalCenterPage::onOpenDataDir);
+    dataRow->addWidget(openDirBtn);
+    dataRow->addStretch(1);
+    dataLayout->addLayout(dataRow);
+    dataLayout->addWidget(makeHint(
+        QStringLiteral("账号表与头像都放在仓库的 data/users/ 下；服务器模式下账号表以服务端为准，"
+                       "本地文件只是离线快照。")));
+    root->addWidget(dataCard);
+
+    // ---- 页脚：恢复默认 ----
+    auto* foot = new QHBoxLayout();
+    foot->setSpacing(10);
+    auto* resetAllBtn = new QPushButton(QStringLiteral("恢复默认设置"), container);
+    resetAllBtn->setProperty("role", QStringLiteral("secondary"));
+    resetAllBtn->setCursor(Qt::PointingHandCursor);
+    connect(resetAllBtn, &QPushButton::clicked, this, &PersonalCenterPage::onResetSettings);
+    settingsStatus_ = makeStatus();
+    foot->addWidget(resetAllBtn, 0);
+    foot->addStretch(1);
+    foot->addWidget(settingsStatus_, 1);
+    root->addLayout(foot);
+
+    root->addWidget(makeHint(
+        QStringLiteral("这些偏好只保存在本机（QSettings），换设备不会同步；"
+                       "账号资料、兴趣画像、收藏与足迹仍以服务器为准。")));
+
+    root->addStretch(1);
+    scroll->setWidget(container);
+
+    connect(splashModeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &PersonalCenterPage::onSplashModeChanged);
+    connect(previewSplashBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onPreviewSplash);
+    connect(resetFirstBtn, &QPushButton::clicked, this,
+            &PersonalCenterPage::onResetSplashFirstRun);
+    connect(rememberCheck_, &QCheckBox::toggled, this, &PersonalCenterPage::onToggleRemember);
+    connect(clearRememberBtn_, &QPushButton::clicked, this,
+            &PersonalCenterPage::onClearRemembered);
+    return scroll;
+}
+
+// ---------------------------------------------------------------------------
 // 刷新
 // ---------------------------------------------------------------------------
 void PersonalCenterPage::refresh() {
     if (stack_ == nullptr || session_ == nullptr) return;
     const bool loggedIn = session_->isLoggedIn();
-    stack_->setCurrentWidget(loggedIn ? loggedInPage_ : loggedOutPage_);
+    // 设置页未登录也能停留：刷新时不要把它顶回登录引导页
+    const bool onSettings = stack_->currentWidget() == settingsPage_;
+    if (!onSettings) stack_->setCurrentWidget(loggedIn ? loggedInPage_ : loggedOutPage_);
+    refreshSettings();
     if (!loggedIn) return;
 
     refreshHeader();
     refreshLists();
     refreshAdminTable();
     refreshAdminAvailability();
+}
+
+void PersonalCenterPage::showSettingsPage() {
+    if (stack_ == nullptr || settingsPage_ == nullptr) return;
+    stack_->setCurrentWidget(settingsPage_);
+    refreshSettings();
+}
+
+void PersonalCenterPage::refreshSettings() {
+    if (splashModeBox_ != nullptr) {
+        // 程序化回填会触发 currentIndexChanged，先挡住信号，避免把读到的值又写一遍
+        const QSignalBlocker blocker(splashModeBox_);
+        const int index = splashModeBox_->findData(static_cast<int>(AppSettings::splashMode()));
+        if (index >= 0) splashModeBox_->setCurrentIndex(index);
+    }
+
+    const QString lastPlayed = AppSettings::lastSplashText();
+    if (splashHint_ != nullptr) {
+        QString text;
+        switch (AppSettings::splashMode()) {
+            case AppSettings::SplashMode::kAlways:
+                text = QStringLiteral("每次启动都播放（约 2.8 秒，单击或按 Esc 可跳过）。");
+                if (!lastPlayed.isEmpty()) text += QStringLiteral("上次播放：%1。").arg(lastPlayed);
+                break;
+            case AppSettings::SplashMode::kNever:
+                text = QStringLiteral("启动时不播放，直接进入登录页。想看看效果可以点「预览一次」。");
+                break;
+            case AppSettings::SplashMode::kFirstRun:
+            default:
+                text = lastPlayed.isEmpty()
+                           ? QStringLiteral("本机还没播放过：下次启动会完整播放一次，之后直接进界面。")
+                           : QStringLiteral("已于 %1 播放过，之后启动不再展示。想再看一次，"
+                                            "点「重置为首次启动」。")
+                                 .arg(lastPlayed);
+                break;
+        }
+        splashHint_->setText(text);
+    }
+
+    // ---- 记住账号 ----
+    const bool loggedIn = session_ != nullptr && session_->isLoggedIn();
+    const int rememberedUid = session_ != nullptr ? session_->rememberedUid() : -1;
+    const bool hasToken = rememberedUid > 0;
+    const bool currentRemembered = loggedIn && rememberedUid == session_->currentUid();
+    const bool otherRemembered = loggedIn && hasToken && !currentRemembered;
+    const bool opted = session_ != nullptr ? session_->rememberAccountOptIn() : true;
+    if (rememberCheck_ != nullptr) {
+        // 已登录时以「本机实际记的是不是当前账号」为准；未登录时显示登录页的默认勾选偏好
+        const QSignalBlocker blocker(rememberCheck_);
+        rememberCheck_->setChecked(loggedIn ? currentRemembered : opted);
+    }
+    if (rememberHint_ != nullptr) {
+        const ts::UserRecord* me = session_ != nullptr ? session_->currentUser() : nullptr;
+        const QString meName = me != nullptr ? toQt(me->name) : QString();
+        const QString rememberedName = session_ != nullptr ? session_->rememberedUserName()
+                                                           : QString();
+        QString text;
+        if (currentRemembered) {
+            text = QStringLiteral("已记住「%1」：下次启动自动登录。本机只存一枚免登录令牌，"
+                                  "不含明文口令，改口令或退出登录后立即失效。")
+                       .arg(rememberedName.isEmpty() ? meName : rememberedName);
+        } else if (otherRemembered) {
+            text = QStringLiteral("本机当前记住的是「%1」，不是当前账号。勾选后改为记住「%2」；"
+                                  "取消勾选只清除旧令牌。")
+                       .arg(rememberedName.isEmpty() ? QStringLiteral("其它账号") : rememberedName,
+                            meName);
+        } else if (loggedIn) {
+            text = QStringLiteral("当前账号还没写入免登录令牌：勾选后立即写入；"
+                                  "服务器模式下需要服务端签发令牌。");
+        } else if (hasToken) {
+            text = QStringLiteral("本机已记住「%1」：下次启动自动登录。取消勾选可清除。")
+                       .arg(rememberedName.isEmpty() ? QStringLiteral("上次登录的账号")
+                                                     : rememberedName);
+        } else {
+            text = QStringLiteral("当前未登录。勾选后下次登录页会默认勾上「记住账号」，"
+                                  "登录成功即写入本机令牌。");
+        }
+        rememberHint_->setText(text);
+    }
+    if (clearRememberBtn_ != nullptr) clearRememberBtn_->setVisible(hasToken);
+
+    // ---- 数据位置 ----
+    if (dataPathLabel_ != nullptr) {
+        const QString usersPath = session_ != nullptr ? session_->usersPath() : QString();
+        if (usersPath.isEmpty()) {
+            dataPathLabel_->setText(
+                QStringLiteral("账号表：未找到 data/users/users.csv（当前可能只连服务器）。"));
+        } else {
+            const QString usersAbs = QFileInfo(usersPath).absoluteFilePath();
+            const QString avatarDir = QFileInfo(usersPath).absolutePath() + QStringLiteral("/avatars");
+            dataPathLabel_->setText(
+                QStringLiteral("账号表：%1\n头像目录：%2")
+                    .arg(QDir::toNativeSeparators(usersAbs), QDir::toNativeSeparators(avatarDir)));
+        }
+    }
 }
 
 void PersonalCenterPage::refreshHeader() {
@@ -665,6 +962,95 @@ void PersonalCenterPage::onResetAvatar() {
     if (!session_->clearAvatar(&error) && avatarStatus_ != nullptr) {
         avatarStatus_->setText(error);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 设置：开屏 / 记住账号 / 数据目录
+// ---------------------------------------------------------------------------
+void PersonalCenterPage::onSplashModeChanged(int index) {
+    if (index < 0 || splashModeBox_ == nullptr) return;
+    bool ok = false;
+    const int raw = splashModeBox_->itemData(index).toInt(&ok);
+    if (!ok) return;
+    const auto mode = static_cast<AppSettings::SplashMode>(raw);
+    AppSettings::setSplashMode(mode);
+    refreshSettings();
+    setStatus(splashStatus_,
+              QStringLiteral("已保存 · %1，下次启动生效").arg(AppSettings::splashModeName(mode)),
+              true);
+    QTimer::singleShot(3200, this, [this]() {
+        if (splashStatus_ != nullptr) splashStatus_->hide();
+    });
+}
+
+void PersonalCenterPage::onPreviewSplash() {
+    if (previewSplashBtn_ != nullptr) previewSplashBtn_->setEnabled(false);
+    {
+        // 无父窗口的栈上对象：run() 内部跑局部事件循环，结束后自己 hide。
+        // 预览刻意不调用 noteSplashCompleted()，否则「首次启动」的机会会被预览吃掉。
+        SplashScreen splash;
+        splash.show();
+        splash.run();
+    }
+    if (previewSplashBtn_ != nullptr) previewSplashBtn_->setEnabled(true);
+    setStatus(splashStatus_, QStringLiteral("预览结束 · 不计入「首次启动」记录"), true);
+}
+
+void PersonalCenterPage::onResetSplashFirstRun() {
+    AppSettings::resetSplashFirstRun();
+    refreshSettings();
+    setStatus(splashStatus_, QStringLiteral("已重置 · 下次启动会重新播放一次"), true);
+}
+
+void PersonalCenterPage::onToggleRemember(bool on) {
+    if (session_ == nullptr) return;
+    // 勾选状态与登录页的「记住账号」是同一个键：两处不各存一份，避免互相打脸
+    session_->setRememberAccountOptIn(on);
+    if (!on) {
+        session_->forgetRememberedAccount();
+        refreshSettings();
+        setStatus(rememberStatus_, QStringLiteral("已关闭：本机不再保存免登录令牌"), true);
+        return;
+    }
+    if (!session_->isLoggedIn()) {
+        refreshSettings();
+        setStatus(rememberStatus_, QStringLiteral("已勾选：下次登录页会默认记住这个账号"), true);
+        return;
+    }
+    session_->rememberAccount();
+    refreshSettings();
+    if (session_->hasRememberedAccount()) {
+        setStatus(rememberStatus_, QStringLiteral("已记住当前账号，下次启动自动登录"), true);
+    } else {
+        setStatus(rememberStatus_,
+                  QStringLiteral("未能写入令牌：服务器未签发，或账号状态已变化"), false);
+    }
+}
+
+void PersonalCenterPage::onClearRemembered() {
+    if (session_ == nullptr) return;
+    session_->forgetRememberedAccount();
+    refreshSettings();
+    setStatus(rememberStatus_,
+              QStringLiteral("本机令牌已清除 · 下次启动需要重新登录（当前登录不受影响）"), true);
+}
+
+void PersonalCenterPage::onOpenDataDir() {
+    QString dir = session_ != nullptr ? session_->usersPath() : QString();
+    QDir target = dir.isEmpty() ? QDir(QDir::currentPath() + QStringLiteral("/data/users"))
+                                : QDir(QFileInfo(dir).absolutePath());
+    if (!target.exists()) QDir().mkpath(target.absolutePath());
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(target.absolutePath()))) {
+        setStatus(settingsStatus_, QStringLiteral("打不开目录：%1").arg(target.absolutePath()),
+                  false);
+    }
+}
+
+void PersonalCenterPage::onResetSettings() {
+    AppSettings::resetStartupPreferences();
+    refreshSettings();
+    setStatus(settingsStatus_,
+              QStringLiteral("已恢复默认：开屏仅首次启动播放（下次启动会重新播放一次）"), true);
 }
 
 void PersonalCenterPage::onAddTag() {

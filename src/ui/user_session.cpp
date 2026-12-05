@@ -539,14 +539,17 @@ void UserSession::clearRememberedAccount() {
     clearRememberRecord();
 }
 
-bool UserSession::hasRememberedAccount() const {
+int UserSession::rememberedUid() const {
     QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
     const int uid = settings.value(QString::fromUtf8(kAutoUidKey), -1).toInt();
     const QString token = settings.value(QString::fromUtf8(kAutoTokenKey)).toString();
     const qint64 expires = settings.value(QString::fromUtf8(kAutoExpireKey), 0).toLongLong();
-    if (uid <= 0 || token.isEmpty()) return false;
-    return expires <= 0 || QDateTime::currentSecsSinceEpoch() <= expires;
+    if (uid <= 0 || token.isEmpty()) return -1;
+    if (expires > 0 && QDateTime::currentSecsSinceEpoch() > expires) return -1;
+    return uid;
 }
+
+bool UserSession::hasRememberedAccount() const { return rememberedUid() > 0; }
 
 bool UserSession::rememberAccountOptIn() const {
     QSettings settings(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
