@@ -1,0 +1,78 @@
+// src/ui/tile_source.h
+// 矢量瓦片数据源：负责「按层级 + 瓦片编号」取到一份 VectorTile。
+//
+// 功能：
+//   1. 从本地磁盘缓存读取（cache/tiles_v/{layer}_{z}_{x}_{y}.tsvt）；
+//   2. 缓存缺失时，由当前站点的路网图（DirectedGraph）**即时生成**该瓦片的矢量要素；
+//   3. 进程内做 LRU 缓存，避免反复解析。
+// 时间复杂度：命中内存 O(1)；命中磁盘 O(瓦片字节数)；生成 O(该瓦片内要素数)。
+// 空间复杂度：内存 LRU 上限 kMaxMemoryTiles 张瓦片。
+// 边界条件：
+//   - 图为空 / 站点未设置时返回空瓦片（features 为空），调用方应据此降级；
+//   - 瓦片编号越界时返回空瓦片；
+//   - 磁盘文件损坏时丢弃并回退到即时生成。
+#pragma once
+
+#include <QHash>
+#include <QPointF>
+#include <QRectF>
+#include <QString>
+#include <QVector>
+#include <list>
+
+#include "common/types.h"
+#include "ds/directed_graph.h"
+#include "vector_tile.h"
+
+namespace travel::ui {
+
+// 瓦片金字塔的层级范围，与 MapStyle / 视图缩放推导共用同一组常量
+constexpr int kVectorZoomMin = 13;
+constexpr int kVectorZoomMax = 18;
+
+// 层级 L 对应的瓦片行/列数（L=13 -> 1x1，L=18 -> 32x32）
+int tileCountForZoom(int zoom);
+
+// 由「场景矩形 + 当前视图缩放(gain)」推导最合适的瓦片层级：
+// 目标是一张瓦片在屏幕上约等于 256 像素。
+int chooseTileZoom(const QRectF& worldRect, double viewScale);
+
+class TileSource {
+public:
+    TileSource();
+
+    // 设定本数据源服务的范围与几何来源
+    void setGraph(const ts::DirectedGraph* graph, const QRectF& worldRect);
+    void clear();
+
+    const QRectF& worldRect() const { return worldRect_; }
+
+    // 取一张瓦片：先内存 -> 磁盘 -> 即时生成，并回填缓存
+    bool tile(int zoom, int tx, int ty, VectorTile* out, bool* fromDisk, bool* fromMemory);
+
+    // 某层级的瓦片在场景坐标中占据的矩形
+    QRectF tileRect(int zoom, int tx, int ty) const;
+
+    // 生成（不读写缓存）——供离线预生成工具与单元测试直接调用
+    VectorTile buildTile(int zoom, int tx, int ty) const;
+
+    void setDiskCacheDir(const QString& dir) { diskDir_ = dir; }
+    QString diskCacheDir() const { return diskDir_; }
+
+    static QString cacheFileName(const QString& layerKey, int z, int x, int y);
+
+    int memoryTileCount() const { return static_cast<int>(lru_.size()); }
+
+private:
+    static constexpr int kMaxMemoryTiles = 128;
+
+    void touch(const QString& key);
+
+    const ts::DirectedGraph* graph_ = nullptr;
+    QRectF worldRect_;
+    QString diskDir_ = QStringLiteral("cache/tiles_v");
+    QHash<QString, VectorTile> memory_;
+    std::list<QString> lru_;  // front = 最近使用
+};
+
+}  // namespace travel::ui

@@ -9,7 +9,9 @@
 #include <QRectF>
 #include <QString>
 
+#include "local_tile_source.h"
 #include "services/route_service.h"
+#include "tile_source.h"
 
 class QGraphicsPixmapItem;
 class QGraphicsScene;
@@ -80,6 +82,9 @@ private:
     void updateViewportCursor();
     void drawBackdrop();
     void loadRealMapTiles();
+    // 只下载「高德纯路网」图层用于提取真实道路骨架，不生成任何可见底图瓦片。
+    // 矢量底图模式下仍需要它，否则真实街道提取功能会失效。
+    void loadRoadSkeletonOnly();
     void fetchSingleTile(const QString& layerKey,
                          const QString& url,
                          int tx,
@@ -93,6 +98,25 @@ private:
     void clearGraphItems();
     void drawRoads();
     void drawNodes();
+
+    // ---- 矢量瓦片底图 ----
+    // 由当前视图变换推导所需 zoom 层级，并按需加载/生成对应层级瓦片。
+    void refreshVectorTiles();
+    void syncVectorWorld();
+    // 叠加层（节点、图钉、路径）的实际场景范围：
+    // 场景用 mapPoint(x,y)=(x,-y)，节点落在 y<=0 半平面，与 mapBounds_(0,0,W,H)
+    // 并不重合，矢量瓦片必须以这个并集为世界矩形，否则所有要素都会被判定在片外。
+    QRectF sceneWorldRect() const;
+    // 缩放后重算按屏幕像素绘制的叠加层（节点、图钉、路径缎带）。
+    void refreshZoomDependentOverlays();
+    // 当前视图实际的缩放倍数（场景单位 -> 设备像素），用于把线宽/字号换算成屏幕像素。
+    double viewScale() const;
+    // 把「屏幕像素」换算成「场景单位」，即 px / viewScale()。
+    double pxToScene(double px) const;
+    // 是否处于矢量底图模式（Amap2D / Schematic）；卫星图仍是栅格，放大会模糊。
+    bool vectorBaseActive() const;
+    // 当前应取的瓦片层级：由屏幕上一个瓦片的目视宽度推导。
+    int currentTileZoom() const;
     void drawFocusLandmark();
     void drawSelection();
     void drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
@@ -142,4 +166,9 @@ private:
     int tileGen_ = 0;
     int pendingTiles_ = 0;
     int loadedTiles_ = 0;
+
+    // ---- 矢量瓦片底图状态 ----
+    travel::ui::TileSource tileSource_;        // 矢量瓦片数据源（内存/磁盘/即时生成）
+    travel::ui::LocalTileLayer* vectorLayer_ = nullptr;  // 场景里的矢量图层
+    int activeTileZoom_ = -1;                  // 当前已加载的瓦片层级，-1 表示未加载
 };

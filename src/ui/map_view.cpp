@@ -7,7 +7,6 @@
 #include <QBrush>
 #include <QCursor>
 #include <QDir>
-#include <QFile>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGraphicsEllipseItem>
@@ -36,6 +35,10 @@
 using travel::ui::latLonToFracTileXY;
 using travel::ui::siteGeoFor;
 using travel::ui::wgs84ToGcj02;
+using travel::ui::LocalTileLayer;
+using travel::ui::MapStyle;
+using travel::ui::chooseTileZoom;
+using travel::ui::kVectorZoomMin;
 
 namespace {
 
@@ -155,6 +158,10 @@ void MapView::rebuild() {
     pendingTiles_ = 0;
     loadedTiles_ = 0;
     scene_->clear();
+    // scene_->clear() 会 delete 所有 item，矢量图层指针必须同步置空，
+    // 否则后续 refreshVectorTiles() 会访问已销毁对象。
+    vectorLayer_ = nullptr;
+    activeTileZoom_ = -1;
     tileItems_.clear();
     nodeItems_.clear();
     focusItems_.clear();
@@ -199,7 +206,40 @@ void MapView::rebuild() {
     } else {
         setBackgroundBrush(layerMode_ == MapLayerMode::AmapSatellite ? QColor(20, 28, 36)
                                                                      : QColor(235, 239, 235));
-        loadRealMapTiles();
+        if (layerMode_ == MapLayerMode::Amap2D) {
+            // 矢量底图使用的是「路网场景坐标系」：mapPoint(x,y) = (x, -y)。
+            // 它与栅格瓦片的 (0,0,W,H) 坐标系并不一致，直接复用会让几何落到
+            // 视野之外（表现为底图空白、只剩零星节点）。因此矢量模式下用路网
+            // 真实包围盒重建 mapBounds_，让 fitAll()/setSceneRect() 都基于它。
+            mapBounds_ = sceneWorldRect();
+            focusScenePos_ = mapBounds_.center();
+            hasFocusPos_ = true;
+            // 平面图改为矢量底图：不再下载 256px 栅格瓦片，几何以矢量存储、
+            // 由 QPainterPath 在设备坐标系现画，放大到任意倍数都重新栅格化。
+            vectorLayer_ = new LocalTileLayer();
+            vectorLayer_->setTileSource(&tileSource_);
+            vectorLayer_->setFacilityLabelsVisible(showFacilityLabels_);
+            vectorLayer_->setRoadVisible(showRoadOverlay_);
+            vectorLayer_->setRoadColorFn([this](const travel::ui::TileFeature& f) {
+                // eid 是路网中的边序号，用它查当前时刻的拥堵度再着色；
+                // 没有 eid（例如建筑/注记层误入）时退回中性色。
+                const int eid = f.props.value(QStringLiteral("eid"), -1).toInt();
+                if (eid >= 0 && service_ != nullptr) {
+                    return roadColor(service_->graph().congestion(eid, clock_));
+                }
+                return QColor(120, 132, 146);
+            });
+            tileSource_.setGraph(&service_->graph(), sceneWorldRect());
+            vectorLayer_->setWorldRect(sceneWorldRect());
+            vectorLayer_->setStyle(MapStyle::forZoom(currentTileZoom()));
+            activeTileZoom_ = -1;
+            scene_->addItem(vectorLayer_);
+            // 底图已矢量化，但「从高德纯路网图层提取真实街道骨架」的链路仍然保留：
+            // 它只下载隐藏的路网图层用于提取，不产生可见像素瓦片。
+            loadRoadSkeletonOnly();
+        } else {
+            loadRealMapTiles();
+        }
     }
 
     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
@@ -211,9 +251,23 @@ void MapView::rebuild() {
     } else {
         drawFocusLandmark();
     }
+    // 矢量模式：先用当前图的真实包围盒定世界矩形，再 setSceneRect + fitAll，
+    // 保证第一次铺开时几何就在视野内（否则 fit 的是旧的栅格矩形）。
+    if (vectorLayer_ != nullptr && service_ != nullptr) {
+        const QRectF world = sceneWorldRect();
+        if (!world.isEmpty()) {
+            mapBounds_ = world;
+            tileSource_.setGraph(&service_->graph(), world);
+            vectorLayer_->setWorldRect(world);
+            focusScenePos_ = world.center();
+            hasFocusPos_ = true;
+        }
+    }
     scene_->setSceneRect(mapBounds_);
     userZoomed_ = false;
     fitAll();
+    // 场景尺寸与视图变换都已确定，此时才能正确推导瓦片层级并加载可见瓦片。
+    refreshVectorTiles();
 }
 
 void MapView::drawBackdrop() {
@@ -331,6 +385,54 @@ void MapView::loadRealMapTiles() {
     }
 }
 
+void MapView::loadRoadSkeletonOnly() {
+    double gcjLat = 0.0;
+    double gcjLon = 0.0;
+    int zoom = 16;
+    if (customGeoActive_) {
+        gcjLat = customGcjLat_;
+        gcjLon = customGcjLon_;
+        zoom = customGeoZoom_;
+    } else {
+        const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
+        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
+        zoom = raw.zoom;
+    }
+
+    double fracX = 0.0, fracY = 0.0;
+    latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
+    const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
+    const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
+
+    const int gen = tileGen_;
+    const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+    if (extractedKey_ == curKey) return;  // 本站点已提取过，无需重复下载
+
+    stitchedRoadImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
+    stitchedRoadImage_.fill(Qt::transparent);
+    stitchedRoadDone_ = 0;
+    stitchedRoadTotal_ = kGridX * kGridY;
+    pendingTiles_ = kGridX * kGridY;
+    loadedTiles_ = 0;
+
+    QDir().mkpath(QStringLiteral("cache/tiles"));
+
+    for (int gy = 0; gy < kGridY; ++gy) {
+        for (int gx = 0; gx < kGridX; ++gx) {
+            const int tx = startX + gx;
+            const int ty = startY + gy;
+            const int serverIdx = ((tx + ty) & 3) + 1;
+            const QString roadUrl = QStringLiteral(
+                                        "https://webst0%1.is.autonavi.com/appmaptile?"
+                                        "style=8&ltype=2&x=%2&y=%3&z=%4")
+                                        .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
+            // targetItem = nullptr：只喂给提取器，不生成可见像素瓦片。
+            fetchSingleTile(QStringLiteral("amaproad"), roadUrl, tx, ty, zoom, gx, gy,
+                            true, nullptr, gen);
+        }
+    }
+}
+
 void MapView::fetchSingleTile(const QString& layerKey,
                               const QString& url,
                               int tx,
@@ -417,10 +519,99 @@ QColor MapView::roadColor(double congestion) const {
     return QColor(239, 68, 68, alpha);
 }
 
+double MapView::viewScale() const {
+    // 只取缩放分量（本视图始终等比缩放，m11 == m22）。
+    const double s = transform().m11();
+    return s > 1e-9 ? s : 1e-9;
+}
+
+double MapView::pxToScene(double px) const { return px / viewScale(); }
+
+bool MapView::vectorBaseActive() const {
+    return layerMode_ == MapLayerMode::Amap2D || layerMode_ == MapLayerMode::Schematic;
+}
+
+int MapView::currentTileZoom() const {
+    // 用矢量世界矩形（不是 mapBounds_）推导层级，否则层级算错会导致瓦片过少/过多。
+    const QRectF world = sceneWorldRect();
+    if (world.isEmpty()) return kVectorZoomMin;
+    return chooseTileZoom(world, viewScale());
+}
+
+QRectF MapView::sceneWorldRect() const {
+    // 场景坐标里节点是 mapPoint(x,y)=(x,-y)。这里只按路网几何求包围盒，
+    // **不与栅格用的 mapBounds_ 取并集**：两套坐标系混在一起会把世界矩形撑大
+    // 一倍以上，几何被压到角落，看起来就是「底图空白」。
+    if (service_ == nullptr) return mapBounds_;
+    const ts::DirectedGraph& g = service_->graph();
+    if (g.nodeCount() <= 0) return mapBounds_;
+    QRectF nodes;
+    bool first = true;
+    for (int i = 0; i < g.nodeCount(); ++i) {
+        const auto& n = g.node(i);
+        const QPointF p = mapPoint(n.x, n.y);
+        if (first) {
+            nodes = QRectF(p, QSizeF(0.0, 0.0));
+            first = false;
+        } else {
+            const double l = std::min(nodes.left(), p.x());
+            const double t = std::min(nodes.top(), p.y());
+            const double r = std::max(nodes.right(), p.x());
+            const double b = std::max(nodes.bottom(), p.y());
+            nodes = QRectF(l, t, r - l, b - t);
+        }
+    }
+    // 注意：不要并把 focusScenePos_ 并进来。它可能来自旧的栅格坐标系（y 为正），
+    // 与路网场景坐标（y 为负）混在一起会把世界矩形在纵向上撑大一倍，
+    // 节点被挤到一角，放大后视野中心正好落在空白处。焦点本身就是路网上的点，
+    // 正常情况下已包含在节点包围盒内。
+    // 留一点边距，避免贴边的道路/注记被裁掉
+    const double padX = std::max(nodes.width(), 1.0) * 0.08;
+    const double padY = std::max(nodes.height(), 1.0) * 0.08;
+    nodes = nodes.adjusted(-padX, -padY, padX, padY);
+    return nodes;
+}
+
+void MapView::syncVectorWorld() {
+    // 站点数据（尤其是「真实街道骨架」替换路网后）随时会变，世界矩形必须
+    // 跟着当前图重算，否则瓦片仍按旧范围生成，几何会落到视野之外。
+    if (vectorLayer_ == nullptr || service_ == nullptr) return;
+    const QRectF world = sceneWorldRect();
+    if (world.isEmpty()) return;
+    mapBounds_ = world;
+    tileSource_.setGraph(&service_->graph(), world);
+    vectorLayer_->setWorldRect(world);
+    scene_->setSceneRect(world);
+}
+
+void MapView::refreshVectorTiles() {
+    if (vectorLayer_ == nullptr) return;
+    syncVectorWorld();
+    const int want = currentTileZoom();
+    if (want != activeTileZoom_) {
+        vectorLayer_->setStyle(MapStyle::forZoom(want));
+        activeTileZoom_ = want;
+    }
+    const QRectF visible = mapToScene(viewport()->rect()).boundingRect();
+    vectorLayer_->refreshTiles(viewScale(), visible);
+}
+
+void MapView::refreshZoomDependentOverlays() {
+    // 叠加层（节点、图钉、路径）的线宽/字号按屏幕像素给定，
+    // 视图缩放变化后必须重算一次，否则会跟着视图一起膨胀。
+    if (vectorLayer_ == nullptr) return;
+    redrawGraphOverlay();
+}
+
 void MapView::drawRoads() {
+    // 矢量底图模式下道路由 LocalTileLayer 在设备坐标系现画（线宽为屏幕像素、
+    // 任意放大倍数都重新栅格化），这里不再重复画场景单位的路网。
+    if (vectorBaseActive() && vectorLayer_ != nullptr) return;
     const ts::DirectedGraph& g = service_->graph();
     const bool realMap = (layerMode_ != MapLayerMode::Schematic);
-    const double s = std::max(0.75, metersPerPx_ * 0.85);
+    // 屏幕像素 -> 场景单位：下面所有 5.2 / 3.2 / 2.5 / 1.5 都是「屏幕像素」，
+    // 乘 s 换成场景单位后，屏幕上看到的线宽恒为这些像素值，不随缩放膨胀。
+    const double s = pxToScene(1.0);
 
     for (int e = 0; e < g.edgeCount(); ++e) {
         const auto& edge = g.edge(e);
@@ -451,8 +642,15 @@ void MapView::drawRoads() {
 
 void MapView::drawNodes() {
     const ts::DirectedGraph& g = service_->graph();
-    const double s = std::max(0.75, metersPerPx_ * 0.9);
-    const QFont labelFont(QStringLiteral("Microsoft YaHei UI"), std::max(7, static_cast<int>(7.2 * s)), QFont::DemiBold);
+    // 屏幕像素 -> 场景单位：点位半径与文字大小按屏幕像素给定，放大后不膨胀。
+    const double s = pxToScene(1.0);
+    // 矢量底图模式下文字注记由 LocalTileLayer 统一排布（带避让），
+    // 这里只保留可点击的节点圆点，不再重复画会叠压的文字。
+    const bool drawText = !(vectorBaseActive() && vectorLayer_ != nullptr);
+    QFont labelFont(QStringLiteral("Microsoft YaHei UI"));
+    // 字号同样按屏幕像素给定：把 10px 折算成场景单位，放大后屏幕上仍是 10px。
+    labelFont.setPixelSize(std::max(1, static_cast<int>(std::lround(pxToScene(10.0)))));
+    labelFont.setWeight(QFont::DemiBold);
     const QFontMetricsF fm(labelFont);
 
     for (int i = 0; i < g.nodeCount(); ++i) {
@@ -486,8 +684,9 @@ void MapView::drawNodes() {
 
         const QString text = QString::fromStdString(n.name);
         // 若与顶部醒目的红色星标目标景点重合，仅保留可点击节点圆点，避免文字叠压
+        if (!drawText) continue;
         if (hasFocusPos_ &&
-            std::hypot(p.x() - focusScenePos_.x(), p.y() - focusScenePos_.y()) < 58.0 * s) {
+            std::hypot(p.x() - focusScenePos_.x(), p.y() - focusScenePos_.y()) < pxToScene(58.0)) {
             continue;
         }
         const QRectF tr = fm.boundingRect(text);
@@ -522,7 +721,7 @@ void MapView::drawFocusLandmark() {
     const QString labelText = customGeoActive_
                                   ? (QStringLiteral("★ ") + customGeoName_)
                                   : (QStringLiteral("★ ") + QString::fromStdString(service_->site().name));
-    const double s = std::max(0.85, metersPerPx_ * 0.95);
+    const double s = pxToScene(1.0);  // 屏幕像素 -> 场景单位：星标尺寸不随缩放膨胀
     const QPointF p = focusScenePos_;
 
     // 醒目的高德目标景点发光定位圆环
@@ -538,7 +737,9 @@ void MapView::drawFocusLandmark() {
     pin->setZValue(8.0);
     focusItems_.append(pin);
 
-    QFont starFont(QStringLiteral("Microsoft YaHei UI"), std::max(9, static_cast<int>(9.5 * s)), QFont::Bold);
+    QFont starFont(QStringLiteral("Microsoft YaHei UI"));
+    starFont.setPixelSize(std::max(1, static_cast<int>(std::lround(pxToScene(13.0)))));
+    starFont.setWeight(QFont::Bold);
     auto* star = scene_->addSimpleText(QStringLiteral("★"), starFont);
     star->setBrush(QColor(254, 240, 138));
     const QRectF sr = star->boundingRect();
@@ -547,7 +748,9 @@ void MapView::drawFocusLandmark() {
     focusItems_.append(star);
 
     // 醒目深红底白字地标铭牌
-    QFont badgeFont(QStringLiteral("Microsoft YaHei UI"), std::max(9, static_cast<int>(9.2 * s)), QFont::Bold);
+    QFont badgeFont(QStringLiteral("Microsoft YaHei UI"));
+    badgeFont.setPixelSize(std::max(1, static_cast<int>(std::lround(pxToScene(13.0)))));
+    badgeFont.setWeight(QFont::Bold);
     QFontMetricsF fm(badgeFont);
     const QRectF tr = fm.boundingRect(labelText);
     const QPointF bPos(p.x() - tr.width() * 0.5, p.y() + 10.0 * s);
@@ -575,7 +778,7 @@ void MapView::drawSelection() {
     selectionItems_.clear();
     if (service_ == nullptr) return;
     const ts::DirectedGraph& g = service_->graph();
-    const double s = std::max(0.8, metersPerPx_ * 0.9);
+    const double s = pxToScene(1.0);  // 屏幕像素 -> 场景单位：起终点图钉不随缩放膨胀
 
     auto addPin = [&](const QPointF& p, const QColor& color, const QString& badgeText) {
         auto* shadow = scene_->addEllipse(p.x() - 7 * s, p.y() - 3 * s, 14 * s, 6 * s, Qt::NoPen,
@@ -589,7 +792,9 @@ void MapView::drawSelection() {
         pin->setZValue(7.0);
         selectionItems_.append(pin);
 
-        QFont f(QStringLiteral("Microsoft YaHei UI"), std::max(8, static_cast<int>(8.5 * s)), QFont::Bold);
+        QFont f(QStringLiteral("Microsoft YaHei UI"));
+        f.setPixelSize(std::max(1, static_cast<int>(std::lround(pxToScene(11.0)))));
+        f.setWeight(QFont::Bold);
         auto* txt = scene_->addSimpleText(badgeText, f);
         txt->setBrush(QColor(255, 255, 255));
         const QRectF br = txt->boundingRect();
@@ -625,7 +830,7 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
     clearOverlay();
     if (path.size() < 2 || service_ == nullptr) return;
     const ts::DirectedGraph& g = service_->graph();
-    const double s = std::max(0.8, metersPerPx_ * 0.9);
+    const double s = pxToScene(1.0);  // 屏幕像素 -> 场景单位：路径缎带宽度不随缩放膨胀
 
     QPainterPath pp;
     const auto& first = g.node(path[0]);
@@ -700,6 +905,12 @@ void MapView::setTargets(const ts::ArrayList<ts::NodeId>& targets) {
 
 void MapView::updateCongestion(double clockSeconds) {
     clock_ = clockSeconds;
+    if (vectorLayer_ != nullptr) {
+        // 矢量底图：道路颜色由 RoadColorFn 在绘制时按 clock_ 实时求解，
+        // 只需触发一次重绘，不需要逐条改 QGraphicsLineItem。
+        vectorLayer_->update();
+        return;
+    }
     const ts::DirectedGraph& g = service_->graph();
     const int n = std::min<int>(g.edgeCount(), static_cast<int>(roadItems_.size()));
     for (int e = 0; e < n; ++e) {
@@ -714,6 +925,7 @@ void MapView::updateCongestion(double clockSeconds) {
 void MapView::setFacilityLabelsVisible(bool visible) {
     if (showFacilityLabels_ == visible) return;
     showFacilityLabels_ = visible;
+    if (vectorLayer_ != nullptr) vectorLayer_->setFacilityLabelsVisible(visible);
     redrawGraphOverlay();
 }
 
@@ -729,27 +941,43 @@ void MapView::fitAll() {
 void MapView::zoomIn() {
     userZoomed_ = true;
     scale(1.22, 1.22);
+    refreshVectorTiles();
+    refreshZoomDependentOverlays();
 }
 
 void MapView::zoomOut() {
     userZoomed_ = true;
     scale(1.0 / 1.22, 1.0 / 1.22);
+    refreshVectorTiles();
+    refreshZoomDependentOverlays();
 }
 
 void MapView::resizeEvent(QResizeEvent* event) {
     QGraphicsView::resizeEvent(event);
-    if (!userZoomed_) fitAll();
+    if (!userZoomed_) {
+        fitAll();
+    }
+    refreshVectorTiles();
+    refreshZoomDependentOverlays();
 }
 
 void MapView::showEvent(QShowEvent* event) {
     QGraphicsView::showEvent(event);
-    if (!userZoomed_) fitAll();
+    if (!userZoomed_) {
+        fitAll();
+    }
+    refreshVectorTiles();
+    refreshZoomDependentOverlays();
 }
 
 void MapView::wheelEvent(QWheelEvent* event) {
     const double factor = event->angleDelta().y() > 0 ? 1.18 : 1.0 / 1.18;
     userZoomed_ = true;
     scale(factor, factor);
+    // 关键：缩放后立刻由当前变换推导所需 zoom 层级并换片，
+    // 而不是让已有位图被双线性插值拉伸。
+    refreshVectorTiles();
+    refreshZoomDependentOverlays();
     event->accept();
 }
 

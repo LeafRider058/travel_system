@@ -738,6 +738,17 @@ bool MainWindow::selectSiteByKeyword(const QString& keyword) {
     return false;
 }
 
+void MainWindow::applyZoomSteps(int steps) {
+    if (map_ == nullptr || steps == 0) return;
+    for (int i = 0; i < std::abs(steps); ++i) {
+        if (steps > 0) {
+            map_->zoomIn();
+        } else {
+            map_->zoomOut();
+        }
+    }
+}
+
 void MainWindow::setMapLayer(int modeIndex) {
     MapLayerMode mode = MapLayerMode::Amap2D;
     if (modeIndex == 1) mode = MapLayerMode::AmapSatellite;

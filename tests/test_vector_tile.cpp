@@ -1,0 +1,213 @@
+// tests/test_vector_tile.cpp
+// 矢量瓦片（TSVT v1）编解码与层级选择单元测试。
+//
+// 功能：
+//   1. 校验空瓦片、单要素、多要素的 serialize -> parse 往返一致；
+//   2. 校验非法输入（空数据、错误魔数、截断字节）返回 false 且不污染输出；
+//   3. 校验 chooseTileZoom() 的层级推导单调性；
+//   4. 校验 MapStyle::forZoom() 的关键档位约束（线宽字号随层级不倒退）。
+// 时间复杂度：O(要素点数)，与生产路径同阶。
+// 空间复杂度：O(要素点数)。
+// 边界条件：空瓦片、非法魔数、截断数据、极端缩放比。
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+#include <QByteArray>
+#include <QString>
+
+#include "map_style.h"
+#include "tile_source.h"
+#include "vector_tile.h"
+
+namespace {
+
+int g_passed = 0;
+int g_failed = 0;
+
+void check(bool ok, const std::string& what) {
+    if (ok) {
+        ++g_passed;
+    } else {
+        ++g_failed;
+        std::printf("  FAIL  %s\n", what.c_str());
+    }
+}
+
+bool nearly(double a, double b, double eps = 1e-6) {
+    return std::fabs(a - b) <= eps;
+}
+
+travel::ui::VectorTile makeSampleTile() {
+    using namespace travel::ui;
+    VectorTile t;
+    t.z = 16;
+    t.x = 3;
+    t.y = 2;
+
+    TileFeature road;
+    road.layer = TileLayerId::Roads;
+    road.geom = TileGeomType::LineString;
+    road.points.append(QPointF(0.0, 0.0));
+    road.points.append(QPointF(1024.5, 512.25));
+    road.points.append(QPointF(4096.0, 4096.0));
+    road.props.insert(QStringLiteral("cls"), 1);
+    road.props.insert(QStringLiteral("eid"), 42);
+    road.props.insert(QStringLiteral("name"), QStringLiteral("观景大道"));
+    t.features.append(road);
+
+    TileFeature building;
+    building.layer = TileLayerId::Buildings;
+    building.geom = TileGeomType::Polygon;
+    building.points.append(QPointF(100.0, 100.0));
+    building.points.append(QPointF(200.0, 100.0));
+    building.points.append(QPointF(200.0, 200.0));
+    building.points.append(QPointF(100.0, 200.0));
+    building.props.insert(QStringLiteral("name"), QStringLiteral("图书馆"));
+    t.features.append(building);
+
+    TileFeature label;
+    label.layer = TileLayerId::Labels;
+    label.geom = TileGeomType::Point;
+    label.points.append(QPointF(2048.0, 2048.0));
+    label.props.insert(QStringLiteral("name"), QStringLiteral("中心广场"));
+    label.props.insert(QStringLiteral("rank"), 1);
+    t.features.append(label);
+
+    return t;
+}
+
+void testEmptyTileRoundTrip() {
+    using namespace travel::ui;
+    VectorTile t;
+    t.z = 14;
+    t.x = 0;
+    t.y = 1;
+
+    const QByteArray bytes = t.serialize();
+    check(!bytes.isEmpty(), "空瓦片序列化后不应为空");
+
+    VectorTile back;
+    QString err;
+    check(VectorTile::parse(bytes, &back, &err), "空瓦片解析应成功");
+    check(back.z == 14 && back.x == 0 && back.y == 1, "空瓦片 z/x/y 应往返一致");
+    check(back.extent == VectorTile::kExtent, "空瓦片 extent 应为默认值");
+    check(back.features.isEmpty(), "空瓦片解析后不应含要素");
+}
+
+void testSampleTileRoundTrip() {
+    using namespace travel::ui;
+    const VectorTile src = makeSampleTile();
+    const QByteArray bytes = src.serialize();
+
+    VectorTile back;
+    QString err;
+    check(VectorTile::parse(bytes, &back, &err), "样例瓦片解析应成功");
+    check(back.z == src.z && back.x == src.x && back.y == src.y, "样例瓦片 z/x/y 应往返一致");
+    check(back.features.size() == src.features.size(), "样例瓦片要素数应往返一致");
+    if (back.features.size() != src.features.size()) return;
+
+    for (int i = 0; i < src.features.size(); ++i) {
+        const TileFeature& a = src.features[i];
+        const TileFeature& b = back.features[i];
+        check(a.layer == b.layer, "要素 layer 应往返一致");
+        check(a.geom == b.geom, "要素 geom 应往返一致");
+        check(a.points.size() == b.points.size(), "要素点数应往返一致");
+        if (a.points.size() != b.points.size()) continue;
+        // 坐标在编码时按整数网格量化（llround），因此往返后应等于「四舍五入后的值」。
+        bool same = true;
+        for (int k = 0; k < a.points.size(); ++k) {
+            const double ex = static_cast<double>(std::llround(a.points[k].x()));
+            const double ey = static_cast<double>(std::llround(a.points[k].y()));
+            if (!nearly(ex, b.points[k].x()) || !nearly(ey, b.points[k].y())) {
+                same = false;
+                break;
+            }
+        }
+        check(same, "要素坐标应按整数网格量化后往返一致");
+        check(a.props.size() == b.props.size(), "要素属性数应往返一致");
+        check(a.props.value(QStringLiteral("name")).toString() ==
+                  b.props.value(QStringLiteral("name")).toString(),
+              "要素 name 属性应往返一致");
+    }
+
+    // 编码结果必须是确定性的：同一输入两次序列化字节完全一致。
+    check(src.serialize() == bytes, "同一瓦片两次序列化应字节一致");
+}
+
+void testInvalidInput() {
+    using namespace travel::ui;
+
+    VectorTile out;
+    QString err;
+
+    err.clear();
+    check(!VectorTile::parse(QByteArray(), &out, &err), "空数据应解析失败");
+    check(!err.isEmpty(), "空数据应给出错误信息");
+
+    err.clear();
+    check(!VectorTile::parse(QByteArray("XXXX\x01\x00\x00\x00", 8), &out, &err),
+          "错误魔数应解析失败");
+    check(!err.isEmpty(), "错误魔数应给出错误信息");
+
+    const QByteArray good = makeSampleTile().serialize();
+    const QByteArray truncated = good.left(good.size() / 2);
+    err.clear();
+    check(!VectorTile::parse(truncated, &out, &err), "截断数据应解析失败");
+}
+
+void testChooseTileZoom() {
+    using namespace travel::ui;
+    const QRectF world(0.0, 0.0, 1840.0, 1800.0);
+
+    // 视野越大需要的层级越低；同一世界矩形下 scale 增大，层级应单调不减。
+    int prev = -1;
+    bool monotonic = true;
+    for (double scale = 0.2; scale <= 8.0; scale *= 1.5) {
+        const int z = chooseTileZoom(world, scale);
+        if (z < kVectorZoomMin || z > kVectorZoomMax) monotonic = false;
+        if (prev > z) monotonic = false;
+        prev = z;
+    }
+    check(monotonic, "chooseTileZoom 应随 scale 单调不减且落在 [min,max]");
+
+    check(chooseTileZoom(world, 0.0) == kVectorZoomMin, "scale=0 应取下界层级");
+    check(chooseTileZoom(world, 1e9) == kVectorZoomMax, "超大 scale 应取上界层级");
+    check(chooseTileZoom(QRectF(), 1.0) == kVectorZoomMin, "空世界矩形应取下界层级");
+}
+
+void testMapStyleMonotonic() {
+    using namespace travel::ui;
+    bool widthsOk = true;
+    bool labelsOk = true;
+    for (int z = kVectorZoomMin; z <= kVectorZoomMax; ++z) {
+        const MapStyle s = MapStyle::forZoom(z);
+        if (s.mainCorePx <= 0.0 || s.minorCorePx <= 0.0) widthsOk = false;
+        if (s.mainCorePx < s.minorCorePx) widthsOk = false;
+        if (s.labelPx <= 0.0) labelsOk = false;
+        // 低层级不应开启描边（描边在细线上会糊成一片）
+        if (z <= 14 && s.drawCasing) widthsOk = false;
+    }
+    check(widthsOk, "各地图样式的线宽应恒正、主干不细于次要、低层级不描边");
+    check(labelsOk, "各地图样式的字号应恒正");
+
+    const MapStyle lo = MapStyle::forZoom(kVectorZoomMin);
+    const MapStyle hi = MapStyle::forZoom(kVectorZoomMax);
+    check(hi.mainCorePx >= lo.mainCorePx, "高层级主干线宽不应小于低层级");
+    check(hi.labelPx >= lo.labelPx, "高层级字号不应小于低层级");
+}
+
+}  // namespace
+
+int main() {
+    std::printf("=== 矢量瓦片单元测试 ===\n");
+
+    testEmptyTileRoundTrip();
+    testSampleTileRoundTrip();
+    testInvalidInput();
+    testChooseTileZoom();
+    testMapStyleMonotonic();
+
+    std::printf("=== 汇总：通过 %d 项，失败 %d 项 ===\n", g_passed, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

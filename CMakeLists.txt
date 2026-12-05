@@ -193,6 +193,16 @@ if(TS_BUILD_GUI)
             src/ui/map_tiles.h
             src/ui/remote_store.cpp
             src/ui/remote_store.h
+            src/ui/vector_tile.cpp
+            src/ui/vector_tile.h
+            src/ui/map_style.cpp
+            src/ui/map_style.h
+            src/ui/tile_source.cpp
+            src/ui/tile_source.h
+            src/ui/map_renderer.cpp
+            src/ui/map_renderer.h
+            src/ui/local_tile_source.cpp
+            src/ui/local_tile_source.h
             src/ui/ai_chat_widget.cpp
             src/ui/ai_chat_widget.h
             src/aigc/aigc_animator.cpp
@@ -315,6 +325,30 @@ if(TS_BUILD_GUI)
         )
         set_target_properties(remote_check PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+        # 矢量瓦片单元测试：编解码往返、非法输入、层级推导、样式单调性。
+        # 只依赖 QtCore/QtGui，不需要窗口与网络。
+        add_executable(test_vector_tile
+            tests/test_vector_tile.cpp
+            src/ui/vector_tile.cpp
+            src/ui/vector_tile.h
+            src/ui/map_style.cpp
+            src/ui/map_style.h
+            src/ui/tile_source.cpp
+            src/ui/tile_source.h
+        )
+        target_include_directories(test_vector_tile PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+        )
+        target_link_libraries(test_vector_tile PRIVATE
+            ts_core
+            Qt6::Core
+            Qt6::Gui
+        )
+        set_target_properties(test_vector_tile PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+        add_test(NAME vector_tile_unit COMMAND test_vector_tile)
     else()
         message(WARNING "Qt6 not found -> GUI target skipped (core libraries and tests still build). "
                         "Pass -DCMAKE_PREFIX_PATH=<Qt>/6.8.0/mingw_64 to enable it.")

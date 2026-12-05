@@ -70,6 +70,10 @@ int main(int argc, char** argv) {
     QCommandLineOption focusOption(QStringLiteral("focus"),
                                    QStringLiteral("route 模块精准定位指定坐标：名称,lat,lon"),
                                    QStringLiteral("spec"));
+    QCommandLineOption zoomOption(
+        QStringLiteral("zoom-steps"),
+        QStringLiteral("route 模块自检：连续放大 N 次（负数表示缩小）"),
+        QStringLiteral("n"));
     QCommandLineOption serverOption(
         QStringLiteral("server"),
         QStringLiteral("指定服务器存储地址，如 http://47.93.87.66:8710（优先级最高，"
@@ -90,6 +94,7 @@ int main(int argc, char** argv) {
     parser.addOption(shotDirOption);
     parser.addOption(layerOption);
     parser.addOption(focusOption);
+    parser.addOption(zoomOption);
     parser.addOption(serverOption);
     parser.addOption(loginOption);
     parser.addOption(pageOption);
@@ -187,6 +192,10 @@ int main(int argc, char** argv) {
             }
         }
         window.show();
+        if (parser.isSet(zoomOption)) {
+            const int steps = parser.value(zoomOption).toInt();
+            QTimer::singleShot(700, &window, [&window, steps]() { window.applyZoomSteps(steps); });
+        }
         if (parser.isSet(demoOption)) {
             QTimer::singleShot(300, &window, &MainWindow::runDemo);
         }
