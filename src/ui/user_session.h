@@ -22,6 +22,10 @@ class UserService;
 struct UserRecord;
 }  // namespace ts
 
+namespace travel::net {
+class RemoteStore;
+}  // namespace travel::net
+
 namespace travel::ui {
 
 class UserSession : public QObject {
@@ -43,6 +47,12 @@ public:
     // 此时本地没有口令摘要，改密 / 重置 / 删号 / 改角色无法同步服务端，UI 应禁用。
     bool isRemoteBacked() const { return remoteBacked_; }
     void setRemoteBacked(bool on) { remoteBacked_ = on; }
+
+    // 服务器通道（可为空）。设置后 login / registerAndLogin 在 isRemoteBacked() 为真时
+    // 走服务端校验，并把服务端画像回灌进本地 UserService 作为快照。
+    // 登录 / 注册只有这一份实现：独立登录页、账号页、演示脚本都调它，避免双份状态。
+    void setRemoteStore(travel::net::RemoteStore* store) { remote_ = store; }
+    travel::net::RemoteStore* remoteStore() const { return remote_; }
 
     // 登录：失败时 error 给出原因，remainingAttempts 返回剩余次数（0 表示已锁定）
     bool login(const QString& name, const QString& password, QString* error,
@@ -101,6 +111,7 @@ private:
     QString usersPath_;
     int currentUid_ = -1;
     bool remoteBacked_ = false;
+    travel::net::RemoteStore* remote_ = nullptr;
     QHash<QString, int> failures_;
     QHash<QString, qint64> lockedUntil_;
 };

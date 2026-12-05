@@ -1,0 +1,666 @@
+// src/ui/auth_page.cpp
+#include "auth_page.h"
+
+#include <QCheckBox>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QStackedWidget>
+#include <QVBoxLayout>
+
+#include "app_icons.h"
+#include "app_theme.h"
+#include "services/user_service.h"
+#include "user_session.h"
+
+namespace travel::ui {
+
+namespace {
+
+const QString kErrorTextStyle = QStringLiteral("color:#b91c1c; font-size:12px;");
+const QString kFieldErrorStyle =
+    QStringLiteral("QLineEdit { border:1px solid #ef4444; border-radius:8px; padding:8px 10px; }");
+
+// 表单字段：标签在上、输入框在下，比 QFormLayout 更宽松，长文案不会把输入框挤窄
+QLabel* addFieldLabel(QVBoxLayout* layout, const QString& text, QWidget* parent) {
+    auto* label = new QLabel(text, parent);
+    label->setStyleSheet(QStringLiteral("color:#334155; font-size:12.5px; font-weight:600;"));
+    layout->addWidget(label);
+    return label;
+}
+
+QLabel* makeErrorLabel(QWidget* parent) {
+    auto* label = new QLabel(parent);
+    label->setWordWrap(true);
+    label->setStyleSheet(kErrorTextStyle);
+    label->hide();
+    return label;
+}
+
+// 一条卖点：圆点 + 标题 + 说明，用在左侧深色品牌栏
+QWidget* makeSellingPoint(const QString& title, const QString& desc, QWidget* parent) {
+    auto* box = new QWidget(parent);
+    box->setStyleSheet(QStringLiteral("background:transparent;"));
+    auto* row = new QHBoxLayout(box);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(10);
+
+    auto* dot = new QLabel(box);
+    dot->setFixedSize(8, 8);
+    dot->setStyleSheet(QStringLiteral("background:#38bdf8; border-radius:4px;"));
+    auto* dotWrap = new QVBoxLayout();
+    dotWrap->setContentsMargins(0, 6, 0, 0);
+    dotWrap->addWidget(dot);
+    dotWrap->addStretch(1);
+    row->addLayout(dotWrap);
+
+    auto* col = new QVBoxLayout();
+    col->setSpacing(2);
+    auto* titleLabel = new QLabel(title, box);
+    titleLabel->setStyleSheet(
+        QStringLiteral("color:#e2e8f0; font-size:13px; font-weight:700; background:transparent;"));
+    auto* descLabel = new QLabel(desc, box);
+    descLabel->setWordWrap(true);
+    descLabel->setStyleSheet(
+        QStringLiteral("color:#94a3b8; font-size:11.5px; background:transparent;"));
+    col->addWidget(titleLabel);
+    col->addWidget(descLabel);
+    row->addLayout(col, 1);
+    return box;
+}
+
+}  // namespace
+
+AuthPage::AuthPage(UserSession* session, QWidget* parent) : QWidget(parent), session_(session) {
+    setObjectName(QStringLiteral("AuthPage"));
+    setStyleSheet(QStringLiteral("QWidget#AuthPage { background:#f4f7fb; }"));
+
+    auto* root = new QHBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    root->addWidget(createBrandPanel());
+    root->addWidget(createFormPanel(), 1);
+
+    connect(loginTabBtn_, &QPushButton::clicked, this, [this]() { switchTab(0); });
+    connect(registerTabBtn_, &QPushButton::clicked, this, [this]() { switchTab(1); });
+    connect(skipBtn_, &QPushButton::clicked, this, &AuthPage::skipRequested);
+    switchTab(0);
+
+    refresh();
+}
+
+// ---------------------------------------------------------------------------
+// 左侧：品牌面板（深色渐变，说明这套系统是什么）
+// ---------------------------------------------------------------------------
+QWidget* AuthPage::createBrandPanel() {
+    auto* panel = new QFrame(this);
+    panel->setObjectName(QStringLiteral("AuthBrand"));
+    panel->setFixedWidth(400);
+    panel->setStyleSheet(QStringLiteral(
+        "QFrame#AuthBrand { border:none; background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+        "stop:0 #0b1324, stop:0.5 #101c33, stop:1 #16223d); }"
+        "QFrame#AuthBrand QLabel { background: transparent; }"));
+
+    auto* layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(38, 44, 38, 34);
+    layout->setSpacing(0);
+
+    // 品牌行
+    auto* brandRow = new QHBoxLayout();
+    brandRow->setSpacing(11);
+    auto* logo = new QLabel(panel);
+    logo->setPixmap(makeBrandLogoPixmap(44));
+    logo->setFixedSize(44, 44);
+    brandRow->addWidget(logo);
+
+    auto* brandCol = new QVBoxLayout();
+    brandCol->setSpacing(1);
+    auto* brandTitle = new QLabel(QStringLiteral("智游 · TravelAI"), panel);
+    brandTitle->setStyleSheet(
+        QStringLiteral("color:#f8fafc; font-size:16px; font-weight:800;"));
+    auto* brandSub = new QLabel(QStringLiteral("全流程智能出行平台"), panel);
+    brandSub->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11.5px;"));
+    brandCol->addWidget(brandTitle);
+    brandCol->addWidget(brandSub);
+    brandRow->addLayout(brandCol, 1);
+    layout->addLayout(brandRow);
+
+    layout->addSpacing(46);
+
+    auto* hero = new QLabel(QStringLiteral("把每一次出行\n都算得明明白白"), panel);
+    hero->setStyleSheet(QStringLiteral(
+        "color:#ffffff; font-size:29px; font-weight:800;"));
+    layout->addWidget(hero);
+
+    layout->addSpacing(14);
+    auto* heroDesc = new QLabel(
+        QStringLiteral("459 个真实景点、自研最短路与 TSP 规划。\n"
+                       "登录后画像、收藏与足迹会跟着账号走。"),
+        panel);
+    heroDesc->setWordWrap(true);
+    heroDesc->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:12.5px;"));
+    layout->addWidget(heroDesc);
+
+    layout->addSpacing(38);
+    layout->addWidget(makeSellingPoint(
+        QStringLiteral("身份即画像"), QStringLiteral("推荐按你的兴趣重排，而不是热门榜"),
+        panel));
+    layout->addSpacing(18);
+    layout->addWidget(makeSellingPoint(
+        QStringLiteral("收藏与足迹跨设备"), QStringLiteral("账号在服务器校验，换设备也能续上"),
+        panel));
+    layout->addSpacing(18);
+    layout->addWidget(makeSellingPoint(
+        QStringLiteral("断网也能用"), QStringLiteral("服务器不可达时回退本地快照"),
+        panel));
+
+    layout->addStretch(1);
+
+    auto* foot = new QLabel(QStringLiteral("C++17 · Qt 6 · 全自研数据结构"), panel);
+    foot->setStyleSheet(QStringLiteral("color:#64748b; font-size:11px;"));
+    layout->addWidget(foot);
+    return panel;
+}
+
+// ---------------------------------------------------------------------------
+// 右侧：登录 / 注册切换卡片
+// ---------------------------------------------------------------------------
+QWidget* AuthPage::createFormPanel() {
+    auto* body = new QWidget(this);
+    body->setObjectName(QStringLiteral("AuthBody"));
+    // 必须带选择器：无选择器的 background 会传播到所有子控件，把按钮渐变一起擦掉
+    body->setStyleSheet(QStringLiteral("QWidget#AuthBody { background:#f4f7fb; }"));
+    auto* bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(34, 28, 34, 22);
+    bodyLayout->setSpacing(0);
+    bodyLayout->addStretch(1);
+
+    auto* card = new QFrame(body);
+    card->setObjectName(QStringLiteral("AuthCard"));
+    card->setMinimumWidth(380);
+    card->setMaximumWidth(470);
+    card->setStyleSheet(QStringLiteral(
+        "QFrame#AuthCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:16px; }"));
+    applyCardShadow(card, 26, 6, 26);
+    auto* cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(28, 26, 28, 22);
+    cardLayout->setSpacing(0);
+
+    auto* title = new QLabel(QStringLiteral("欢迎回来"), card);
+    title->setStyleSheet(QStringLiteral("color:#0f172a; font-size:20px; font-weight:800;"));
+    cardLayout->addWidget(title);
+    cardLayout->addSpacing(4);
+    auto* subtitle = new QLabel(QStringLiteral("登录后继续你的行程；没有账号可直接注册。"), card);
+    subtitle->setWordWrap(true);
+    subtitle->setStyleSheet(QStringLiteral("color:#64748b; font-size:12.5px;"));
+    cardLayout->addWidget(subtitle);
+    cardLayout->addSpacing(16);
+
+    // Tab
+    auto* tabRow = new QHBoxLayout();
+    tabRow->setSpacing(8);
+    loginTabBtn_ = new QPushButton(QStringLiteral("登录"), card);
+    loginTabBtn_->setCheckable(true);
+    loginTabBtn_->setCursor(Qt::PointingHandCursor);
+    loginTabBtn_->setFixedHeight(38);
+    registerTabBtn_ = new QPushButton(QStringLiteral("注册新账号"), card);
+    registerTabBtn_->setCheckable(true);
+    registerTabBtn_->setCursor(Qt::PointingHandCursor);
+    registerTabBtn_->setFixedHeight(38);
+    const QString tabStyle = QStringLiteral(
+        "QPushButton { background:#f1f5f9; color:#475569; border:1px solid #e2e8f0;"
+        "border-radius:9px; font-size:13px; font-weight:700; padding:0px; }"
+        "QPushButton:hover { background:#e2e8f0; color:#1e293b; border-color:#cbd5e1; }"
+        "QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
+        "stop:0 #2563eb, stop:1 #1d4ed8); color:#ffffff; border-color:#1d4ed8; }");
+    loginTabBtn_->setStyleSheet(tabStyle);
+    registerTabBtn_->setStyleSheet(tabStyle);
+    tabRow->addWidget(loginTabBtn_, 1);
+    tabRow->addWidget(registerTabBtn_, 1);
+    cardLayout->addLayout(tabRow);
+    cardLayout->addSpacing(16);
+
+    forms_ = new QStackedWidget(card);
+    forms_->addWidget(createLoginForm());
+    forms_->addWidget(createRegisterForm());
+    cardLayout->addWidget(forms_);
+
+    cardLayout->addSpacing(14);
+
+    // 服务器托管提示：只在托管时出现
+    remoteNote_ = new QLabel(card);
+    remoteNote_->setWordWrap(true);
+    remoteNote_->hide();
+    remoteNote_->setStyleSheet(QStringLiteral(
+        "color:#b45309; background:#fffbeb; border:1px solid #fde68a; border-radius:8px;"
+        "padding:7px 9px; font-size:11.5px;"));
+    cardLayout->addWidget(remoteNote_);
+
+    skipBtn_ = new QPushButton(card);
+    skipBtn_->setFlat(true);
+    skipBtn_->setCursor(Qt::PointingHandCursor);
+    skipBtn_->setFixedHeight(26);
+    skipBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:transparent; color:#475569; font-size:13px; border:none;"
+        "padding:0px; }"
+        "QPushButton:hover { color:#2563eb; text-decoration:underline; }"));
+    cardLayout->addWidget(skipBtn_);
+
+    auto* center = new QHBoxLayout();
+    center->addStretch(1);
+    center->addWidget(card, 0, Qt::AlignHCenter | Qt::AlignVCenter);
+    center->addStretch(1);
+    bodyLayout->addLayout(center);
+    bodyLayout->addStretch(1);
+
+    auto* foot = new QLabel(QStringLiteral("口令以「每用户独立盐」保存摘要，CSV 与网络传输中都没有明文。"), body);
+    foot->setAlignment(Qt::AlignCenter);
+    foot->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
+    bodyLayout->addWidget(foot);
+    return body;
+}
+
+QWidget* AuthPage::createLoginForm() {
+    auto* form = new QWidget();
+    auto* layout = new QVBoxLayout(form);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(7);
+
+    identityLabel_ = new QLabel(form);
+    identityLabel_->setWordWrap(true);
+    layout->addWidget(identityLabel_);
+    layout->addSpacing(9);
+
+    addFieldLabel(layout, QStringLiteral("用户名"), form);
+    loginNameInput_ = new QLineEdit(form);
+    loginNameInput_->setPlaceholderText(QStringLiteral("请输入用户名"));
+    loginNameInput_->setMinimumHeight(38);
+    layout->addWidget(loginNameInput_);
+    layout->addSpacing(9);
+
+    addFieldLabel(layout, QStringLiteral("口令"), form);
+    auto* pwdRow = new QHBoxLayout();
+    pwdRow->setSpacing(8);
+    loginPasswordInput_ = new QLineEdit(form);
+    loginPasswordInput_->setPlaceholderText(QStringLiteral("请输入口令"));
+    loginPasswordInput_->setEchoMode(QLineEdit::Password);
+    loginPasswordInput_->setMinimumHeight(38);
+    loginEyeBtn_ = createPasswordEye(loginPasswordInput_);
+    pwdRow->addWidget(loginPasswordInput_, 1);
+    pwdRow->addWidget(loginEyeBtn_);
+    layout->addLayout(pwdRow);
+
+    loginErrorLabel_ = makeErrorLabel(form);
+    layout->addWidget(loginErrorLabel_);
+
+    rememberNameCheck_ = new QCheckBox(QStringLiteral("记住用户名（下次自动填入，不自动登录）"), form);
+    layout->addWidget(rememberNameCheck_);
+    layout->addSpacing(12);
+
+    loginBtn_ = new QPushButton(QStringLiteral("登录"), form);
+    loginBtn_->setMinimumHeight(44);
+    loginBtn_->setCursor(Qt::PointingHandCursor);
+    layout->addWidget(loginBtn_);
+    layout->addSpacing(8);
+
+    auto* demoRow = new QHBoxLayout();
+    auto* fillDemoBtn = new QPushButton(QStringLiteral("填入演示账号"), form);
+    fillDemoBtn->setFlat(true);
+    fillDemoBtn->setCursor(Qt::PointingHandCursor);
+    fillDemoBtn->setFixedHeight(22);
+    fillDemoBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:transparent; color:#2563eb; font-size:12px; border:none;"
+        "padding:0px; }"
+        "QPushButton:hover { text-decoration:underline; }"));
+    fillDemoBtn->setToolTip(QStringLiteral("演示账号口令统一为 demo1234，点击只做填入，不会绕过校验"));
+    demoRow->addWidget(fillDemoBtn);
+    demoRow->addStretch(1);
+    layout->addLayout(demoRow);
+
+    // 回车流转：用户名回车 -> 未填口令则跳口令，否则直接登录；口令回车 -> 登录
+    connect(loginNameInput_, &QLineEdit::returnPressed, this, [this]() {
+        if (loginPasswordInput_->text().isEmpty()) {
+            loginPasswordInput_->setFocus();
+        } else {
+            doLogin();
+        }
+    });
+    connect(loginPasswordInput_, &QLineEdit::returnPressed, this, &AuthPage::doLogin);
+    connect(loginBtn_, &QPushButton::clicked, this, &AuthPage::doLogin);
+
+    connect(fillDemoBtn, &QPushButton::clicked, this, [this]() {
+        if (session_ == nullptr || session_->service()->findByName("xiaoyu") == nullptr) {
+            showLoginError(QStringLiteral("演示账号 xiaoyu 不在当前用户表中"), nullptr);
+            return;
+        }
+        loginNameInput_->setText(QStringLiteral("xiaoyu"));
+        loginPasswordInput_->setText(QStringLiteral("demo1234"));
+        clearLoginError();
+        loginPasswordInput_->setFocus();
+        loginPasswordInput_->selectAll();
+    });
+
+    return form;
+}
+
+QWidget* AuthPage::createRegisterForm() {
+    auto* form = new QWidget();
+    auto* layout = new QVBoxLayout(form);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(7);
+
+    addFieldLabel(layout, QStringLiteral("用户名"), form);
+    registerNameInput_ = new QLineEdit(form);
+    registerNameInput_->setPlaceholderText(QStringLiteral("3–32 个字符，注册后不可修改"));
+    registerNameInput_->setMinimumHeight(38);
+    layout->addWidget(registerNameInput_);
+
+    registerHintLabel_ = new QLabel(QStringLiteral("首个注册的账号将自动成为管理员；口令至少 6 位。"), form);
+    registerHintLabel_->setWordWrap(true);
+    registerHintLabel_->setStyleSheet(QStringLiteral("color:#64748b; font-size:11.5px;"));
+    layout->addWidget(registerHintLabel_);
+    layout->addSpacing(6);
+
+    addFieldLabel(layout, QStringLiteral("口令"), form);
+    auto* pwdRow = new QHBoxLayout();
+    pwdRow->setSpacing(8);
+    registerPasswordInput_ = new QLineEdit(form);
+    registerPasswordInput_->setPlaceholderText(
+        QStringLiteral("至少 %1 位").arg(ts::UserService::kMinPasswordLength));
+    registerPasswordInput_->setEchoMode(QLineEdit::Password);
+    registerPasswordInput_->setMinimumHeight(38);
+    registerEyeBtn_ = createPasswordEye(registerPasswordInput_);
+    pwdRow->addWidget(registerPasswordInput_, 1);
+    pwdRow->addWidget(registerEyeBtn_);
+    layout->addLayout(pwdRow);
+    layout->addSpacing(6);
+
+    addFieldLabel(layout, QStringLiteral("确认口令"), form);
+    registerConfirmInput_ = new QLineEdit(form);
+    registerConfirmInput_->setPlaceholderText(QStringLiteral("再输入一次"));
+    registerConfirmInput_->setEchoMode(QLineEdit::Password);
+    registerConfirmInput_->setMinimumHeight(38);
+    layout->addWidget(registerConfirmInput_);
+
+    registerErrorLabel_ = makeErrorLabel(form);
+    layout->addWidget(registerErrorLabel_);
+    layout->addSpacing(10);
+
+    registerBtn_ = new QPushButton(QStringLiteral("注册并登录"), form);
+    registerBtn_->setMinimumHeight(44);
+    registerBtn_->setCursor(Qt::PointingHandCursor);
+    layout->addWidget(registerBtn_);
+
+    connect(registerNameInput_, &QLineEdit::textChanged, this, &AuthPage::updateRegisterHint);
+    connect(registerPasswordInput_, &QLineEdit::returnPressed, this,
+            [this]() { registerConfirmInput_->setFocus(); });
+    connect(registerConfirmInput_, &QLineEdit::returnPressed, this, &AuthPage::doRegister);
+    connect(registerBtn_, &QPushButton::clicked, this, &AuthPage::doRegister);
+    return form;
+}
+
+QPushButton* AuthPage::createPasswordEye(QLineEdit* passwordInput) {
+    auto* eye = new QPushButton(QStringLiteral("显示"));
+    eye->setProperty("role", QStringLiteral("secondary"));
+    eye->setCheckable(true);
+    eye->setCursor(Qt::PointingHandCursor);
+    eye->setFixedSize(60, 38);
+    eye->setStyleSheet(QStringLiteral(
+        "QPushButton { padding:0px; font-size:12px; font-weight:600; }"
+        "QPushButton:checked { background:#e0f2fe; color:#0369a1; border-color:#7dd3fc; }"));
+    connect(eye, &QPushButton::toggled, this, [eye, passwordInput](bool on) {
+        passwordInput->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+        eye->setText(on ? QStringLiteral("隐藏") : QStringLiteral("显示"));
+    });
+    return eye;
+}
+
+// ---------------------------------------------------------------------------
+// Tab 与状态同步
+// ---------------------------------------------------------------------------
+void AuthPage::switchTab(int index) {
+    if (forms_ == nullptr) return;
+    const int clamped = qBound(0, index, 1);
+    forms_->setCurrentIndex(clamped);
+    loginTabBtn_->setChecked(clamped == 0);
+    registerTabBtn_->setChecked(clamped == 1);
+    clearLoginError();
+    clearRegisterError();
+    if (clamped == 0) {
+        loginTabBtn_->setFocus();
+    } else {
+        registerNameInput_->setFocus();
+    }
+}
+
+void AuthPage::showLoginTab() { switchTab(0); }
+
+void AuthPage::showRegisterTab() { switchTab(1); }
+
+void AuthPage::setSkipText(const QString& text) {
+    if (skipBtn_ == nullptr) return;
+    skipBtn_->setText(text);
+    skipBtn_->setVisible(!text.isEmpty());
+}
+
+bool AuthPage::isLoggedIn() const { return session_ != nullptr && session_->isLoggedIn(); }
+
+void AuthPage::refresh() {
+    if (session_ == nullptr) return;
+
+    // 记住的用户名只在未登录时回填，避免覆盖掉正在输入的内容
+    if (loginNameInput_ != nullptr && !session_->isLoggedIn() &&
+        loginNameInput_->text().trimmed().isEmpty()) {
+        const QString remembered = session_->rememberedUserName();
+        if (!remembered.isEmpty()) {
+            loginNameInput_->setText(remembered);
+            if (rememberNameCheck_ != nullptr) rememberNameCheck_->setChecked(true);
+        }
+    }
+    if (loginPasswordInput_ != nullptr) loginPasswordInput_->clear();
+    if (registerPasswordInput_ != nullptr) registerPasswordInput_->clear();
+    if (registerConfirmInput_ != nullptr) registerConfirmInput_->clear();
+    clearLoginError();
+    clearRegisterError();
+    updateIdentityBanner();
+
+    if (remoteNote_ != nullptr) {
+        const bool remote = session_->isRemoteBacked();
+        remoteNote_->setVisible(remote);
+        if (remote) {
+            remoteNote_->setText(
+                QStringLiteral("账号由服务器托管：口令在服务端校验（PBKDF2），本地只保留画像快照。"));
+        }
+    }
+}
+
+void AuthPage::updateIdentityBanner() {
+    if (identityLabel_ == nullptr || session_ == nullptr) return;
+    const ts::UserRecord* me = session_->currentUser();
+    if (me != nullptr) {
+        const bool admin = me->role == ts::UserRole::kAdmin;
+        identityLabel_->setText(QStringLiteral("当前身份：%1%2 · uid=%3")
+                                    .arg(QString::fromStdString(me->name),
+                                         admin ? QStringLiteral("（管理员）") : QString())
+                                    .arg(me->uid));
+        identityLabel_->setStyleSheet(QStringLiteral(
+            "background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0;"
+            "border-radius:8px; padding:7px 10px; font-size:12px; font-weight:600;"));
+    } else {
+        identityLabel_->setText(
+            QStringLiteral("当前身份：游客 · 登录后可同步兴趣画像、收藏与足迹"));
+        identityLabel_->setStyleSheet(QStringLiteral(
+            "background:#f8fafc; color:#475569; border:1px solid #e2e8f0;"
+            "border-radius:8px; padding:7px 10px; font-size:12px;"));
+    }
+}
+
+void AuthPage::updateRegisterHint(const QString& text) {
+    if (registerHintLabel_ == nullptr || session_ == nullptr) return;
+    const QString name = text.trimmed();
+    if (name.isEmpty()) {
+        registerHintLabel_->setText(
+            QStringLiteral("首个注册的账号将自动成为管理员；口令至少 6 位。"));
+        registerHintLabel_->setStyleSheet(QStringLiteral("color:#64748b; font-size:11.5px;"));
+        return;
+    }
+    if (session_->service()->findByName(name.toStdString()) != nullptr) {
+        registerHintLabel_->setText(QStringLiteral("「%1」已被占用，换一个用户名").arg(name));
+        registerHintLabel_->setStyleSheet(QStringLiteral("color:#b91c1c; font-size:11.5px;"));
+    } else if (session_->service()->userCount() == 0) {
+        registerHintLabel_->setText(QStringLiteral("「%1」可用 · 它将成为系统首位管理员").arg(name));
+        registerHintLabel_->setStyleSheet(QStringLiteral("color:#1d4ed8; font-size:11.5px;"));
+    } else {
+        registerHintLabel_->setText(QStringLiteral("「%1」可用").arg(name));
+        registerHintLabel_->setStyleSheet(QStringLiteral("color:#047857; font-size:11.5px;"));
+    }
+}
+
+void AuthPage::clearFieldStyles() {
+    for (QLineEdit* field : {loginNameInput_, loginPasswordInput_, registerNameInput_,
+                             registerPasswordInput_, registerConfirmInput_}) {
+        if (field != nullptr) field->setStyleSheet(QString());
+    }
+}
+
+void AuthPage::showLoginError(const QString& text, QLineEdit* field) {
+    if (loginErrorLabel_ != nullptr) {
+        loginErrorLabel_->setText(text);
+        loginErrorLabel_->show();
+    }
+    if (field != nullptr) {
+        field->setStyleSheet(kFieldErrorStyle);
+        field->setFocus();
+        field->selectAll();
+    }
+}
+
+void AuthPage::clearLoginError() {
+    if (loginErrorLabel_ != nullptr) {
+        loginErrorLabel_->clear();
+        loginErrorLabel_->hide();
+    }
+}
+
+void AuthPage::showRegisterError(const QString& text, QLineEdit* field) {
+    if (registerErrorLabel_ != nullptr) {
+        registerErrorLabel_->setText(text);
+        registerErrorLabel_->show();
+    }
+    if (field != nullptr) {
+        field->setStyleSheet(kFieldErrorStyle);
+        field->setFocus();
+        field->selectAll();
+    }
+}
+
+void AuthPage::clearRegisterError() {
+    if (registerErrorLabel_ != nullptr) {
+        registerErrorLabel_->clear();
+        registerErrorLabel_->hide();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 提交
+// ---------------------------------------------------------------------------
+void AuthPage::doLogin() {
+    if (session_ == nullptr) return;
+    const QString name = loginNameInput_->text().trimmed();
+    clearFieldStyles();
+    clearLoginError();
+
+    if (name.isEmpty()) {
+        showLoginError(QStringLiteral("请输入用户名"), loginNameInput_);
+        return;
+    }
+    if (loginPasswordInput_->text().isEmpty()) {
+        showLoginError(QStringLiteral("请输入口令"), loginPasswordInput_);
+        return;
+    }
+
+    QString error;
+    int remaining = 0;
+    if (!session_->login(name, loginPasswordInput_->text(), &error, &remaining)) {
+        showLoginError(error, loginPasswordInput_);
+        loginPasswordInput_->clear();
+        loginPasswordInput_->setFocus();
+        return;
+    }
+
+    loginPasswordInput_->clear();
+    loginNameInput_->deselect();
+    if (rememberNameCheck_ != nullptr && !rememberNameCheck_->isChecked()) {
+        session_->forgetUserName();
+    }
+    updateIdentityBanner();
+    emit authenticated();
+}
+
+void AuthPage::doRegister() {
+    if (session_ == nullptr) return;
+    const QString name = registerNameInput_->text().trimmed();
+    const QString password = registerPasswordInput_->text();
+    const QString confirm = registerConfirmInput_->text();
+
+    // 只清红框，不调 showLoginError，否则会把焦点抢到用户名并全选
+    clearFieldStyles();
+    clearRegisterError();
+
+    if (name.isEmpty()) {
+        showRegisterError(QStringLiteral("请输入用户名"), registerNameInput_);
+        return;
+    }
+    if (password.size() < ts::UserService::kMinPasswordLength) {
+        showRegisterError(
+            QStringLiteral("口令至少 %1 位").arg(ts::UserService::kMinPasswordLength),
+            registerPasswordInput_);
+        return;
+    }
+    if (password != confirm) {
+        showRegisterError(QStringLiteral("两次输入的口令不一致"), registerConfirmInput_);
+        return;
+    }
+    if (session_->service()->findByName(name.toStdString()) != nullptr) {
+        showRegisterError(QStringLiteral("「%1」已被占用").arg(name), registerNameInput_);
+        return;
+    }
+
+    QString error;
+    const int uid = session_->registerAndLogin(name, password, &error);
+    if (uid < 0) {
+        showRegisterError(error, registerNameInput_);
+        return;
+    }
+
+    registerNameInput_->clear();
+    registerPasswordInput_->clear();
+    registerConfirmInput_->clear();
+    if (rememberNameCheck_ != nullptr && !rememberNameCheck_->isChecked()) {
+        session_->forgetUserName();
+    }
+    updateIdentityBanner();
+    emit authenticated();
+}
+
+bool AuthPage::loginWith(const QString& name, const QString& password) {
+    if (loginNameInput_ == nullptr || loginPasswordInput_ == nullptr) return false;
+    showLoginTab();
+    loginNameInput_->setText(name);
+    loginPasswordInput_->setText(password);
+    doLogin();
+    return isLoggedIn();
+}
+
+void AuthPage::focusLogin() {
+    switchTab(0);
+    if (loginNameInput_ != nullptr && loginNameInput_->text().trimmed().isEmpty()) {
+        loginNameInput_->setFocus();
+    } else if (loginPasswordInput_ != nullptr) {
+        loginPasswordInput_->setFocus();
+    }
+}
+
+}  // namespace travel::ui

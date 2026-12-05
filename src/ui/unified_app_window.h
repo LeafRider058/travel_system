@@ -13,6 +13,7 @@ class QLabel;
 namespace travel::ui {
 
 class AiChatWidget;
+class AuthPage;
 class DiaryMainWindow;
 class MemberBMainWindow;
 class PersonalCenterPage;
@@ -29,6 +30,11 @@ public:
     UserSession* userSession() const { return session_; }
     // 演示 / 验收用登录：委托成员 B 的完整登录流程（本地或服务器，均校验口令）
     bool loginForDemo(const QString& name, const QString& password);
+    // 显示 / 隐藏独立登录页（启动门与「去登录」都走这里）
+    void showAuthPage();
+    // 登录页初始标签切到注册（截图 / 验收用）
+    void showRegisterTab();
+    bool enterApp();
 
 private:
     void setupUi();
@@ -61,6 +67,9 @@ private:
     void updateNavSelection(int index);
 
     QStackedWidget* stack_ = nullptr;
+    // 顶层堆栈：0 = 独立登录页（启动门），1 = 主界面（侧栏 + 内容堆栈）
+    QStackedWidget* rootStack_ = nullptr;
+    AuthPage* authPage_ = nullptr;
     QList<QPushButton*> navButtons_;
 
     MemberBMainWindow* recommendPage_ = nullptr;

@@ -183,6 +183,8 @@ if(TS_BUILD_GUI)
             src/ui/member_b_main_window.h
             src/ui/user_session.cpp
             src/ui/user_session.h
+            src/ui/auth_page.cpp
+            src/ui/auth_page.h
             src/ui/personal_center_page.cpp
             src/ui/personal_center_page.h
             src/ui/nearby_map_widget.cpp

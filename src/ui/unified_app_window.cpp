@@ -18,6 +18,7 @@
 #include "personal_center_page.h"
 #include "services/user_service.h"
 #include "ui/diary_main_window.h"
+#include "auth_page.h"
 #include "user_session.h"
 
 namespace travel::ui {
@@ -25,6 +26,12 @@ namespace travel::ui {
 UnifiedAppWindow::UnifiedAppWindow(QWidget* parent) : QMainWindow(parent) {
     setupUi();
     switchToPage(0);
+    // switchToPage 会把顶层切到主界面（页面切换意味着"已经在应用里"），
+    // 但启动时若仍未登录，必须把独立登录页重新压回最前，否则启动门形同虚设。
+    if (rootStack_ != nullptr && (session_ == nullptr || !session_->isLoggedIn())) {
+        rootStack_->setCurrentIndex(0);
+        if (authPage_ != nullptr) authPage_->focusLogin();
+    }
 }
 
 void UnifiedAppWindow::setupUi() {
@@ -33,13 +40,23 @@ void UnifiedAppWindow::setupUi() {
     resize(1380, 850);
 
     auto* root = new QWidget(this);
-    auto* layout = new QHBoxLayout(root);
+    auto* rootLayout = new QVBoxLayout(root);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+
+    // 顶层堆栈：0 = 独立登录页（启动门），1 = 主界面。
+    // 登录页与主界面同级，未登录时整屏只有登录表单，不再让登录卡挤在账号页里。
+    rootStack_ = new QStackedWidget(root);
+    rootLayout->addWidget(rootStack_);
+
+    auto* body = new QWidget(rootStack_);
+    auto* layout = new QHBoxLayout(body);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
     layout->addWidget(createSidebar());
 
-    stack_ = new QStackedWidget(root);
+    stack_ = new QStackedWidget(body);
     stack_->setStyleSheet(QStringLiteral("QStackedWidget { background-color: #f4f7fb; }"));
 
     // 0: 首页概览
@@ -71,10 +88,8 @@ void UnifiedAppWindow::setupUi() {
     personalPage_->setCatalog(recommendPage_->catalogPtr());
     stack_->addWidget(personalPage_);
 
-    connect(personalPage_, &PersonalCenterPage::loginRequested, this, [this]() {
-        switchToPage(1);
-        if (recommendPage_ != nullptr) recommendPage_->showUserTab();
-    });
+    connect(personalPage_, &PersonalCenterPage::loginRequested, this,
+            [this]() { showAuthPage(); });
     connect(personalPage_, &PersonalCenterPage::openSpotRequested, this,
             [this](const QString& name) {
                 switchToPage(1);
@@ -84,6 +99,18 @@ void UnifiedAppWindow::setupUi() {
         connect(session_, &UserSession::currentUserChanged, this,
                 [this](int) { refreshAccountCard(); });
         connect(session_, &UserSession::usersChanged, this, [this]() { refreshAccountCard(); });
+    }
+
+    // 独立登录页：账号页的「去登录」、个人中心的未登录引导都切到这里
+    authPage_ = new AuthPage(session_, rootStack_);
+    authPage_->setSkipText(QStringLiteral("先逛逛（游客身份）"));
+    connect(authPage_, &AuthPage::authenticated, this, [this]() {
+        refreshAccountCard();
+        enterApp();
+    });
+    connect(authPage_, &AuthPage::skipRequested, this, [this]() { enterApp(); });
+    if (recommendPage_ != nullptr) {
+        recommendPage_->setAuthLauncher([this]() { showAuthPage(); });
     }
 
     // 跨模块丝滑联动：在「景点推荐与查询」点击「去地图导航」精准纠偏定位全部 459 个真实景点
@@ -112,8 +139,16 @@ void UnifiedAppWindow::setupUi() {
     });
 
     layout->addWidget(stack_, 1);
+
+    // 顺序决定索引：0 = 登录页，1 = 主界面
+    rootStack_->addWidget(authPage_);
+    rootStack_->addWidget(body);
+
     setCentralWidget(root);
     refreshAccountCard();
+
+    // 启动门：真正未登录时先看到登录页（--login 会在 main 里把界面切进主区）
+    rootStack_->setCurrentIndex(session_ != nullptr && session_->isLoggedIn() ? 1 : 0);
 }
 
 QWidget* UnifiedAppWindow::createSidebar() {
@@ -304,13 +339,48 @@ QWidget* UnifiedAppWindow::createAccountCard() {
     col->addWidget(accountHint_);
     row->addLayout(col, 1);
 
-    connect(card, &QPushButton::clicked, this, [this]() { switchToPage(5); });
+    connect(card, &QPushButton::clicked, this, [this]() {
+        // 游客态先引导去登录；已登录才进个人中心
+        if (session_ == nullptr || !session_->isLoggedIn()) {
+            showAuthPage();
+        } else {
+            switchToPage(5);
+        }
+    });
     return card;
 }
 
 bool UnifiedAppWindow::loginForDemo(const QString& name, const QString& password) {
-    if (recommendPage_ == nullptr) return false;
-    return recommendPage_->loginWithFeedback(name, password);
+    // 演示登录也走登录页表单：失败时行内红字与红框就是用户会看到的那个状态，
+    // 而不是绕过界面在后台默默失败。
+    if (authPage_ == nullptr) return false;
+    const bool ok = authPage_->loginWith(name, password);
+    if (ok) enterApp();
+    return ok;
+}
+
+void UnifiedAppWindow::showAuthPage() {
+    if (authPage_ == nullptr || rootStack_ == nullptr) return;
+    // 从主界面回去时按钮语义变成「返回」，启动时才是「先逛逛」
+    authPage_->setSkipText(QStringLiteral("返回主界面"));
+    authPage_->refresh();
+    rootStack_->setCurrentIndex(0);
+    authPage_->focusLogin();
+}
+
+void UnifiedAppWindow::showRegisterTab() {
+    if (authPage_ == nullptr || rootStack_ == nullptr) return;
+    // 只切换标签，不改「先逛逛」文案：启动时它就是启动门
+    rootStack_->setCurrentIndex(0);
+    authPage_->refresh();
+    authPage_->showRegisterTab();
+}
+
+bool UnifiedAppWindow::enterApp() {
+    if (rootStack_ == nullptr) return false;
+    rootStack_->setCurrentIndex(1);
+    refreshAccountCard();
+    return true;
 }
 
 void UnifiedAppWindow::refreshAccountCard() {
@@ -661,6 +731,8 @@ QWidget* UnifiedAppWindow::createHomePage() {
 
 void UnifiedAppWindow::switchToPage(int index) {
     if (!stack_ || index < 0 || index >= stack_->count()) return;
+    // 任何页面切换都意味着「在主界面里」，顺手把启动门收起来
+    if (rootStack_ != nullptr) rootStack_->setCurrentIndex(1);
     stack_->setCurrentIndex(index);
     updateNavSelection(index);
 }

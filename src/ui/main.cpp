@@ -81,6 +81,9 @@ int main(int argc, char** argv) {
     QCommandLineOption pageOption(QStringLiteral("page"),
                                   QStringLiteral("直达页面：主窗口 0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 AI / 5 个人中心；memberb 模式下为 Tab 序号"),
                                   QStringLiteral("index"));
+    QCommandLineOption authTabOption(QStringLiteral("auth"),
+                                     QStringLiteral("登录页初始标签：login（默认）或 register（截图/验收用）"),
+                                     QStringLiteral("tab"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
@@ -90,6 +93,7 @@ int main(int argc, char** argv) {
     parser.addOption(serverOption);
     parser.addOption(loginOption);
     parser.addOption(pageOption);
+    parser.addOption(authTabOption);
     parser.process(app);
 
     // 必须在任何窗口构造之前生效：窗口构造时就会探测服务器并拉取数据
@@ -200,8 +204,13 @@ int main(int argc, char** argv) {
         if (ok) unifiedWindow.switchToPage(page);
     }
     if (!loginUser.isEmpty()) {
-        // 走成员 B 的完整登录流程：本地模式校验摘要，服务器模式由服务端校验
+        // 走完整的登录校验：本地模式校验摘要，服务器模式由服务端校验。
+        // 失败时留在登录页并显示行内错误，不再额外切换页面（那会清掉错误状态）。
         unifiedWindow.loginForDemo(loginUser, loginPassword);
+    }
+    if (parser.isSet(authTabOption) &&
+        parser.value(authTabOption).compare(QStringLiteral("register"), Qt::CaseInsensitive) == 0) {
+        unifiedWindow.showRegisterTab();
     }
     if (parser.isSet(shotOption)) {
         // 截图不受物理屏幕尺寸限制：不真正上屏，但保留布局与绘制

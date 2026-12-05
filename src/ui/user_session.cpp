@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QSettings>
 
+#include "remote_store.h"
 #include "services/user_service.h"
 #include "storage/user_store.h"
 
@@ -16,6 +17,34 @@ constexpr const char* kSettingsApp = "ZhiYou";
 constexpr const char* kRememberNameKey = "login/lastUserName";
 
 QString toQt(const std::string& text) { return QString::fromStdString(text); }
+
+// 把服务端账号档案回灌为本地快照：登录后本地也要能离线看画像 / 收藏 / 足迹，
+// 推荐页的个性化排序同样依赖这份 UserService 数据。
+bool pullRemoteProfile(travel::net::RemoteStore* remote,
+                       ts::UserService* users,
+                       int uid,
+                       QString* error) {
+    if (remote == nullptr || users == nullptr) {
+        if (error != nullptr) *error = QStringLiteral("服务器通道未初始化");
+        return false;
+    }
+    travel::net::RemoteUserInfo info;
+    QString detailError;
+    if (!remote->fetchUser(uid, &info, &detailError)) {
+        if (error != nullptr) *error = detailError;
+        return false;
+    }
+    ts::ArrayList<std::string> tags;
+    for (const QString& tag : info.interests) tags.pushBack(tag.toStdString());
+    ts::ArrayList<int> favorites;
+    for (int poiUid : info.favorites) favorites.pushBack(poiUid);
+    ts::ArrayList<int> history;
+    for (int poiUid : info.history) history.pushBack(poiUid);
+    users->upsertProfile(info.uid, info.name.toStdString(), tags, favorites, history,
+                         info.role == QStringLiteral("admin") ? ts::UserRole::kAdmin
+                                                              : ts::UserRole::kUser);
+    return true;
+}
 
 }  // namespace
 
@@ -97,6 +126,42 @@ bool UserSession::login(const QString& name, const QString& password, QString* e
     }
 
     int uid = -1;
+    // 服务器优先：口令由服务端 PBKDF2 校验，成功后再把画像回灌本地做离线快照。
+    // 登录只有这一份实现 —— 独立登录页 / 账号页 / 演示脚本都走这里。
+    if (remoteBacked_ && remote_ != nullptr) {
+        int remoteUid = -1;
+        QString remoteError;
+        if (!remote_->login(user, password, &remoteUid, &remoteError)) {
+            bumpFailure(user);
+            const int left = remainingAttempts(user);
+            if (error != nullptr) {
+                QString msg = remoteError;
+                if (left > 0) {
+                    msg += QStringLiteral("（还可尝试 %1 次）").arg(left);
+                } else {
+                    msg += QStringLiteral("（已锁定 %1 秒）").arg(kLockSeconds);
+                }
+                *error = msg;
+            }
+            if (outRemaining != nullptr) *outRemaining = left;
+            return false;
+        }
+        QString pullError;
+        if (!pullRemoteProfile(remote_, users_, remoteUid, &pullError)) {
+            // 口令已通过，只是画像没拉下来：不改身份，避免出现"半登录"状态
+            if (error != nullptr) {
+                *error = QStringLiteral("登录成功，但读取画像失败：%1").arg(pullError);
+            }
+            if (outRemaining != nullptr) *outRemaining = kMaxAttempts;
+            return false;
+        }
+        clearFailure(user);
+        rememberUserName(user);
+        setCurrentUser(remoteUid, false);
+        if (outRemaining != nullptr) *outRemaining = kMaxAttempts;
+        return true;
+    }
+
     const ts::UserResult result =
         users_->login(user.toStdString(), password.toStdString(), &uid);
     if (result != ts::UserResult::Ok) {
@@ -123,17 +188,45 @@ bool UserSession::login(const QString& name, const QString& password, QString* e
 }
 
 int UserSession::registerAndLogin(const QString& name, const QString& password, QString* error) {
+    const QString user = name.trimmed();
+
+    // 服务器优先：账号建在服务端（任何客户端都能登录），本地只留画像快照
+    if (remoteBacked_ && remote_ != nullptr) {
+        if (users_->findByName(user.toStdString()) != nullptr) {
+            if (error != nullptr) *error = QStringLiteral("「%1」已被占用").arg(user);
+            return -1;
+        }
+        int remoteUid = -1;
+        QString remoteError;
+        if (!remote_->registerUser(user, password, &remoteUid, &remoteError)) {
+            if (error != nullptr) *error = remoteError;
+            return -1;
+        }
+        QString pullError;
+        if (!pullRemoteProfile(remote_, users_, remoteUid, &pullError)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("注册成功，但读取画像失败：%1").arg(pullError);
+            }
+            return -1;
+        }
+        clearFailure(user);
+        rememberUserName(user);
+        setCurrentUser(remoteUid, false);
+        emit usersChanged();
+        return remoteUid;
+    }
+
     int uid = -1;
     const ts::UserResult result =
-        users_->registerUser(name.trimmed().toStdString(), password.toStdString(), &uid);
+        users_->registerUser(user.toStdString(), password.toStdString(), &uid);
     if (result != ts::UserResult::Ok) {
         if (error != nullptr) *error = toQt(ts::userResultMessage(result));
         return -1;
     }
     // 新账号立刻落盘：注册完直接关窗口也不该丢
     persistQuietly();
-    clearFailure(name.trimmed());
-    rememberUserName(name.trimmed());
+    clearFailure(user);
+    rememberUserName(user);
     setCurrentUser(uid, false);
     emit usersChanged();
     return uid;

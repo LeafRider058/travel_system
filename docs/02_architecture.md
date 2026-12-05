@@ -50,6 +50,10 @@
 它同时是**本地 CSV 与服务器存储的切换点**：`setRemoteBacked(true)` 时账号表由服务端托管、
 本地改密与账号治理自动禁用。详见 `docs/07_recommend_query_detail.md` 的 5.5–5.9 与 `docs/10_server_storage.md`。
 
+登录 / 注册界面独立成 `src/ui/auth_page.{h,cpp}`，位于顶层 `QStackedWidget` 的 0 号页（主界面是 1 号页），
+未登录启动时先看到它；它不直接调用 `UserService`，只调 `UserSession::login / registerAndLogin`，
+因此本地摘要校验与服务器 PBKDF2 校验共用同一条路径（详见 `docs/07` 5.6）。
+
 ## 3. 关键数据结构设计
 
 ### 3.1 ArrayList&lt;T&gt;（`include/ds/array_list.h`）

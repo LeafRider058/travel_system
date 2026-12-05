@@ -17,6 +17,8 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 #include "common/poi_types.h"
 #include "core/poi_query.h"
 #include "core/recommend.h"
@@ -61,8 +63,10 @@ public:
     void showUserTab();
     // 按景点名直接展示查询详情（个人中心的收藏 / 足迹双击跳转）
     void focusSpotByName(const QString& name);
-    // 带界面反馈的登录：写入输入框后走完整的 onLogin 流程（行内报错也会显示）。
-    // 供演示脚本与自动化验收复用，避免绕过第 3 项做的即时反馈。
+    // 外壳把「去登录 / 注册」接到独立登录页；未设置时（--module=memberb 单模块运行）
+    // 同一份 AuthPage 会以模态对话框形式弹出，避免出现「无登录入口」的窗口。
+    void setAuthLauncher(std::function<void()> launcher) { authLauncher_ = std::move(launcher); }
+    // 演示 / 验收：直接走 UserSession 的完整登录（本地或服务器，均校验口令）
     bool loginWithFeedback(const QString& name, const QString& password);
 
 signals:
@@ -89,12 +93,12 @@ private slots:
     void onNearbyQuery();
 
     // Tab 4：多用户
-    void onRegister();
-    void onLogin();
     void onLogout();
     void onUserRowClicked(int row, int col);
     void onSaveInterests();
     void onSaveUsersToDisk();
+    // 「去登录 / 注册」：交给外壳切到独立登录页；单模块运行时退化为弹窗
+    void onAuthRequested();
 
 private:
     void setupUi();
@@ -114,7 +118,8 @@ private:
     void commitUserChange(int uid);
     void setInlineError(QLabel* label, QLineEdit* field, const QString& text);
     void clearInlineError(QLabel* label, QLineEdit* field);
-    void syncLoginFormFromSession();
+    // 右栏账号摘要卡（头像 / 名字 / 角色 / 计数）
+    void refreshAccountSummary();
     void refreshUserTable();
     void refreshUserBadge();
     void refreshNearbyPoiList();
@@ -216,26 +221,20 @@ private:
 
     // ---- Tab 4：多用户 ----
     UserSession* session_ = nullptr;
-    QGroupBox* loginBox_ = nullptr;
-    QGroupBox* registerBox_ = nullptr;
-    QLabel* loginIdentityLabel_ = nullptr;
+    std::function<void()> authLauncher_;  // 为空时「去登录」退化为弹窗
+    // 账号摘要卡：登录表单已抽成独立的 AuthPage，这里只留「我是谁 + 去登录」
+    QLabel* accountAvatarLabel_ = nullptr;
+    QLabel* accountNameLabel_ = nullptr;
+    QLabel* accountRoleLabel_ = nullptr;
+    QLabel* accountSummaryLabel_ = nullptr;
+    QPushButton* authButton_ = nullptr;
+    QPushButton* logoutButton_ = nullptr;
     QTableWidget* userTable_ = nullptr;
-    QLineEdit* registerNameInput_ = nullptr;
-    QLineEdit* registerPasswordInput_ = nullptr;
-    QLineEdit* registerConfirmInput_ = nullptr;
-    QLineEdit* loginNameInput_ = nullptr;
-    QLineEdit* loginPasswordInput_ = nullptr;
     QLineEdit* interestTagInput_ = nullptr;
     QListWidget* interestList_ = nullptr;
     QListWidget* favoriteList_ = nullptr;
     QListWidget* historyList_ = nullptr;
     QLabel* userStatusLabel_ = nullptr;
-    QLabel* loginErrorLabel_ = nullptr;
-    QLabel* registerErrorLabel_ = nullptr;
-    QLabel* registerHintLabel_ = nullptr;
-    QCheckBox* rememberNameCheck_ = nullptr;
-    QPushButton* loginEyeBtn_ = nullptr;
-    QPushButton* registerEyeBtn_ = nullptr;
 };
 
 }  // namespace travel::ui

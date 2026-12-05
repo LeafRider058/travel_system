@@ -237,6 +237,9 @@ cmake --build build
                                                  # 成员 B 依次驱动 4 个 Tab 并逐页截图
 ./build/bin/remote_check.exe --server=http://47.93.87.66:8710
                                                  # 服务器存储端到端自检（注册→画像→日记→回读）
+./build/bin/travel_system.exe                       # 启动即独立登录页（可「先逛逛」以游客身份进入）
+./build/bin/travel_system.exe --auth=register --shot reg.png   # 直接停在注册标签（验收截图用）
+./build/bin/travel_system.exe --login=xiaoyu:demo1234         # 走登录页表单登录（失败会显示行内红字）
 ./build/bin/travel_system.exe --page=5            # 直达个人中心（账号资料 / 画像 / 收藏足迹 / 用户管理）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=5 --shot pc.png
                                                  # 演示登录后截图（仍走完整口令校验）
