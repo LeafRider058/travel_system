@@ -126,7 +126,11 @@ travel_system/
 │   ├── 06_member_c_design_and_test.md# 日记 / 检索 / 压缩 / AIGC 设计与实测（成员 C）
 │   ├── 07_recommend_query_detail.md  # 推荐 / 查询 / 周边详细设计与算法对比（成员 B）
 │   ├── 09_env_and_issues.md          # 环境搭建与问题记录
-│   └── 10_server_storage.md          # 服务器存储：方案、表结构、部署、验证与回滚
+│   ├── 10_server_storage.md          # 服务器存储：方案、表结构、部署、验证与回滚
+│   ├── 11_vector_tiles.md            # 矢量瓦片地图：渲染、缩放与路线拟合
+│   ├── 12_splash_animation.md        # 开屏动画「AI 智算路网」设计与接入
+│   ├── 13_app_settings.md            # 设置页：开屏策略、界面缩放与快捷键
+│   └── 14_ui_redesign.md             # 界面视觉重设计：深海 → 极光主题与 token 体系
 ├── data/
 │   ├── README.md                     # 字段字典、数据来源与许可、复现与自检命令
 │   ├── raw/                          # 景点数据三阶段产物：SPARQL → 逐条富化 → 清洗后 CSV

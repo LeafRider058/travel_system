@@ -95,7 +95,8 @@ void UnifiedAppWindow::setupUi() {
     layout->addWidget(createSidebar());
 
     stack_ = new QStackedWidget(body);
-    stack_->setStyleSheet(QStringLiteral("QStackedWidget { background-color: #f4f7fb; }"));
+    stack_->setStyleSheet(QStringLiteral("QStackedWidget { background-color: %1; }")
+                              .arg(QString::fromUtf8(bg::kCanvas)));
 
     // 0: 首页概览
     stack_->addWidget(createHomePage());
@@ -192,34 +193,34 @@ void UnifiedAppWindow::setupUi() {
 }
 
 QWidget* UnifiedAppWindow::createSidebar() {
-    auto* sidebar = new QFrame(this);
+    // 侧栏用自绘底板：深海渐变 + 顶部极光 + 点阵，比一整块 #111c33 纯色耐看得多
+    auto* sidebar = new GradientPanel(GradientPanel::Surface::Sidebar, this);
     sidebar->setObjectName(QStringLiteral("Sidebar"));
     sidebar->setFixedWidth(236);
     sidebar->setStyleSheet(QStringLiteral(R"(
-        QFrame#Sidebar {
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                        stop:0 #0b1324, stop:0.55 #111c33, stop:1 #16223d);
-            border-right: 1px solid #1e293b;
-        }
         QPushButton[nav="true"] {
             background: transparent;
-            color: #cbd5e1;
+            color: #AFC0D6;
             text-align: left;
-            padding: 9px 12px;
+            padding: 9px 12px 9px 14px;
             border-radius: 10px;
             font-size: 13.5px;
             font-weight: 600;
-            border: 1px solid transparent;
+            border: none;
+            border-left: 3px solid transparent;
         }
         QPushButton[nav="true"]:hover {
-            background: rgba(255, 255, 255, 0.08);
-            color: #ffffff;
+            background: rgba(255, 255, 255, 0.07);
+            color: #FFFFFF;
+            border-left: 3px solid rgba(255, 255, 255, 0.22);
         }
         QPushButton[nav="true"][active="true"] {
             background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                        stop:0 #2563eb, stop:1 #0284c7);
-            color: #ffffff;
-            border: 1px solid rgba(147, 197, 253, 0.42);
+                                        stop:0 rgba(58, 108, 255, 0.34),
+                                        stop:1 rgba(58, 108, 255, 0.06));
+            color: #FFFFFF;
+            font-weight: 700;
+            border-left: 3px solid #5B8CFF;
         }
     )"));
 
@@ -259,9 +260,10 @@ QWidget* UnifiedAppWindow::createSidebar() {
     auto* brandTextCol = new QVBoxLayout();
     brandTextCol->setSpacing(1);
     auto* brandTitle = new QLabel(QStringLiteral("智游 · TravelAI"), navHost);
-    brandTitle->setStyleSheet(QStringLiteral("color:#ffffff; font-size:18px; font-weight:800;"));
+    brandTitle->setStyleSheet(QStringLiteral("color:#FFFFFF; font-size:18px; font-weight:800;"
+                                             "background:transparent;"));
     auto* brandSub = new QLabel(QStringLiteral("全流程智能出行平台"), navHost);
-    brandSub->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
+    brandSub->setStyleSheet(QStringLiteral("color:#7E93AE; font-size:11px; background:transparent;"));
     brandTextCol->addWidget(brandTitle);
     brandTextCol->addWidget(brandSub);
     brandRow->addLayout(brandTextCol);
@@ -271,12 +273,14 @@ QWidget* UnifiedAppWindow::createSidebar() {
     vbox2->addSpacing(6);
     auto* sep = new QFrame(navHost);
     sep->setFrameShape(QFrame::HLine);
-    sep->setStyleSheet(QStringLiteral("background-color: rgba(148, 163, 184, 0.22); max-height: 1px;"));
+    sep->setStyleSheet(QStringLiteral("background-color: rgba(255, 255, 255, 0.08); max-height: 1px;"
+                                      "border: none;"));
     vbox2->addWidget(sep);
     vbox2->addSpacing(6);
 
     auto* sectionLabel = new QLabel(QStringLiteral("核心模块"), navHost);
-    sectionLabel->setStyleSheet(QStringLiteral("color:#64748b; font-size:11px; font-weight:700; padding-left:6px;"));
+    sectionLabel->setStyleSheet(QStringLiteral("color:#677C99; font-size:10.5px; font-weight:700;"
+                                               "padding-left: 6px; background: transparent;"));
     vbox2->addWidget(sectionLabel);
 
     struct NavItem {
@@ -324,16 +328,18 @@ QWidget* UnifiedAppWindow::createSidebar() {
     auto* infoCard = new QFrame(bottomBox);
     infoCard->setObjectName(QStringLiteral("SidebarInfoCard"));
     infoCard->setStyleSheet(QStringLiteral(
-        "QFrame#SidebarInfoCard { background: rgba(255, 255, 255, 0.05);"
-        "border: 1px solid rgba(148, 163, 184, 0.20); border-radius: 11px; }"));
+        "QFrame#SidebarInfoCard { background: rgba(255, 255, 255, 0.045);"
+        "border: 1px solid rgba(255, 255, 255, 0.075); border-radius: 12px; }"));
     auto* infoLayout = new QVBoxLayout(infoCard);
-    infoLayout->setContentsMargins(13, 9, 13, 9);
+    infoLayout->setContentsMargins(13, 9, 13, 10);
     infoLayout->setSpacing(3);
     auto* infoTitle = new QLabel(QStringLiteral("● 在线地图与 AI 引擎就绪"), infoCard);
-    infoTitle->setStyleSheet(QStringLiteral("color:#34d399; font-size:11px; font-weight:700; border:none; background:transparent;"));
+    infoTitle->setStyleSheet(QStringLiteral("color:#3DDC97; font-size:10.5px; font-weight:700;"
+                                            "border:none; background:transparent;"));
     auto* infoDesc = new QLabel(QStringLiteral("C++17 · Qt 6 · 全自研算法"), infoCard);
     infoDesc->setWordWrap(true);
-    infoDesc->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px; border:none; background:transparent;"));
+    infoDesc->setStyleSheet(QStringLiteral("color:#6E84A1; font-size:10.5px; border:none;"
+                                           "background:transparent;"));
     infoLayout->addWidget(infoTitle);
     infoLayout->addWidget(infoDesc);
 
@@ -353,10 +359,10 @@ QWidget* UnifiedAppWindow::createAccountCard() {
     card->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     card->setToolTip(QStringLiteral("打开个人中心：查看资料、兴趣画像、收藏足迹与用户管理"));
     card->setStyleSheet(QStringLiteral(
-        "QPushButton#SidebarAccountCard { background: rgba(255,255,255,0.07);"
-        "border:1px solid rgba(148,163,184,0.24); border-radius:11px; text-align:left; padding:0; }"
-        "QPushButton#SidebarAccountCard:hover { background: rgba(255,255,255,0.14);"
-        "border-color: rgba(147,197,253,0.55); }"));
+        "QPushButton#SidebarAccountCard { background: rgba(255,255,255,0.055);"
+        "border: 1px solid rgba(255,255,255,0.075); border-radius: 12px; text-align:left; padding:0; }"
+        "QPushButton#SidebarAccountCard:hover { background: rgba(255,255,255,0.11);"
+        "border-color: rgba(91,140,255,0.60); }"));
 
     auto* row = new QHBoxLayout(card);
     row->setContentsMargins(10, 8, 10, 8);
@@ -371,10 +377,10 @@ QWidget* UnifiedAppWindow::createAccountCard() {
     col->setSpacing(1);
     accountName_ = new QLabel(QStringLiteral("游客（未登录）"), card);
     accountName_->setStyleSheet(QStringLiteral(
-        "color:#e2e8f0; font-size:12.5px; font-weight:700; border:none; background:transparent;"));
+        "color:#F2F6FC; font-size:12.5px; font-weight:700; border:none; background:transparent;"));
     accountHint_ = new QLabel(QStringLiteral("点击登录 / 注册"), card);
     accountHint_->setStyleSheet(QStringLiteral(
-        "color:#94a3b8; font-size:10.5px; border:none; background:transparent;"));
+        "color:#7E93AE; font-size:10.5px; border:none; background:transparent;"));
     col->addWidget(accountName_);
     col->addWidget(accountHint_);
     row->addLayout(col, 1);
@@ -448,14 +454,14 @@ void UnifiedAppWindow::refreshAccountCard() {
         accountHint_->setText(admin ? QStringLiteral("管理员 · 个人中心")
                                     : QStringLiteral("普通用户 · 个人中心"));
         accountHint_->setStyleSheet(
-            admin ? QStringLiteral("color:#c4b5fd; font-size:10.5px; border:none; background:transparent;")
-                  : QStringLiteral("color:#94a3b8; font-size:10.5px; border:none; background:transparent;"));
+            admin ? QStringLiteral("color:#A78BFA; font-size:10.5px; font-weight:700; border:none; background:transparent;")
+                  : QStringLiteral("color:#7E93AE; font-size:10.5px; border:none; background:transparent;"));
     } else {
         accountAvatar_->setPixmap(makeUserAvatarPixmap(QString(), 38, 0));
         accountName_->setText(QStringLiteral("游客（未登录）"));
         accountHint_->setText(QStringLiteral("点击登录 / 注册"));
         accountHint_->setStyleSheet(QStringLiteral(
-            "color:#94a3b8; font-size:10.5px; border:none; background:transparent;"));
+            "color:#7E93AE; font-size:10.5px; border:none; background:transparent;"));
     }
 }
 
@@ -463,28 +469,45 @@ QWidget* UnifiedAppWindow::createMetricCard(const QString& value,
                                             const QString& title,
                                             const QString& subtitle,
                                             const QString& accentColor) {
+    // 指标卡：不再用「顶部 3px 彩色条」——那是后台模板的记认特征。
+    // 改成「一颗彩色圆点 + 深墨色大数字」，颜色只做点缀，卡片靠描边和投影浮起来。
     auto* card = new QFrame();
     card->setObjectName(QStringLiteral("MetricCard"));
     card->setStyleSheet(QStringLiteral(
-        "QFrame#MetricCard { background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid %1; border-radius:12px; }"
-        "QFrame#MetricCard:hover { border:1px solid #93c5fd; border-top:3px solid %1; }").arg(accentColor));
-    applyCardShadow(card, 16, 3, 14);
+        "QFrame#MetricCard { background:#FFFFFF; border:1px solid %1; border-radius:15px; }"
+        "QFrame#MetricCard:hover { border:1px solid #C9D8F3; }")
+                            .arg(QString::fromUtf8(line::kHair)));
+    applySoftShadow(card);
 
     auto* layout = new QVBoxLayout(card);
-    layout->setContentsMargins(18, 14, 18, 14);
-    layout->setSpacing(4);
+    layout->setContentsMargins(18, 15, 18, 16);
+    layout->setSpacing(5);
+
+    auto* headRow = new QHBoxLayout();
+    headRow->setSpacing(7);
+    auto* dot = new QLabel(card);
+    dot->setFixedSize(7, 7);
+    dot->setStyleSheet(QStringLiteral("background:%1; border-radius:3px;").arg(accentColor));
+    auto* titleLbl = new QLabel(title, card);
+    titleLbl->setStyleSheet(QStringLiteral("font-size:12px; font-weight:700; color:%1;"
+                                           "border:none; background:transparent;")
+                                .arg(QString::fromUtf8(ink::kMuted)));
+    headRow->addWidget(dot);
+    headRow->addWidget(titleLbl);
+    headRow->addStretch(1);
 
     auto* valLbl = new QLabel(value, card);
-    valLbl->setStyleSheet(
-        QStringLiteral("font-size:22px; font-weight:800; color:%1; border:none; background:transparent;").arg(accentColor));
-    auto* titleLbl = new QLabel(title, card);
-    titleLbl->setStyleSheet(QStringLiteral("font-size:14px; font-weight:700; color:#0f172a; border:none; background:transparent;"));
+    valLbl->setStyleSheet(QStringLiteral("font-size:23px; font-weight:800; color:%1;"
+                                         "border:none; background:transparent;")
+                              .arg(QString::fromUtf8(ink::kTitle)));
     auto* subLbl = new QLabel(subtitle, card);
-    subLbl->setStyleSheet(QStringLiteral("font-size:12px; color:#64748b; border:none; background:transparent;"));
+    subLbl->setStyleSheet(QStringLiteral("font-size:11.5px; color:%1; border:none;"
+                                         "background:transparent;")
+                              .arg(QString::fromUtf8(ink::kFaint)));
     subLbl->setWordWrap(true);
 
+    layout->addLayout(headRow);
     layout->addWidget(valLbl);
-    layout->addWidget(titleLbl);
     layout->addWidget(subLbl);
     return card;
 }
@@ -501,9 +524,10 @@ QWidget* UnifiedAppWindow::createJourneyCard(const QString& stepBadge,
     auto* card = new QFrame();
     card->setObjectName(QStringLiteral("JourneyCard"));
     card->setStyleSheet(QStringLiteral(
-        "QFrame#JourneyCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:14px; }"
-        "QFrame#JourneyCard:hover { border:1px solid #93c5fd; }"));
-    applyCardShadow(card, 18, 4, 15);
+        "QFrame#JourneyCard { background:#FFFFFF; border:1px solid %1; border-radius:16px; }"
+        "QFrame#JourneyCard:hover { border:1px solid #C9D8F3; }")
+                            .arg(QString::fromUtf8(line::kHair)));
+    applySoftShadow(card);
 
     auto* layout = new QVBoxLayout(card);
     layout->setContentsMargins(20, 18, 20, 18);
@@ -511,19 +535,20 @@ QWidget* UnifiedAppWindow::createJourneyCard(const QString& stepBadge,
 
     auto* badge = new QLabel(stepBadge, card);
     badge->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    badge->setStyleSheet(
-        QStringLiteral("background:%1; color:%2; padding:4px 12px; border-radius:10px;"
-                       "font-size:11px; font-weight:700; border:none;")
-            .arg(badgeBg, badgeFg));
+    styleChip(badge, badgeFg, badgeBg);
     layout->addWidget(badge);
 
     auto* titleLbl = new QLabel(title, card);
-    titleLbl->setStyleSheet(QStringLiteral("font-size:16px; font-weight:800; color:#0f172a; border:none; background:transparent;"));
+    titleLbl->setStyleSheet(QStringLiteral("font-size:16px; font-weight:800; color:%1;"
+                                           "border:none; background:transparent;")
+                                .arg(QString::fromUtf8(ink::kTitle)));
     layout->addWidget(titleLbl);
 
     auto* descLbl = new QLabel(desc, card);
     descLbl->setWordWrap(true);
-    descLbl->setStyleSheet(QStringLiteral("font-size:12.5px; color:#475569; border:none; background:transparent;"));
+    descLbl->setStyleSheet(QStringLiteral("font-size:12.5px; color:%1; border:none;"
+                                          "background:transparent;")
+                               .arg(QString::fromUtf8(ink::kMuted)));
     layout->addWidget(descLbl, 1);
 
     auto* btn = new QPushButton(ctaText, card);
@@ -554,31 +579,40 @@ QWidget* UnifiedAppWindow::createQuickSpotCard(const QString& name,
     btn->setObjectName(QStringLiteral("QuickSpotBtn"));
     btn->setCursor(Qt::PointingHandCursor);
     btn->setFixedHeight(74);
+    // 去掉左侧 4px 彩条，改成统一的发丝描边 + 悬停变亮，颜色只留在评分与箭头
     btn->setStyleSheet(QStringLiteral(
-        "QPushButton#QuickSpotBtn { background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid %1;"
-        "border-radius:11px; text-align:left; padding:0px; min-height:74px; }"
-        "QPushButton#QuickSpotBtn:hover { background:#f8fbff; border:1px solid #93c5fd; border-left:4px solid %1; }")
-                           .arg(accentColor));
-    applyCardShadow(btn, 12, 2, 12);
+        "QPushButton#QuickSpotBtn { background:#FFFFFF; border:1px solid %1;"
+        "border-radius:13px; text-align:left; padding:0px; min-height:74px; }"
+        "QPushButton#QuickSpotBtn:hover { background:#FBFDFF; border:1px solid #C4D5F4; }")
+                           .arg(QString::fromUtf8(line::kHair)));
+    applySoftShadow(btn);
 
     auto* vbox = new QVBoxLayout(btn);
-    vbox->setContentsMargins(14, 10, 14, 10);
+    vbox->setContentsMargins(15, 11, 15, 11);
     vbox->setSpacing(4);
 
     auto* topRow = new QHBoxLayout();
     auto* nameLbl = new QLabel(name, btn);
-    nameLbl->setStyleSheet(QStringLiteral("font-size:14px; font-weight:800; color:#0f172a;"));
+    nameLbl->setStyleSheet(QStringLiteral("font-size:14px; font-weight:800; color:%1;"
+                                          "border:none; background:transparent;")
+                               .arg(QString::fromUtf8(ink::kTitle)));
     auto* ratingLbl = new QLabel(rating, btn);
-    ratingLbl->setStyleSheet(QStringLiteral("font-size:12px; font-weight:700; color:#d97706;"));
+    ratingLbl->setStyleSheet(QStringLiteral("font-size:12px; font-weight:700; color:%1;"
+                                            "border:none; background:transparent;")
+                                 .arg(QString::fromUtf8(brand::kSand)));
     topRow->addWidget(nameLbl);
     topRow->addStretch();
     topRow->addWidget(ratingLbl);
 
     auto* botRow = new QHBoxLayout();
     auto* cityLbl = new QLabel(city + QStringLiteral(" · ") + tag, btn);
-    cityLbl->setStyleSheet(QStringLiteral("font-size:12px; color:#64748b;"));
+    cityLbl->setStyleSheet(QStringLiteral("font-size:12px; color:%1; border:none;"
+                                          "background:transparent;")
+                               .arg(QString::fromUtf8(ink::kMuted)));
     auto* goLbl = new QLabel(QStringLiteral("实景定位 →"), btn);
-    goLbl->setStyleSheet(QStringLiteral("font-size:11.5px; font-weight:700; color:%1;").arg(accentColor));
+    goLbl->setStyleSheet(QStringLiteral("font-size:11.5px; font-weight:700; color:%1;"
+                                        "border:none; background:transparent;")
+                             .arg(accentColor));
     botRow->addWidget(cityLbl);
     botRow->addStretch();
     botRow->addWidget(goLbl);
@@ -602,37 +636,32 @@ QWidget* UnifiedAppWindow::createHomePage() {
 
     auto* container = new QWidget();
     container->setObjectName(QStringLiteral("HomeContainer"));
-    container->setStyleSheet(QStringLiteral("QWidget#HomeContainer { background-color: #f4f7fb; }"));
+    container->setStyleSheet(QStringLiteral("QWidget#HomeContainer { background-color: %1; }")
+                                .arg(QString::fromUtf8(bg::kCanvas)));
     auto* root = new QVBoxLayout(container);
     root->setContentsMargins(26, 22, 26, 24);
     root->setSpacing(18);
 
-    // 1. 旗舰 Hero 横幅（海洋蓝渐变 + 立体阴影 + 清晰大按钮）
-    auto* hero = new QFrame(container);
+    // 1. 旗舰 Hero 横幅：深海渐变 + 双色极光 + 点阵 + 右侧航线母题（与开屏同一套语言）
+    auto* hero = new GradientPanel(GradientPanel::Surface::Hero, container);
     hero->setObjectName(QStringLiteral("HeroCard"));
-    hero->setStyleSheet(QStringLiteral(R"(
-        QFrame#HeroCard {
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                        stop:0 #0f172a, stop:0.42 #1d4ed8, stop:1 #0284c7);
-            border-radius: 16px;
-            border: 1px solid rgba(147, 197, 253, 0.25);
-        }
-    )"));
-    applyCardShadow(hero, 24, 6, 32);
+    applyCardShadow(hero, 30, 10, 38);
 
     auto* heroLayout = new QVBoxLayout(hero);
-    heroLayout->setContentsMargins(28, 24, 28, 24);
+    heroLayout->setContentsMargins(30, 26, 30, 26);
     heroLayout->setSpacing(10);
 
     auto* heroTag = new QLabel(QStringLiteral("✦ 全流程智能出行助手 · 高德实景地图 + 真实大模型 AIGC"), hero);
     heroTag->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     heroTag->setStyleSheet(QStringLiteral(
-        "background: rgba(255,255,255,0.16); color:#e0f2fe; padding:5px 13px;"
-        "border-radius:11px; font-size:12px; font-weight:600; border:1px solid rgba(255,255,255,0.22);"));
+        "background: rgba(255,255,255,0.10); color:#CFE4F8; padding:5px 13px;"
+        "border-radius:999px; font-size:11.5px; font-weight:600;"
+        "border:1px solid rgba(255,255,255,0.16);"));
     heroLayout->addWidget(heroTag);
 
     auto* heroTitle = new QLabel(QStringLiteral("开启你的下一段个性化旅程"), hero);
-    heroTitle->setStyleSheet(QStringLiteral("color:#ffffff; font-size:27px; font-weight:800; border:none; background:transparent;"));
+    heroTitle->setStyleSheet(QStringLiteral("color:#FFFFFF; font-size:28px; font-weight:800;"
+                                            "border:none; background:transparent;"));
     heroLayout->addWidget(heroTitle);
 
     auto* heroSub = new QLabel(
@@ -640,26 +669,39 @@ QWidget* UnifiedAppWindow::createHomePage() {
                        "30 篇真实深度游记与 4 大云端真视频 / 2.5D 物理动效 AI 影院，核心算法全自研。"),
         hero);
     heroSub->setWordWrap(true);
-    heroSub->setStyleSheet(QStringLiteral("color:#dbeafe; font-size:13.5px; border:none; background:transparent;"));
+    heroSub->setStyleSheet(QStringLiteral("color: rgba(226,238,252,0.86); font-size:13px;"
+                                          "border:none; background:transparent;"));
     heroLayout->addWidget(heroSub);
 
     auto* heroBtns = new QHBoxLayout();
-    heroBtns->setSpacing(12);
+    heroBtns->setSpacing(10);
 
     auto* startRecBtn = new QPushButton(QStringLiteral("发现热门景点"), hero);
     startRecBtn->setCursor(Qt::PointingHandCursor);
     startRecBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:#ffffff; color:#1d4ed8; border:none; border-radius:9px;"
-        "padding:10px 22px; font-size:13.5px; font-weight:700; }"
-        "QPushButton:hover { background:#eff6ff; }"));
+        "QPushButton { background:#FFFFFF; color:%1; border:none; border-radius:10px;"
+        "padding:10px 22px; font-size:13px; font-weight:700; }"
+        "QPushButton:hover { background:#EAF1FF; }"
+        "QPushButton:pressed { background:#DCE7FF; }")
+                                   .arg(QString::fromUtf8(brand::kDeep)));
     connect(startRecBtn, &QPushButton::clicked, this, [this]() { switchToPage(1); });
 
-    auto* startDemoBtn = new QPushButton(QStringLiteral("高德实景路网演示"), hero);
-    startDemoBtn->setCursor(Qt::PointingHandCursor);
-    startDemoBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:rgba(255,255,255,0.16); color:#ffffff; border:1px solid rgba(255,255,255,0.42);"
-        "border-radius:9px; padding:10px 22px; font-size:13.5px; font-weight:700; }"
-        "QPushButton:hover { background:rgba(255,255,255,0.26); }"));
+    // 三个次要动作统一成「玻璃按钮」：同一套材质，只靠文字区分，
+    // 比原来白/紫/绿三种半透明色块安静得多，也不会抢主按钮的视觉重心
+    auto makeGlassButton = [hero](const QString& text) {
+        auto* btn = new QPushButton(text, hero);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { background: rgba(255,255,255,0.10); color:#F2F7FF;"
+            "border:1px solid rgba(255,255,255,0.22); border-radius:10px;"
+            "padding:10px 20px; font-size:13px; font-weight:600; }"
+            "QPushButton:hover { background: rgba(255,255,255,0.18);"
+            "border-color: rgba(255,255,255,0.36); }"
+            "QPushButton:pressed { background: rgba(255,255,255,0.08); }"));
+        return btn;
+    };
+
+    auto* startDemoBtn = makeGlassButton(QStringLiteral("高德实景路网演示"));
     connect(startDemoBtn, &QPushButton::clicked, this, [this]() {
         switchToPage(2);
         if (routePage_) {
@@ -667,12 +709,7 @@ QWidget* UnifiedAppWindow::createHomePage() {
         }
     });
 
-    auto* startAigcBtn = new QPushButton(QStringLiteral("体验 AI 旅游动画"), hero);
-    startAigcBtn->setCursor(Qt::PointingHandCursor);
-    startAigcBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:rgba(139,92,246,0.42); color:#ffffff; border:1px solid rgba(216,180,254,0.55);"
-        "border-radius:9px; padding:10px 22px; font-size:13.5px; font-weight:700; }"
-        "QPushButton:hover { background:rgba(139,92,246,0.62); }"));
+    auto* startAigcBtn = makeGlassButton(QStringLiteral("体验 AI 旅游动画"));
     connect(startAigcBtn, &QPushButton::clicked, this, [this]() {
         switchToPage(3);
         if (diaryPage_) {
@@ -680,12 +717,7 @@ QWidget* UnifiedAppWindow::createHomePage() {
         }
     });
 
-    auto* startChatBtn = new QPushButton(QStringLiteral("AI 全模型对话规划"), hero);
-    startChatBtn->setCursor(Qt::PointingHandCursor);
-    startChatBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:rgba(16,185,129,0.38); color:#ffffff; border:1px solid rgba(110,231,183,0.55);"
-        "border-radius:9px; padding:10px 22px; font-size:13.5px; font-weight:700; }"
-        "QPushButton:hover { background:rgba(16,185,129,0.58); }"));
+    auto* startChatBtn = makeGlassButton(QStringLiteral("AI 全模型对话规划"));
     connect(startChatBtn, &QPushButton::clicked, this, [this]() { switchToPage(4); });
 
     heroBtns->addWidget(startRecBtn);
@@ -703,24 +735,25 @@ QWidget* UnifiedAppWindow::createHomePage() {
     metricsRow->addWidget(createMetricCard(QStringLiteral("459 景点"),
                                            QStringLiteral("12 大标准化精准分类"),
                                            QStringLiteral("WGS-84→GCJ-02 米级纠偏 + 最小堆 Top-K 推荐"),
-                                           QStringLiteral("#2563eb")));
+                                           QStringLiteral("#2A5BF7")));
     metricsRow->addWidget(createMetricCard(QStringLiteral("高德实景"),
                                            QStringLiteral("平面图 / 卫星图切换"),
                                            QStringLiteral("纯路网骨架实时提取 · 动态拥挤度混合寻路"),
-                                           QStringLiteral("#059669")));
+                                           QStringLiteral("#0E9F6E")));
     metricsRow->addWidget(createMetricCard(QStringLiteral("真 AI 影院"),
                                            QStringLiteral("云端真视频 + 2.5D 动效"),
                                            QStringLiteral("智谱 CogVideoX / 万相 / 豆包真视频 · 30fps 物理动效"),
-                                           QStringLiteral("#7c3aed")));
+                                           QStringLiteral("#7C3AED")));
     metricsRow->addWidget(createMetricCard(QStringLiteral("30 篇实评"),
                                            QStringLiteral("深度游记与无损压缩"),
                                            QStringLiteral("Huffman / LZ77 持久化 + 倒排索引极速检索"),
-                                           QStringLiteral("#d97706")));
+                                           QStringLiteral("#E08A0B")));
     root->addLayout(metricsRow);
 
     // 3. 三阶段旅程引导卡片
     auto* secTitle = new QLabel(QStringLiteral("三步畅游 · 核心功能模块"), container);
-    secTitle->setStyleSheet(QStringLiteral("font-size:16px; font-weight:800; color:#0f172a; margin-top:2px;"));
+    secTitle->setStyleSheet(QStringLiteral("font-size:15.5px; font-weight:800; color:%1; margin-top:2px;")
+                              .arg(QString::fromUtf8(ink::kTitle)));
     root->addWidget(secTitle);
 
     auto* cardsRow = new QHBoxLayout();
@@ -731,7 +764,7 @@ QWidget* UnifiedAppWindow::createHomePage() {
         QStringLiteral("按热度、评分与个人兴趣智能推荐 Top-K 目的地；支持前缀补全与多关键字组合检索，"
                        "双击任意景点即可直达高德实景地图，并支持按真实图距离查找周边设施。"),
         QStringLiteral("进入推荐与查询 →"),
-        QStringLiteral("#dbeafe"), QStringLiteral("#1d4ed8"), QString(), 1));
+        QStringLiteral("#EBF1FF"), QStringLiteral("#1B41D6"), QString(), 1));
 
     cardsRow->addWidget(createJourneyCard(
         QStringLiteral("STEP 2 · 旅游中"),
@@ -739,7 +772,7 @@ QWidget* UnifiedAppWindow::createHomePage() {
         QStringLiteral("内置高德高清平面图与卫星图自由切换，从纯路网图层自动提取 100% 贴合实地街道的道路骨架；"
                        "支持实时拥挤度调节、混合交通寻路与多点最优回路规划。"),
         QStringLiteral("进入实景地图导航 →"),
-        QStringLiteral("#d1fae5"), QStringLiteral("#047857"), QStringLiteral("accent"), 2, true));
+        QStringLiteral("#E7F8F1"), QStringLiteral("#0E9F6E"), QStringLiteral("accent"), 2, true));
 
     cardsRow->addWidget(createJourneyCard(
         QStringLiteral("STEP 3 · 旅游后"),
@@ -747,12 +780,13 @@ QWidget* UnifiedAppWindow::createHomePage() {
         QStringLiteral("阅读 30 篇覆盖全国热门城市的深度游记与游客避坑实评，分类筛选一目了然；"
                        "支持 4 大云端真视频 MP4 内置播放及 30fps 2.5D 实景动态天气电影。"),
         QStringLiteral("进入游记与 AI 影院 →"),
-        QStringLiteral("#ede9fe"), QStringLiteral("#6d28d9"), QStringLiteral("purple"), 3));
+        QStringLiteral("#F3ECFE"), QStringLiteral("#7C3AED"), QStringLiteral("purple"), 3));
     root->addLayout(cardsRow);
 
     // 4. 精选热门目的地 · 一键直达高德实景地图
     auto* spotTitle = new QLabel(QStringLiteral("精选实景地标 · 一键直达高德精准定位"), container);
-    spotTitle->setStyleSheet(QStringLiteral("font-size:16px; font-weight:800; color:#0f172a; margin-top:2px;"));
+    spotTitle->setStyleSheet(QStringLiteral("font-size:15.5px; font-weight:800; color:%1; margin-top:2px;")
+                              .arg(QString::fromUtf8(ink::kTitle)));
     root->addWidget(spotTitle);
 
     auto* spotGrid = new QGridLayout();

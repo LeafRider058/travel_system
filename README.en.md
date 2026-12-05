@@ -128,7 +128,11 @@ travel_system/
 │   ├── 06_member_c_design_and_test.md# diary / search / compression / AIGC design (member C)
 │   ├── 07_recommend_query_detail.md  # recommendation / search / nearby design (member B)
 │   ├── 09_env_and_issues.md          # environment setup and issue log
-│   └── 10_server_storage.md          # server storage: design, schema, deploy, verify, rollback
+│   ├── 10_server_storage.md          # server storage: design, schema, deploy, verify, rollback
+│   ├── 11_vector_tiles.md            # vector-tile map: rendering, zoom, route fitting
+│   ├── 12_splash_animation.md        # splash animation "AI Route Network": design and integration
+│   ├── 13_app_settings.md            # settings page: splash policy, UI scale, shortcuts
+│   └── 14_ui_redesign.md             # UI redesign: deep-sea → aurora theme and token system
 ├── data/
 │   ├── README.md                     # field dictionary, provenance, coverage, reproduction
 │   ├── raw/                          # three-stage attraction pipeline: SPARQL → enrich → CSV

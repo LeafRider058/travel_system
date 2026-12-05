@@ -49,7 +49,9 @@ QWidget* makeSellingPoint(const QString& title, const QString& desc, QWidget* pa
 
     auto* dot = new QLabel(box);
     dot->setFixedSize(8, 8);
-    dot->setStyleSheet(QStringLiteral("background:#38bdf8; border-radius:4px;"));
+    dot->setStyleSheet(QStringLiteral(
+        "background: qradialgradient(cx:0.5, cy:0.5, radius:0.9,"
+        "stop:0 #7DD3FC, stop:1 #0BA5C7); border-radius:4px;"));
     auto* dotWrap = new QVBoxLayout();
     dotWrap->setContentsMargins(0, 6, 0, 0);
     dotWrap->addWidget(dot);
@@ -60,11 +62,11 @@ QWidget* makeSellingPoint(const QString& title, const QString& desc, QWidget* pa
     col->setSpacing(2);
     auto* titleLabel = new QLabel(title, box);
     titleLabel->setStyleSheet(
-        QStringLiteral("color:#e2e8f0; font-size:13px; font-weight:700; background:transparent;"));
+        QStringLiteral("color:#E9F0FA; font-size:13px; font-weight:700; background:transparent;"));
     auto* descLabel = new QLabel(desc, box);
     descLabel->setWordWrap(true);
     descLabel->setStyleSheet(
-        QStringLiteral("color:#94a3b8; font-size:11.5px; background:transparent;"));
+        QStringLiteral("color:#7E93AE; font-size:11.5px; background:transparent;"));
     col->addWidget(titleLabel);
     col->addWidget(descLabel);
     row->addLayout(col, 1);
@@ -75,7 +77,8 @@ QWidget* makeSellingPoint(const QString& title, const QString& desc, QWidget* pa
 
 AuthPage::AuthPage(UserSession* session, QWidget* parent) : QWidget(parent), session_(session) {
     setObjectName(QStringLiteral("AuthPage"));
-    setStyleSheet(QStringLiteral("QWidget#AuthPage { background:#f4f7fb; }"));
+    setStyleSheet(QStringLiteral("QWidget#AuthPage { background:%1; }")
+                      .arg(QString::fromUtf8(bg::kCanvas)));
 
     auto* root = new QHBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -95,13 +98,12 @@ AuthPage::AuthPage(UserSession* session, QWidget* parent) : QWidget(parent), ses
 // 左侧：品牌面板（深色渐变，说明这套系统是什么）
 // ---------------------------------------------------------------------------
 QWidget* AuthPage::createBrandPanel() {
-    auto* panel = new QFrame(this);
+    // 竖长比例的深色栏：与首页横幅同一套「深海 + 极光 + 航线」语言，
+    // 让登录页和进站后的界面看起来是同一个产品，而不是两个模板拼起来的。
+    auto* panel = new GradientPanel(GradientPanel::Surface::AuthWide, this);
     panel->setObjectName(QStringLiteral("AuthBrand"));
     panel->setFixedWidth(400);
-    panel->setStyleSheet(QStringLiteral(
-        "QFrame#AuthBrand { border:none; background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
-        "stop:0 #0b1324, stop:0.5 #101c33, stop:1 #16223d); }"
-        "QFrame#AuthBrand QLabel { background: transparent; }"));
+    panel->setStyleSheet(QStringLiteral("QLabel { background: transparent; }"));
 
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(38, 44, 38, 34);
@@ -119,9 +121,9 @@ QWidget* AuthPage::createBrandPanel() {
     brandCol->setSpacing(1);
     auto* brandTitle = new QLabel(QStringLiteral("智游 · TravelAI"), panel);
     brandTitle->setStyleSheet(
-        QStringLiteral("color:#f8fafc; font-size:16px; font-weight:800;"));
+        QStringLiteral("color:#F6FAFF; font-size:16px; font-weight:800; background:transparent;"));
     auto* brandSub = new QLabel(QStringLiteral("全流程智能出行平台"), panel);
-    brandSub->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11.5px;"));
+    brandSub->setStyleSheet(QStringLiteral("color:#7E93AE; font-size:11.5px; background:transparent;"));
     brandCol->addWidget(brandTitle);
     brandCol->addWidget(brandSub);
     brandRow->addLayout(brandCol, 1);
@@ -131,7 +133,7 @@ QWidget* AuthPage::createBrandPanel() {
 
     auto* hero = new QLabel(QStringLiteral("把每一次出行\n都算得明明白白"), panel);
     hero->setStyleSheet(QStringLiteral(
-        "color:#ffffff; font-size:29px; font-weight:800;"));
+        "color:#FFFFFF; font-size:30px; font-weight:800; background:transparent;"));
     layout->addWidget(hero);
 
     layout->addSpacing(14);
@@ -140,7 +142,8 @@ QWidget* AuthPage::createBrandPanel() {
                        "登录后画像、收藏与足迹会跟着账号走。"),
         panel);
     heroDesc->setWordWrap(true);
-    heroDesc->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:12.5px;"));
+    heroDesc->setStyleSheet(QStringLiteral("color: rgba(196,214,236,0.78); font-size:12.5px;"
+                                          "background:transparent;"));
     layout->addWidget(heroDesc);
 
     layout->addSpacing(38);
@@ -159,7 +162,7 @@ QWidget* AuthPage::createBrandPanel() {
     layout->addStretch(1);
 
     auto* foot = new QLabel(QStringLiteral("C++17 · Qt 6 · 全自研数据结构"), panel);
-    foot->setStyleSheet(QStringLiteral("color:#64748b; font-size:11px;"));
+    foot->setStyleSheet(QStringLiteral("color:#6C82A0; font-size:11px; background:transparent;"));
     layout->addWidget(foot);
     return panel;
 }
@@ -171,7 +174,8 @@ QWidget* AuthPage::createFormPanel() {
     auto* body = new QWidget(this);
     body->setObjectName(QStringLiteral("AuthBody"));
     // 必须带选择器：无选择器的 background 会传播到所有子控件，把按钮渐变一起擦掉
-    body->setStyleSheet(QStringLiteral("QWidget#AuthBody { background:#f4f7fb; }"));
+    body->setStyleSheet(QStringLiteral("QWidget#AuthBody { background:%1; }")
+                            .arg(QString::fromUtf8(bg::kCanvas)));
     auto* bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(34, 28, 34, 22);
     bodyLayout->setSpacing(0);
@@ -182,19 +186,23 @@ QWidget* AuthPage::createFormPanel() {
     card->setMinimumWidth(380);
     card->setMaximumWidth(470);
     card->setStyleSheet(QStringLiteral(
-        "QFrame#AuthCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:16px; }"));
-    applyCardShadow(card, 26, 6, 26);
+        "QFrame#AuthCard { background:#FFFFFF; border:1px solid %1; border-radius:18px; }")
+                            .arg(QString::fromUtf8(line::kHair)));
+    applyCardShadow(card, 34, 12, 34);
     auto* cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(28, 26, 28, 22);
     cardLayout->setSpacing(0);
 
     auto* title = new QLabel(QStringLiteral("欢迎回来"), card);
-    title->setStyleSheet(QStringLiteral("color:#0f172a; font-size:20px; font-weight:800;"));
+    title->setStyleSheet(QStringLiteral("color:%1; font-size:21px; font-weight:800;"
+                                        "background:transparent;")
+                             .arg(QString::fromUtf8(ink::kTitle)));
     cardLayout->addWidget(title);
     cardLayout->addSpacing(4);
     auto* subtitle = new QLabel(QStringLiteral("登录后继续你的行程；没有账号可直接注册。"), card);
     subtitle->setWordWrap(true);
-    subtitle->setStyleSheet(QStringLiteral("color:#64748b; font-size:12.5px;"));
+    subtitle->setStyleSheet(QStringLiteral("color:%1; font-size:12.5px; background:transparent;")
+                                .arg(QString::fromUtf8(ink::kMuted)));
     cardLayout->addWidget(subtitle);
     cardLayout->addSpacing(16);
 
@@ -210,11 +218,12 @@ QWidget* AuthPage::createFormPanel() {
     registerTabBtn_->setCursor(Qt::PointingHandCursor);
     registerTabBtn_->setFixedHeight(38);
     const QString tabStyle = QStringLiteral(
-        "QPushButton { background:#f1f5f9; color:#475569; border:1px solid #e2e8f0;"
-        "border-radius:9px; font-size:13px; font-weight:700; padding:0px; }"
-        "QPushButton:hover { background:#e2e8f0; color:#1e293b; border-color:#cbd5e1; }"
-        "QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
-        "stop:0 #2563eb, stop:1 #1d4ed8); color:#ffffff; border-color:#1d4ed8; }");
+                            "QPushButton { background:#EFF3FA; color:%1; border:1px solid transparent;"
+                            "border-radius:10px; font-size:13px; font-weight:600; padding:0px; }"
+                            "QPushButton:hover { background:#E4EBF7; color:%2; }"
+                            "QPushButton:checked { background:%3; color:#FFFFFF; font-weight:700; }")
+                                .arg(QString::fromUtf8(ink::kMuted), QString::fromUtf8(brand::kDeep),
+                                     QString::fromUtf8(brand::kMain));
     loginTabBtn_->setStyleSheet(tabStyle);
     registerTabBtn_->setStyleSheet(tabStyle);
     tabRow->addWidget(loginTabBtn_, 1);
@@ -234,8 +243,9 @@ QWidget* AuthPage::createFormPanel() {
     remoteNote_->setWordWrap(true);
     remoteNote_->hide();
     remoteNote_->setStyleSheet(QStringLiteral(
-        "color:#b45309; background:#fffbeb; border:1px solid #fde68a; border-radius:8px;"
-        "padding:7px 9px; font-size:11.5px;"));
+        "color:#8A5300; background:%1; border:1px solid #F3DEB6; border-radius:9px;"
+        "padding:8px 10px; font-size:11.5px;")
+                                   .arg(QString::fromUtf8(brand::kSandSoft)));
     cardLayout->addWidget(remoteNote_);
 
     skipBtn_ = new QPushButton(card);
@@ -243,9 +253,10 @@ QWidget* AuthPage::createFormPanel() {
     skipBtn_->setCursor(Qt::PointingHandCursor);
     skipBtn_->setFixedHeight(26);
     skipBtn_->setStyleSheet(QStringLiteral(
-        "QPushButton { background:transparent; color:#475569; font-size:13px; border:none;"
+        "QPushButton { background:transparent; color:%1; font-size:12.5px; border:none;"
         "padding:0px; }"
-        "QPushButton:hover { color:#2563eb; text-decoration:underline; }"));
+        "QPushButton:hover { color:%2; text-decoration:underline; }")
+                                .arg(QString::fromUtf8(ink::kMuted), QString::fromUtf8(brand::kDeep)));
     cardLayout->addWidget(skipBtn_);
 
     auto* center = new QHBoxLayout();
@@ -257,7 +268,8 @@ QWidget* AuthPage::createFormPanel() {
 
     auto* foot = new QLabel(QStringLiteral("口令以「每用户独立盐」保存摘要，CSV 与网络传输中都没有明文。"), body);
     foot->setAlignment(Qt::AlignCenter);
-    foot->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
+    foot->setStyleSheet(QStringLiteral("color:%1; font-size:11px; background:transparent;")
+                            .arg(QString::fromUtf8(ink::kFaint)));
     bodyLayout->addWidget(foot);
     return body;
 }

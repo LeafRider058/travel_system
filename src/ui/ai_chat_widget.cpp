@@ -426,19 +426,37 @@ QWidget* AiChatWidget::createWelcomeStage() {
 
     auto* h1 = new QLabel(QStringLiteral("今天想去哪里探索？"), wrap);
     h1->setAlignment(Qt::AlignCenter);
-    h1->setStyleSheet(QStringLiteral("font-size:24px; font-weight:800; color:#0f172a;"));
+    h1->setStyleSheet(QStringLiteral("font-size:25px; font-weight:800; color:%1;"
+                                    "background:transparent;")
+                         .arg(QString::fromUtf8(ink::kTitle)));
     vbox->addWidget(h1);
 
-    auto* sub = new QLabel(
-        QStringLiteral("兼容 Google Gemini、Claude、GPT、DeepSeek、通义千问、豆包、Kimi、智谱、混元、文心、Ollama 等 17 家主流大模型\n"
-                       "回答中提及热门景点将自动生成「一键定位高德实景地图」快捷胶囊"),
-        wrap);
-    sub->setAlignment(Qt::AlignCenter);
-    sub->setWordWrap(true);
-    sub->setFixedWidth(700);
-    sub->setStyleSheet(QStringLiteral("font-size:13px; color:#64748b;"));
-    vbox->addWidget(sub, 0, Qt::AlignHCenter);
-    vbox->addSpacing(10);
+    // 这里原来是「wordWrap + setFixedWidth(700) + AlignHCenter」三件套，
+    // 父容器一窄，Qt 就按 sizeHint 给高度、却按 700 去折行，
+    // 两行字于是画在同一个基线附近，糊成一片。
+    // 现在拆成两条不折行的短句：既没有 heightForWidth 参与，也不会再叠。
+    struct WelcomeLine {
+        const char* text;
+        int px;
+        const char* color;
+        int gapAfter;
+    };
+    // 每行都控制在内容区宽度以内：宁可多一行，也不让长句被窗口裁掉半截
+    const WelcomeLine kLines[] = {
+        {"兼容 Gemini、Claude、GPT、DeepSeek、通义千问、豆包、Kimi", 13, ink::kMuted, 2},
+        {"智谱、混元、文心、Ollama 等 17 家主流大模型", 13, ink::kMuted, 6},
+        {"提及热门景点时自动附带「一键定位高德实景地图」胶囊", 12, ink::kFaint, 10},
+    };
+    for (const auto& line : kLines) {
+        auto* lbl = new QLabel(QString::fromUtf8(line.text), wrap);
+        lbl->setAlignment(Qt::AlignCenter);
+        lbl->setWordWrap(false);
+        lbl->setStyleSheet(QStringLiteral("font-size:%1px; color:%2; background:transparent;")
+                               .arg(line.px)
+                               .arg(QString::fromUtf8(line.color)));
+        vbox->addWidget(lbl, 0, Qt::AlignHCenter);
+        if (line.gapAfter > 0) vbox->addSpacing(line.gapAfter);
+    }
 
     // 2×2 现代视觉引导提问卡片
     auto* gridWrap = new QWidget(wrap);
@@ -471,20 +489,31 @@ QWidget* AiChatWidget::createWelcomeStage() {
         card->setCursor(Qt::PointingHandCursor);
         card->setFixedSize(372, 82);
         card->setStyleSheet(QStringLiteral(
-            "QPushButton#StarterCardBtn { background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid %1;"
-            "border-radius:12px; text-align:left; padding:0px; min-height:82px; }"
-            "QPushButton#StarterCardBtn:hover { background:#f8fbff; border:1px solid #93c5fd; border-left:4px solid %1; }")
-                                .arg(QString::fromUtf8(kStarters[i].accent)));
-        applyCardShadow(card, 14, 3, 12);
+            "QPushButton#StarterCardBtn { background:#FFFFFF; border:1px solid %1;"
+            "border-radius:13px; text-align:left; padding:0px; min-height:82px; }"
+            "QPushButton#StarterCardBtn:hover { background:#FBFDFF; border:1px solid #C4D5F4; }")
+                                .arg(QString::fromUtf8(line::kHair)));
+        applySoftShadow(card);
 
         auto* cl = new QVBoxLayout(card);
         cl->setContentsMargins(16, 12, 16, 12);
         cl->setSpacing(4);
+        auto* titleRow = new QHBoxLayout();
+        titleRow->setSpacing(7);
+        auto* dot = new QLabel(card);
+        dot->setFixedSize(6, 6);
+        dot->setStyleSheet(QStringLiteral("background:%1; border-radius:3px;")
+                               .arg(QString::fromUtf8(kStarters[i].accent)));
+        titleRow->addWidget(dot, 0, Qt::AlignVCenter);
         auto* t1 = new QLabel(QString::fromUtf8(kStarters[i].title), card);
-        t1->setStyleSheet(QStringLiteral("font-size:13.5px; font-weight:800; color:#0f172a;"));
+        t1->setStyleSheet(QStringLiteral("font-size:13.5px; font-weight:800; color:%1;"
+                                        "background:transparent;")
+                              .arg(QString::fromUtf8(ink::kTitle)));
+        titleRow->addWidget(t1, 1);
         auto* t2 = new QLabel(QString::fromUtf8(kStarters[i].desc), card);
-        t2->setStyleSheet(QStringLiteral("font-size:12px; color:#64748b;"));
-        cl->addWidget(t1);
+        t2->setStyleSheet(QStringLiteral("font-size:12px; color:%1; background:transparent;")
+                              .arg(QString::fromUtf8(ink::kMuted)));
+        cl->addLayout(titleRow);
         cl->addWidget(t2);
 
         const QString promptStr = QString::fromUtf8(kStarters[i].prompt);
@@ -506,17 +535,17 @@ void AiChatWidget::selectPersona(int idx) {
     }
     for (int i = 0; i < personaButtons_.size(); ++i) {
         const bool active = (i == idx);
-        const QString col = QString::fromUtf8(kPersonas[i].color);
+        (void)0;
         personaButtons_[i]->setStyleSheet(
             active ? QStringLiteral(
-                         "QPushButton { background:#eff6ff; border:1.5px solid %1; border-left:4px solid %1;"
-                         "border-radius:10px; text-align:left; padding:0px; min-height:48px; }")
-                         .arg(col)
+                         "QPushButton { background:%1; border:1.5px solid %2;"
+                         "border-radius:11px; text-align:left; padding:0px; min-height:48px; }")
+                         .arg(QString::fromUtf8(brand::kSoft), QString::fromUtf8(brand::kMain))
                    : QStringLiteral(
-                         "QPushButton { background:#ffffff; border:1px solid #e2e8f0; border-left:3px solid %1;"
-                         "border-radius:10px; text-align:left; padding:0px; min-height:48px; }"
-                         "QPushButton:hover { background:#f1f5f9; border-color:#cbd5e1; }")
-                         .arg(col));
+                         "QPushButton { background:#FFFFFF; border:1px solid %1;"
+                         "border-radius:11px; text-align:left; padding:0px; min-height:48px; }"
+                         "QPushButton:hover { background:#F5F9FF; border-color:#C4D5F4; }")
+                         .arg(QString::fromUtf8(line::kHair)));
     }
 }
 
