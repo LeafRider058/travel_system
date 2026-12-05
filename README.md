@@ -257,7 +257,7 @@
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 9 个可执行目标 + 5 个 CTest 用例）
+├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 9 个可执行目标 + 6 个 CTest 用例）
 ├── run.bat / run.sh                  # 一键运行（Windows / Git Bash·Linux·macOS）
 ├── 智游·个性化旅游系统.lnk            # Windows 快捷方式（构建时自动生成）
 ├── 启动智游系统.vbs                   # 无黑窗静默启动器
@@ -463,7 +463,7 @@ export TRAVEL_LLM_BASE_URL="https://api.example.com/v1"
 ## 九、测试与验证
 
 ```bash
-ctest --test-dir build --output-on-failure   # 一次跑完 5 个 CTest 目标
+ctest --test-dir build --output-on-failure   # 一次跑完 6 个 CTest 目标
 ```
 
 | 目标 | 覆盖内容 | 结果 |

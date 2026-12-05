@@ -258,7 +258,7 @@ The flat map went through a full rewrite. The early version downloaded one fixed
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # top-level build (3 static libs + 9 executables + 5 CTest cases)
+├── CMakeLists.txt                    # top-level build (3 static libs + 9 executables + 6 CTest cases)
 ├── run.bat / run.sh                  # one-click launch (Windows / Git Bash · Linux · macOS)
 ├── 智游·个性化旅游系统.lnk             # Windows shortcut (generated at build time)
 ├── 启动智游系统.vbs                    # silent launcher
@@ -464,7 +464,7 @@ A git-ignored `config/secrets.local.json` is also supported. Without a key the A
 ## 9. Tests and Verification
 
 ```bash
-ctest --test-dir build --output-on-failure   # run all five CTest targets
+ctest --test-dir build --output-on-failure   # run all six CTest targets
 ```
 
 | Target | Coverage | Result |
