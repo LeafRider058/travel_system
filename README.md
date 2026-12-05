@@ -207,7 +207,7 @@ cmake --build build
 | :--- | :--- | :--- |
 | Windows 最外层快捷方式（最推荐） | 双击根目录 `智游·个性化旅游系统.lnk` | 带定制应用图标，零黑窗直启一体化桌面端（构建时自动生成） |
 | Windows 无黑窗一键启动器 | 双击根目录 `启动智游系统.vbs` | 跨机器免配置静默启动 GUI；未编译时自动完成构建后启动 |
-| Windows 脚本 / 命令行 | `run.bat` / `run.bat --module=memberb` | 单独运行一体化界面或透传参数直达指定模块 |
+| Windows 脚本 / 命令行 | `run.bat` / `run.bat memberb` / `run.bat --module=memberb` | 单独运行一体化界面或透传参数直达指定模块（裸模块名与 `--module=` 等价） |
 | Git Bash / Linux / macOS | `./run.sh` / `./run.sh memberb` | 同上 |
 
 脚本做三件事：
