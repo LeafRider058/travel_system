@@ -334,6 +334,31 @@ void testPolylineSmoothing() {
           "两点折线应原样返回");
 }
 
+// ---------------------------------------------------------------------------
+// 路网拼图 -> 场景坐标 对齐
+// 回归点：路网整体相对卫星影像平移（偏移量随站点而变）就是漏了这一步。
+// ---------------------------------------------------------------------------
+void testStitchLocalToScene() {
+    using namespace travel::ui;
+    // 提取器输出 (x, -y*像素)：拼图左上角对应局部 (0,0)。
+    // 场景坐标 = (x + ox, -y + oy)。
+    QPointF p = stitchLocalToScene(10.0, 20.0, 100.0, -50.0);
+    check(nearly(p.x(), 110.0), "局部 x 应叠加原点 x");
+    check(nearly(p.y(), -70.0), "局部 y 取负后叠加原点 y");
+
+    // 原点为 (0,0)（纯矢量路径）时应只做 y 取负，不做平移。
+    p = stitchLocalToScene(3.0, 4.0, 0.0, 0.0);
+    check(nearly(p.x(), 3.0) && nearly(p.y(), -4.0), "零原点应等价于纯 y 取负");
+
+    // 平局：局部原点正好落在 gridOrigin 上时，结果就是 gridOrigin。
+    p = stitchLocalToScene(0.0, 0.0, -528.23, -1056.46);
+    check(nearly(p.x(), -528.23) && nearly(p.y(), -1056.46), "局部原点应映射到 gridOrigin");
+
+    // 负坐标：提取器可能出现负的局部坐标（轴对齐包围盒外扩），不能把符号弄反。
+    p = stitchLocalToScene(-8.0, -8.0, 100.0, 200.0);
+    check(nearly(p.x(), 92.0) && nearly(p.y(), 208.0), "负局部坐标应只做平移与取反");
+}
+
 }  // namespace
 
 int main() {
@@ -348,6 +373,7 @@ int main() {
     testPlaceholderDetection();
     testTileSourceGraphKeyInvalidation();
     testPolylineSmoothing();
+    testStitchLocalToScene();
 
     std::printf("=== 汇总：通过 %d 项，失败 %d 项 ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

@@ -450,6 +450,10 @@ void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
     const bool needExtract = (extractedKey_ != curKey);
 
     if (needExtract) {
+        // 记录拼图网格原点与每像素米数：提取器输出的节点坐标以拼图左上角为原点，
+        // 只有加上 gridOrigin 才能与下面按 cellPos 摆放的瓦片严丝合缝。
+        stitchedRoadOrigin_ = gridOrigin;
+        stitchedRoadMpp_ = mpp;
         stitchedRoadImage_ = QImage(spanX * 256, spanY * 256, QImage::Format_ARGB32);
         stitchedRoadImage_.fill(Qt::transparent);
         stitchedRoadDone_ = 0;
@@ -660,6 +664,10 @@ void MapView::loadRoadSkeletonOnly() {
     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
     if (extractedKey_ == curKey) return;  // 本站点已提取过，无需重复下载
 
+    // 这条路径只喂提取器、不铺可见瓦片：路网随后成为矢量底图的世界基准，
+    // 因此原点保持 (0,0)，不做平移。
+    stitchedRoadOrigin_ = QPointF(0.0, 0.0);
+    stitchedRoadMpp_ = metersPerPx_;
     stitchedRoadImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
     stitchedRoadImage_.fill(Qt::transparent);
     stitchedRoadDone_ = 0;
@@ -728,7 +736,9 @@ void MapView::fetchSingleTile(const QString& layerKey,
                 if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
                     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
                     extractedKey_ = curKey;
-                    emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, service_->siteIndex());
+                    emit roadLayerStitched(stitchedRoadImage_, stitchedRoadMpp_,
+                                           stitchedRoadOrigin_,
+                                           service_->siteIndex());
                 }
             }
         } else if (feedExtractor) {
@@ -736,7 +746,9 @@ void MapView::fetchSingleTile(const QString& layerKey,
             if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
                 const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
                 extractedKey_ = curKey;
-                emit roadLayerStitched(stitchedRoadImage_, metersPerPx_, service_->siteIndex());
+                emit roadLayerStitched(stitchedRoadImage_, stitchedRoadMpp_,
+                                           stitchedRoadOrigin_,
+                                           service_->siteIndex());
             }
         }
         ++loadedTiles_;

@@ -32,7 +32,7 @@
 | Desktop UI | ✅ Integrated main window (sidebar + six pages + settings page) with a 2.84 s splash; `--module=` jumps directly to one module |
 | Map rendering | ✅ Self-implemented vector tiles (zoom 13–18) + satellite pyramid + real road-skeleton extraction |
 | Back end | ✅ Server-side SQLite + HTTP API (`http://47.93.87.66:8710`) with automatic offline fallback |
-| Tests | ✅ `ts_tests` **149**, `test_member_b` **3282**, `test_vector_tile` **70**, `test_member_c` 5 groups + 10 benchmarks, `test_llm_api` 17-provider protocol suite — all green |
+| Tests | ✅ `ts_tests` **149**, `test_member_b` **3282**, `test_vector_tile` **75**, `test_member_c` 5 groups + 10 benchmarks, `test_llm_api` 17-provider protocol suite — all green |
 | Documents | ✅ 15 process/design documents (including the collaboration plan), covering the 8 deliverables required by the course |
 
 ---
@@ -304,7 +304,7 @@ travel_system/
     ├── test_core.cpp                 # member A: graph and routing (149 assertions)
     ├── test_member_b.cpp             # member B: recommend/search/nearby/users (3,282 assertions)
     ├── test_member_c.cpp             # member C: search/compression/diary (5 groups + 10 benchmarks)
-    ├── test_vector_tile.cpp          # vector tile codec, zoom derivation, style monotonicity (70)
+    ├── test_vector_tile.cpp          # vector tile codec, zoom derivation, style monotonicity, road alignment (75)
     ├── test_llm_api.cpp              # 17-provider request/response protocol
     └── bench_routing.cpp             # member A: batch routing benchmark, CSV output
 ```
@@ -368,7 +368,7 @@ The scripts: ① locate CMake / Ninja / MinGW / Qt and perform one Release build
 ./build/bin/ts_tests.exe          # member A: graph & routing, 149 assertions
 ./build/bin/test_member_b.exe     # member B: recommend/search/nearby/users, 3,282 assertions + benchmarks
 ./build/bin/test_member_c.exe     # member C: search/compression/diary, 5 groups + 10 benchmarks
-./build/bin/test_vector_tile.exe  # vector tiles & map quality helpers, 70 assertions
+./build/bin/test_vector_tile.exe  # vector tiles & map quality helpers, 75 assertions
 ./build/bin/test_llm_api.exe      # 17 LLM provider protocols
 ./build/bin/ts_bench.exe          # member A: batch routing benchmark, CSV output
 
@@ -472,7 +472,7 @@ ctest --test-dir build --output-on-failure   # run all five CTest targets
 | `ts_tests` | directed graph / shortest path / A\* / ALT bounds / layered graph / three TSP algorithms / permission model | **149 passed, 0 failed** |
 | `test_member_b` | Trie / inverted index / hash / three Top-K algorithms / nearby / multi-user / attraction import | **3,282 passed, 0 failed** |
 | `test_member_c` | hash table, skip list, KMP / BMH / AC, Huffman / LZ77, diary service end to end | 5 groups PASS + 10 benchmarks |
-| `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation | **70 passed, 0 failed** |
+| `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation, stitch-origin alignment | **75 passed, 0 failed** |
 | `test_llm_api` | request/response protocol for 17 LLM providers | **ALL PASSED** |
 
 The tests need no network (the LLM test only builds and parses protocol payloads), no GUI and no server, so they run on a clean machine or in CI.

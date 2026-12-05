@@ -1,6 +1,8 @@
 // src/ui/main_window.cpp
 #include "main_window.h"
 
+#include "map_quality.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
@@ -839,7 +841,8 @@ void MainWindow::onTimeChanged(int tenthHours) {
     map_->updateCongestion(hours * 3600.0);
 }
 
-void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx, int siteIndex) {
+void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx,
+                                      const QPointF& worldOrigin, int siteIndex) {
     if (siteIndex != service_.siteIndex()) return;
     ts::DirectedGraph extractedGraph;
     ts::ArrayList<ts::PoiInfo> extractedPois;
@@ -858,6 +861,19 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
                 .arg(tag));
         map_->redrawGraphOverlay();
         return;
+    }
+    // 提取器给出的节点坐标以「拼图左上角」为原点，而卫星/平面瓦片是按
+    // gridOrigin + 像素偏移摆放的。两者原点不同，直接使用就会让路网整体
+    // 相对影像平移——这正是「部分景点路网与卫星图对不上」的原因。
+    // 场景坐标是 (x, -y)，换算是 (x + ox, -y + oy)，即节点自身 x += ox、y -= oy。
+    if (!worldOrigin.isNull() && extractedGraph.nodeCount() > 0) {
+        for (int i = 0; i < extractedGraph.nodeCount(); ++i) {
+            auto& n = extractedGraph.mutableNode(i);
+            const QPointF scene =
+                travel::ui::stitchLocalToScene(n.x, n.y, worldOrigin.x(), worldOrigin.y());
+            n.x = scene.x();
+            n.y = -scene.y();
+        }
     }
     service_.applyCustomGraph(std::move(extractedGraph), std::move(extractedPois));
     // 若当前聚焦在应用一传来的真实景点，自动把距该景点最近的真实路口重命名为该景点名，方便直接选为起终点！

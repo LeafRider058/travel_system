@@ -69,7 +69,10 @@ public:
 signals:
     void nodeClicked(int nodeId);
     void tileStatusChanged(const QString& status);
-    void roadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx, int siteIndex);
+    // worldOrigin：拼图左上角在世界坐标中的位置。提取出的节点坐标以拼图左上角为原点，
+    // 必须加上这个偏移才能与卫星/平面瓦片落在同一坐标系里。
+    void roadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx,
+                           const QPointF& worldOrigin, int siteIndex);
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -165,6 +168,9 @@ private:
     QImage stitchedRoadImage_;
     int stitchedRoadDone_ = 0;
     int stitchedRoadTotal_ = 0;
+    // 拼图网格原点（世界坐标）与每像素米数：与瓦片同源，供路网对齐使用。
+    QPointF stitchedRoadOrigin_{0.0, 0.0};
+    double stitchedRoadMpp_ = 0.0;
     int extractedKey_ = -1;
     int customExtractCounter_ = 10000;
     bool userZoomed_ = false;

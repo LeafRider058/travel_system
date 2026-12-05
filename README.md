@@ -32,7 +32,7 @@
 | 桌面前端 | ✅ 一体化主窗口（左侧导航 + 六大页面 + 设置页）+ 2.84 s 开屏动画，可 `--module=` 直达单模块 |
 | 地图渲染 | ✅ 自研矢量瓦片实时渲染（13–18 级）+ 卫星多层级金字塔 + 真实路网骨架提取 |
 | 后端与持久化 | ✅ 服务器 SQLite + HTTP API（`http://47.93.87.66:8710`），断网自动回退本地文件 |
-| 测试 | ✅ `ts_tests` **149**、`test_member_b` **3282**、`test_vector_tile` **70**、`test_member_c` 5 组 + 10 项基准、`test_llm_api` 17 家提供商协议，全部通过 |
+| 测试 | ✅ `ts_tests` **149**、`test_member_b` **3282**、`test_vector_tile` **75**、`test_member_c` 5 组 + 10 项基准、`test_llm_api` 17 家提供商协议，全部通过 |
 | 文档 | ✅ 15 份过程/设计文档（含协作规划），覆盖课程要求的 8 项交付资料 |
 
 ---
@@ -303,7 +303,7 @@ travel_system/
     ├── test_core.cpp                 # 成员 A：图与路网算法（149 项断言）
     ├── test_member_b.cpp             # 成员 B：推荐/查询/周边/多用户（3 282 项断言 + 基准）
     ├── test_member_c.cpp             # 成员 C：检索/压缩/日记（5 组 + 10 项基准）
-    ├── test_vector_tile.cpp          # 矢量瓦片编解码、层级推导、样式单调性（70 项）
+    ├── test_vector_tile.cpp          # 矢量瓦片编解码、层级推导、样式单调性、路网对齐（75 项）
     ├── test_llm_api.cpp              # 17 家大模型提供商的请求/响应协议
     └── bench_routing.cpp             # 成员 A：批量路网基准，输出 CSV
 ```
@@ -367,7 +367,7 @@ cmake --build build
 ./build/bin/ts_tests.exe          # 成员 A：图与路网算法，149 项断言
 ./build/bin/test_member_b.exe     # 成员 B：推荐/查询/周边/多用户，3 282 项断言 + 基准
 ./build/bin/test_member_c.exe     # 成员 C：检索/压缩/日记，5 组 + 10 项实测基准
-./build/bin/test_vector_tile.exe  # 矢量瓦片与地图质量函数，70 项断言
+./build/bin/test_vector_tile.exe  # 矢量瓦片与地图质量函数，75 项断言
 ./build/bin/test_llm_api.exe      # 17 家大模型提供商协议
 ./build/bin/ts_bench.exe          # 成员 A：批量路网基准，输出 CSV
 
@@ -471,7 +471,7 @@ ctest --test-dir build --output-on-failure   # 一次跑完 5 个 CTest 目标
 | `ts_tests` | 有向图 / 最短路 / A\* / ALT 下界 / 分层图 / TSP 三算法 / 权限模型 | **149 passed, 0 failed** |
 | `test_member_b` | Trie / 倒排 / 哈希 / Top-K 三算法 / 周边查询 / 多用户 / 真实景点导入 | **3 282 项通过，0 失败** |
 | `test_member_c` | 哈希表、跳表、KMP / BMH / AC、Huffman / LZ77、日记服务端到端 | 5 组 PASS + 10 项基准 |
-| `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效 | **70 项通过，0 失败** |
+| `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效、拼图原点对齐 | **75 项通过，0 失败** |
 | `test_llm_api` | 17 家大模型提供商的鉴权、请求体与响应解析 | **ALL PASSED** |
 
 测试不依赖网络（`test_llm_api` 只测协议构造与解析）、不依赖 GUI、不依赖服务器，可在 CI 或干净机器上直接执行。

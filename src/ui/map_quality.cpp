@@ -119,4 +119,8 @@ std::vector<QPointF> smoothRoadPolyline(const std::vector<QPointF>& pts,
     return simplifyPolyline(chaikinSmooth(pts, iterations), eps);
 }
 
+QPointF stitchLocalToScene(double x, double y, double originX, double originY) {
+    return QPointF(x + originX, -y + originY);
+}
+
 }  // namespace travel::ui

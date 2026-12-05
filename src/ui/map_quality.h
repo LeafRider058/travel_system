@@ -45,4 +45,12 @@ std::vector<QPointF> smoothRoadPolyline(const std::vector<QPointF>& pts,
                                         int iterations = 2,
                                         double eps = 0.6);
 
+// 把「道路提取器的局部坐标」搬到场景坐标。
+//
+// 提取器把拼好的路网图左上角当作原点，输出的节点是 (x, -y*像素)，而卫星/平面
+// 瓦片是按 gridOrigin + (像素 * mpp) 摆放的。只有补上 gridOrigin 的平移，两者
+// 才会严丝合缝；漏掉这一步，路网就会相对影像整体偏移，且偏移量随站点而变。
+// 场景坐标的 y 轴向下、而提取器已经取过一次负，因此这里是 (x + ox, -y + oy)。
+QPointF stitchLocalToScene(double x, double y, double originX, double originY);
+
 }  // namespace travel::ui

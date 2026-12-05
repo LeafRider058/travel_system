@@ -598,3 +598,91 @@ public:
     清晰度量化（拉普拉斯方差，同区域）1470.9 / 975.3 / 804.6 / 830.6。
   - 纯矢量 `--layer vec`：0/3 档路网铺满画布、折线平滑、注记胶囊清晰。
   - 路线：放大 5 档后路线仍完整可见；往返路线在重叠段呈两条平行线。
+
+## 八、第三轮：路网相对卫星影像偏移的修复记录
+
+### 8.1 现象
+
+卫星模式下，叠加在影像上的拥堵路网与底图街道**整体错开一段距离**。错位量不是常量：
+西湖约半屏、黄山较小，个别景点几乎一致——看起来像「某些景点才有问题」。
+
+### 8.2 定位过程
+
+GUI 无控制台，`qDebug` 无效，改为在 `layoutRasterGrid()` 与 `drawRoads()` 内用
+`QFile` 追加写 `cache/dbg_offset.log`（诊断完成后已全部删除）。以西湖
+（`--module=route --layer sat --focus "西湖,30.2528,120.1415"`）实测：
+
+```
+LAYOUT zoom=16 frac=(54640,26985.8) anchor=(1032.02,954.637) origin=(-528.23,-1056.46)
+       cell=528.217 span=6x7  scene=0,0 2112.92x1584.69  focus=(1032.02,954.637)
+  FOCUS grid=(1032.02,954.637) delta=(0,0)
+  GRAPH bbox=(8.25359,6.19019)-(1595.01,1557.86) nodes=899
+```
+
+两组坐标一望即知：
+
+| 对象 | 坐标范围 | 原点 |
+| --- | --- | --- |
+| 卫星瓦片网格 | `origin=(-528.23,-1056.46)`，`span*cell` 铺开 | 围绕站点锚点向外扩 |
+| 提取出的路网 | `(8.25, 6.19) ~ (1595, 1557.86)` | **拼图左上角 (0,0)** |
+
+`FOCUS grid` 的 `delta=(0,0)` 说明 `layoutRasterGrid()` 自身是自洽的（它确实以锚点为中心
+摆放瓦片），问题出在**路网根本没有参与这套坐标**：
+
+- `MapRoadExtractor::extractFromRoadOnlyLayer()` 在 `src/ui/map_road_extractor.cpp:502-503`
+  把节点写成 `gx = nodeExact[i].x() * metersPerPx`、`gy = -nodeExact[i].y() * metersPerPx`，
+  即**以拼好那张 `spanX*256 × spanY*256` 位图的左上角为原点**；
+- 而瓦片是按 `cellPos = gridOrigin + (gx*cellW, gy*cellH)` 摆放的。
+
+两者原点相差 `gridOrigin`。这个差值由「站点瓦片小数坐标的小数部分」决定，**每个景点都不一样**，
+所以表现为「部分景点偏移、部分景点看起来没问题」。
+
+### 8.3 修复
+
+让路网世界坐标与瓦片世界坐标同源，分三处：
+
+1. **`src/ui/map_view.h`**：`roadLayerStitched` 信号增加 `const QPointF& worldOrigin`；
+   新增成员 `stitchedRoadOrigin_` 与 `stitchedRoadMpp_`。
+2. **`src/ui/map_view.cpp`**：
+   - `layoutRasterGrid()` 在重建拼图时记录 `stitchedRoadOrigin_ = gridOrigin;`、
+     `stitchedRoadMpp_ = mpp;`；
+   - `loadRoadSkeletonOnly()`（纯矢量路径，不铺可见瓦片）显式置原点为 `(0,0)`，
+     保持矢量底图以自身包围盒为世界系；
+   - 两处 `emit roadLayerStitched(...)` 改传 `stitchedRoadMpp_` 与 `stitchedRoadOrigin_`。
+     **顺带修掉一个潜伏 bug**：原先传的是基准层级的 `metersPerPx_`，而不是本层实际的
+     `mpp`，一旦视图缩放到非基准层级，提取出的路网尺度会差 `2^(want-zoom)` 倍。
+3. **`src/ui/map_quality.h/.cpp`**：新增纯函数
+
+   ```cpp
+   QPointF stitchLocalToScene(double x, double y, double originX, double originY);
+   // return QPointF(x + originX, -y + originY);
+   ```
+
+   `src/ui/main_window.cpp` 的 `onRoadLayerStitched()` 在 `applyCustomGraph` 之前，
+   对每个节点做一次该变换。
+
+   注意 `y` 的符号：场景坐标是 `mapPoint(x,y) = (x,-y)`，而提取器已经取过一次负，
+   所以正确换算是 `(x + ox, -y + oy)`。
+
+### 8.4 回归断言
+
+`tests/test_vector_tile.cpp` 新增 `testStitchLocalToScene`（5 项）：
+
+- 局部坐标 + 原点 → 期望场景坐标（含 x 平移与 y 取负）；
+- 原点为 `(0,0)` 时退化为纯 y 取负（纯矢量路径）；
+- 局部原点 `(0,0)` 应精确映射到 `gridOrigin`；
+- 负的局部坐标不能把符号弄反。
+
+`test_vector_tile.exe` → **通过 75 项，失败 0 项**（原 70 项 + 5 项）。
+
+### 8.5 验证
+
+- 构建：`cmake --build build` 无 error。
+- 截图（1920×1200，`--module=route --layer sat --focus "<景点>,<lat>,<lon>"`）：
+  - 西湖：红色拥堵线贴合北山街 / 白堤 / 苏堤走向；
+  - 故宫：贴合午门—太和门—三大殿中轴线与筒子河；
+  - 黄山：贴合景区盘山公路；
+  - 纯矢量 `--layer vec` 与平面图 `Amap2D` 均未回归。
+- 测试：`ts_tests` 149 / `test_member_b` 3282 / `test_member_c` 全绿 /
+  `test_vector_tile` 75 / `test_llm_api` 全 17 provider 通过。
+
