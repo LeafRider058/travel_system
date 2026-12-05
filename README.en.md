@@ -32,7 +32,7 @@
 | Desktop UI | ✅ Integrated main window (sidebar + six pages + settings page) with a 2.84 s splash; `--module=` jumps directly to one module |
 | Map rendering | ✅ Self-implemented vector tiles (zoom 13–18) + satellite pyramid + real road-skeleton extraction |
 | Back end | ✅ Server-side SQLite + HTTP API (`http://47.93.87.66:8710`) with automatic offline fallback |
-| Tests | ✅ `ts_tests` **149**, `test_member_b` **3282**, `test_vector_tile` **75**, `test_member_c` 5 groups + 10 benchmarks, `test_llm_api` 17-provider protocol suite — all green |
+| Tests | ✅ `ts_tests` **149**, `test_member_b` **3282**, `test_vector_tile` **75**, `test_member_c` 5 groups + 10 benchmarks, `ts_theme_tests`, `test_llm_api` 17-provider protocol suite — all green |
 | Documents | ✅ 15 process/design documents (including the collaboration plan), covering the 8 deliverables required by the course |
 
 ---
@@ -473,6 +473,7 @@ ctest --test-dir build --output-on-failure   # run all six CTest targets
 | `test_member_b` | Trie / inverted index / hash / three Top-K algorithms / nearby / multi-user / attraction import | **3,282 passed, 0 failed** |
 | `test_member_c` | hash table, skip list, KMP / BMH / AC, Huffman / LZ77, diary service end to end | 5 groups PASS + 10 benchmarks |
 | `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation, stitch-origin alignment | **75 passed, 0 failed** |
+| `ts_theme_tests` | Semantic colour mapping for both themes, idempotency guard, round-trip stability | **all passed** |
 | `test_llm_api` | request/response protocol for 17 LLM providers | **ALL PASSED** |
 
 The tests need no network (the LLM test only builds and parses protocol payloads), no GUI and no server, so they run on a clean machine or in CI.

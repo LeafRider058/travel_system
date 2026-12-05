@@ -32,7 +32,7 @@
 | 桌面前端 | ✅ 一体化主窗口（左侧导航 + 六大页面 + 设置页）+ 2.84 s 开屏动画，可 `--module=` 直达单模块 |
 | 地图渲染 | ✅ 自研矢量瓦片实时渲染（13–18 级）+ 卫星多层级金字塔 + 真实路网骨架提取 |
 | 后端与持久化 | ✅ 服务器 SQLite + HTTP API（`http://47.93.87.66:8710`），断网自动回退本地文件 |
-| 测试 | ✅ `ts_tests` **149**、`test_member_b` **3282**、`test_vector_tile` **75**、`test_member_c` 5 组 + 10 项基准、`test_llm_api` 17 家提供商协议，全部通过 |
+| 测试 | ✅ `ts_tests` **149**、`test_member_b` **3282**、`test_vector_tile` **75**、`test_member_c` 5 组 + 10 项基准、`ts_theme_tests`、`test_llm_api` 17 家提供商协议，全部通过 |
 | 文档 | ✅ 15 份过程/设计文档（含协作规划），覆盖课程要求的 8 项交付资料 |
 
 ---
@@ -472,6 +472,7 @@ ctest --test-dir build --output-on-failure   # 一次跑完 6 个 CTest 目标
 | `test_member_b` | Trie / 倒排 / 哈希 / Top-K 三算法 / 周边查询 / 多用户 / 真实景点导入 | **3 282 项通过，0 失败** |
 | `test_member_c` | 哈希表、跳表、KMP / BMH / AC、Huffman / LZ77、日记服务端到端 | 5 组 PASS + 10 项基准 |
 | `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效、拼图原点对齐 | **75 项通过，0 失败** |
+| `ts_theme_tests` | 双主题语义颜色换算、幂等守卫、切换往返稳定性 | **all passed** |
 | `test_llm_api` | 17 家大模型提供商的鉴权、请求体与响应解析 | **ALL PASSED** |
 
 测试不依赖网络（`test_llm_api` 只测协议构造与解析）、不依赖 GUI、不依赖服务器，可在 CI 或干净机器上直接执行。
