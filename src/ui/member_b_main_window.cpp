@@ -81,8 +81,11 @@ void put(QTableWidget* table, int row, int col, const QString& text) {
 
 MemberBMainWindow::MemberBMainWindow(QWidget* parent) : QMainWindow(parent) {
     loadBackendData();
-    // 启动时默认登录第一个演示账号（如 xiaoyu），让收藏、足迹与个性化推荐开箱即用
-    if (users_.userCount() > 0) {
+    // 本地文件模式（服务器不可用）下没有口令会话概念，默认选中第一个演示账号，
+    // 让收藏、足迹与个性化推荐开箱即用。
+    // 服务器模式下必须显式登录（口令由服务器校验），因此这里不自动登录，
+    // 否则会出现「界面显示已登录但服务器没有 token」的越权假象。
+    if (!remoteReady_ && users_.userCount() > 0) {
         currentUserId_ = users_.users()[0].uid;
     }
     setupUi();
@@ -116,9 +119,110 @@ void MemberBMainWindow::loadBackendData() {
         }
     }
 
+    // 本地 CSV 始终先读，作为服务器不可用时的离线回退数据
     if (!usersPath_.isEmpty()) {
         std::string error;
         ts::loadUsers(&users_, usersPath_.toStdString(), &error);
+    }
+
+    // 探测服务器：可用则改用服务器上的账号数据（本地 CSV 仅作回退）
+    QString probeError;
+    remoteReady_ = remote_.probe(&probeError);
+    if (remoteReady_) {
+        refreshUsersFromServer();
+        remoteStatus_ = QStringLiteral("服务器存储 · %1").arg(remote_.config().baseUrl);
+    } else {
+        remoteStatus_ = QStringLiteral("本地文件存储（服务器不可用：%1）").arg(probeError);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 服务器存储：账号列表、画像、收藏、足迹
+// ---------------------------------------------------------------------------
+void MemberBMainWindow::refreshUsersFromServer() {
+    QVector<travel::net::RemoteUserSummary> summaries;
+    QString error;
+    if (!remote_.listUsers(&summaries, &error)) {
+        remoteReady_ = false;
+        remoteStatus_ = QStringLiteral("服务器读取失败，已回退本地文件：%1").arg(error);
+        return;
+    }
+
+    // 用服务器数据整体重建内存视图。列表接口出于隐私只给计数，不含他人
+    // 收藏/足迹明细（服务端对 /api/users/<uid> 做 uid 一致性校验，越权会 403）。
+    // 因此：所有人用摘要渲染；只有「已登录本人」才拉一次完整明细。
+    const int keepUid = currentUserId_;
+    users_.clear();
+    remoteCounts_.clear();
+    for (const travel::net::RemoteUserSummary& summary : summaries) {
+        remoteCounts_.insert(summary.uid, qMakePair(summary.favoriteCount, summary.historyCount));
+        ts::ArrayList<std::string> tags;
+        for (const QString& tag : summary.interests) tags.pushBack(tag.toStdString());
+
+        const ts::UserRole summaryRole = summary.role == QStringLiteral("admin")
+                                             ? ts::UserRole::kAdmin
+                                             : ts::UserRole::kUser;
+        if (summary.uid == keepUid && remote_.tokenFor(summary.uid).size() > 0) {
+            travel::net::RemoteUserInfo info;
+            QString detailError;
+            if (remote_.fetchUser(summary.uid, &info, &detailError)) {
+                ts::ArrayList<std::string> fullTags;
+                for (const QString& tag : info.interests) fullTags.pushBack(tag.toStdString());
+                ts::ArrayList<int> favorites;
+                for (int uid : info.favorites) favorites.pushBack(uid);
+                ts::ArrayList<int> history;
+                for (int uid : info.history) history.pushBack(uid);
+                users_.upsertProfile(info.uid, info.name.toStdString(), fullTags, favorites,
+                                     history,
+                                     info.role == QStringLiteral("admin") ? ts::UserRole::kAdmin
+                                                                         : ts::UserRole::kUser);
+                continue;
+            }
+            remoteStatus_ = QStringLiteral("读取本人画像失败，已用摘要兜底：%1").arg(detailError);
+        }
+        // 他人：只保留公开摘要（兴趣标签 + 计数），不伪造收藏/历史明细
+        users_.upsertProfile(summary.uid, summary.name.toStdString(), tags, ts::ArrayList<int>(),
+                             ts::ArrayList<int>(), summaryRole);
+    }
+    if (keepUid > 0 && users_.findByUid(keepUid) == nullptr) currentUserId_ = -1;
+}
+
+void MemberBMainWindow::syncProfileToServer(int uid) {
+    if (!remoteReady_ || uid <= 0) return;
+    const ts::UserRecord* me = users_.findByUid(uid);
+    if (me == nullptr) return;
+    QStringList tags;
+    for (int i = 0; i < me->interestTags.size(); ++i) tags << toQt(me->interestTags[i]);
+    QString error;
+    if (!remote_.pushInterests(uid, tags, &error)) {
+        userStatusLabel_->setText(QStringLiteral("画像已存本地，但同步服务器失败：%1").arg(error));
+    }
+}
+
+void MemberBMainWindow::syncFavoriteToServer(int uid, int poiUid, bool on) {
+    if (!remoteReady_) return;
+    QString error;
+    if (!remote_.pushFavorite(uid, poiUid, on, &error)) {
+        setRecommendStatus(QStringLiteral("收藏已存本地，但同步服务器失败：%1").arg(error));
+    }
+}
+
+void MemberBMainWindow::syncVisitToServer(int uid, int poiUid) {
+    if (!remoteReady_) return;
+    QString error;
+    if (!remote_.pushVisit(uid, poiUid, &error)) {
+        // 足迹同步失败不打扰用户，只在状态栏留痕
+        remoteStatus_ = QStringLiteral("足迹同步失败：%1").arg(error);
+    }
+}
+
+void MemberBMainWindow::reportStorageMode(const QString& action, const QString& serverError) {
+    if (userStatusLabel_ == nullptr) return;
+    if (serverError.isEmpty()) {
+        userStatusLabel_->setText(QStringLiteral("%1（服务器存储：%2）")
+                                      .arg(action, remote_.config().baseUrl));
+    } else {
+        userStatusLabel_->setText(QStringLiteral("%1（已回退本地文件：%2）").arg(action, serverError));
     }
 }
 
@@ -486,6 +590,9 @@ void MemberBMainWindow::onRecommend() {
     }
     setRecommendStatus(text);
     if (currentUserId_ > 0 && !recommendUids_.isEmpty()) {
+        // 保持原有行为：刷新推荐时把首条记入内存足迹（用于演示与界面一致性），
+        // 但这类自动产生的足迹不写服务器——服务器足迹只由真实点击产生，
+        // 避免每刷新一次就产生一条噪声记录。
         users_.recordVisit(currentUserId_, recommendUids_.first());
         refreshUserTable();
     }
@@ -533,9 +640,11 @@ void MemberBMainWindow::onToggleFavorite() {
     const int uid = recommendUids_[row];
     if (users_.isFavorite(currentUserId_, uid)) {
         users_.removeFavorite(currentUserId_, uid);
+        syncFavoriteToServer(currentUserId_, uid, false);
         setRecommendStatus(QStringLiteral("已取消收藏：%1").arg(currentSpotName_));
     } else {
         users_.addFavorite(currentUserId_, uid);
+        syncFavoriteToServer(currentUserId_, uid, true);
         setRecommendStatus(QStringLiteral("已收藏景点：%1").arg(currentSpotName_));
     }
     updateSpotlightCard(row);
@@ -547,6 +656,7 @@ void MemberBMainWindow::onRecommendRowClicked(int row, int col) {
     updateSpotlightCard(row);
     if (row < 0 || row >= recommendUids_.size() || currentUserId_ <= 0) return;
     users_.recordVisit(currentUserId_, recommendUids_[row]);
+    syncVisitToServer(currentUserId_, recommendUids_[row]);
     refreshUserTable();
 }
 
@@ -859,6 +969,7 @@ void MemberBMainWindow::onQueryRowClicked(int row, int col) {
     if (row < 0 || row >= queryUids_.size()) return;
     if (currentUserId_ <= 0) return;
     users_.recordVisit(currentUserId_, queryUids_[row]);
+    syncVisitToServer(currentUserId_, queryUids_[row]);
     refreshUserTable();
 }
 
@@ -1173,7 +1284,9 @@ QWidget* MemberBMainWindow::createUserTab() {
                       QStringLiteral("兴趣标签"), QStringLiteral("收藏/历史")});
     leftLayout->addWidget(userTable_);
 
-    auto* saveBtn = new QPushButton(QStringLiteral("保存到 data/users/users.csv"));
+    auto* saveBtn = new QPushButton(remoteReady_
+                                        ? QStringLiteral("同步到服务器（并写本地快照）")
+                                        : QStringLiteral("保存到 data/users/users.csv"));
     leftLayout->addWidget(saveBtn);
 
     userStatusLabel_ = new QLabel(QStringLiteral("未登录"));
@@ -1315,9 +1428,18 @@ void MemberBMainWindow::refreshUserTable() {
             tags += toQt(user.interestTags[t]);
         }
         put(userTable_, row, 3, tags);
-        put(userTable_, row, 4, QStringLiteral("%1 / %2")
-                                  .arg(user.favorites.size())
-                                  .arg(user.history.size()));
+        // 已登录本人的计数以本地明细为准（刚改过收藏/足迹时更及时），
+        // 其他人用服务器摘要计数，避免把「0 / 0」当真实数据展示。
+        if (user.uid == currentUserId_) {
+            put(userTable_, row, 4, QStringLiteral("%1 / %2")
+                                      .arg(user.favorites.size())
+                                      .arg(user.history.size()));
+        } else {
+            const QPair<int, int> counts = remoteCounts_.value(
+                user.uid, qMakePair(user.favorites.size(), user.history.size()));
+            put(userTable_, row, 4,
+                QStringLiteral("%1 / %2").arg(counts.first).arg(counts.second));
+        }
     }
     refreshUserBadge();
 
@@ -1397,6 +1519,34 @@ void MemberBMainWindow::refreshUserBadge() {
 void MemberBMainWindow::onRegister() {
     const QString name = registerNameInput_->text().trimmed();
     const QString password = registerPasswordInput_->text();
+
+    // 优先写服务器：账号从此在服务器端可查、可在任何客户端登录
+    if (remoteReady_) {
+        int remoteUid = -1;
+        QString error;
+        if (!remote_.registerUser(name, password, &remoteUid, &error)) {
+            userStatusLabel_->setText(QStringLiteral("注册失败：%1").arg(error));
+            return;
+        }
+        travel::net::RemoteUserInfo info;
+        QString detailError;
+        if (!remote_.fetchUser(remoteUid, &info, &detailError)) {
+            userStatusLabel_->setText(QStringLiteral("注册成功，但读取画像失败：%1").arg(detailError));
+            return;
+        }
+        ts::ArrayList<std::string> tags;
+        for (const QString& tag : info.interests) tags.pushBack(tag.toStdString());
+        users_.upsertProfile(info.uid, info.name.toStdString(), tags, ts::ArrayList<int>(),
+                             ts::ArrayList<int>(),
+                             info.role == QStringLiteral("admin") ? ts::UserRole::kAdmin
+                                                                     : ts::UserRole::kUser);
+        currentUserId_ = info.uid;
+        userStatusLabel_->setText(QStringLiteral("注册成功（已存服务器），uid=%1，已自动登录").arg(info.uid));
+        refreshUserTable();
+        if (catalogReady_) onRecommend();
+        return;
+    }
+
     int uid = -1;
     const ts::UserResult result =
         users_.registerUser(name.toStdString(), password.toStdString(), &uid);
@@ -1406,21 +1556,64 @@ void MemberBMainWindow::onRegister() {
         return;
     }
     currentUserId_ = uid;
-    userStatusLabel_->setText(QStringLiteral("注册成功，uid=%1，已自动登录").arg(uid));
+    userStatusLabel_->setText(QStringLiteral("注册成功（本地文件存储：服务器不可用），uid=%1").arg(uid));
     refreshUserTable();
 }
 
 void MemberBMainWindow::onLogin() {
+    const QString name = loginNameInput_->text().trimmed();
+    const QString password = loginPasswordInput_->text();
+
+    // 服务器模式下口令校验在服务器完成（PBKDF2；历史演示账号由服务端用
+    // 同一 FNV-1a 算法校验，因此 demo1234 等旧口令仍然有效）
+    if (remoteReady_) {
+        int remoteUid = -1;
+        QString error;
+        if (!remote_.login(name, password, &remoteUid, &error)) {
+            userStatusLabel_->setText(QStringLiteral("登录失败：%1").arg(error));
+            return;
+        }
+        travel::net::RemoteUserInfo info;
+        QString detailError;
+        if (!remote_.fetchUser(remoteUid, &info, &detailError)) {
+            userStatusLabel_->setText(QStringLiteral("登录成功，但读取画像失败：%1").arg(detailError));
+            return;
+        }
+        ts::ArrayList<std::string> tags;
+        for (const QString& tag : info.interests) tags.pushBack(tag.toStdString());
+        ts::ArrayList<int> favorites;
+        for (int uid : info.favorites) favorites.pushBack(uid);
+        ts::ArrayList<int> history;
+        for (int uid : info.history) history.pushBack(uid);
+        users_.upsertProfile(info.uid, info.name.toStdString(), tags, favorites, history,
+                             info.role == QStringLiteral("admin") ? ts::UserRole::kAdmin
+                                                                  : ts::UserRole::kUser);
+
+        currentUserId_ = info.uid;
+        userStatusLabel_->setText(QStringLiteral("登录成功（服务器校验），uid=%1").arg(info.uid));
+        QString joined;
+        for (int i = 0; i < tags.size(); ++i) {
+            if (i > 0) joined += QStringLiteral(",");
+            joined += toQt(tags[i]);
+        }
+        if (recommendInterestInput_ != nullptr && !joined.isEmpty()) {
+            recommendInterestInput_->setText(joined);
+        }
+        refreshUserTable();
+        if (catalogReady_) onRecommend();
+        return;
+    }
+
     int uid = -1;
-    const ts::UserResult result = users_.login(loginNameInput_->text().trimmed().toStdString(),
-                                               loginPasswordInput_->text().toStdString(), &uid);
+    const ts::UserResult result =
+        users_.login(name.toStdString(), password.toStdString(), &uid);
     if (result != ts::UserResult::Ok) {
         userStatusLabel_->setText(QStringLiteral("登录失败：%1")
                                       .arg(QString::fromUtf8(ts::userResultMessage(result))));
         return;
     }
     currentUserId_ = uid;
-    userStatusLabel_->setText(QStringLiteral("登录成功，uid=%1").arg(uid));
+    userStatusLabel_->setText(QStringLiteral("登录成功（本地文件存储：服务器不可用），uid=%1").arg(uid));
     const ts::UserRecord* me = users_.findByUid(uid);
     if (me != nullptr) {
         QString tags;
@@ -1477,12 +1670,27 @@ void MemberBMainWindow::onSaveInterests() {
     if (recommendInterestInput_ != nullptr && !joined.isEmpty()) {
         recommendInterestInput_->setText(joined);
     }
+
+    // 服务器模式：画像写服务器（同时仍写本地 CSV，保证离线可用）
+    if (remoteReady_) {
+        QStringList tagList;
+        for (int i = 0; i < tags.size(); ++i) tagList << toQt(tags[i]);
+        QString error;
+        if (!remote_.pushInterests(currentUserId_, tagList, &error)) {
+            userStatusLabel_->setText(QStringLiteral("兴趣画像已存本地，但同步服务器失败：%1").arg(error));
+            refreshUserTable();
+            return;
+        }
+    }
+
     if (!usersPath_.isEmpty()) {
         std::string err;
         ts::saveUsers(users_, usersPath_.toStdString(), &err);
     }
-    userStatusLabel_->setText(QStringLiteral("兴趣画像已保存并自动同步推荐页（共 %1 个标签）")
-                                  .arg(tags.size()));
+    userStatusLabel_->setText(
+        QStringLiteral("兴趣画像已保存%1（共 %2 个标签），已同步推荐页")
+            .arg(remoteReady_ ? QStringLiteral("到服务器") : QStringLiteral("到本地文件"))
+            .arg(tags.size()));
     refreshUserTable();
     if (catalogReady_) onRecommend();
 }
@@ -1494,8 +1702,18 @@ void MemberBMainWindow::onSaveUsersToDisk() {
             QStringLiteral("权限不足：只有管理员可以保存用户表（当前账号不是管理员）"));
         return;
     }
+
+    // 服务器模式下账号数据以服务器为准，这里显式把本地视图推回服务器，
+    // 同时保留本地 CSV 快照（离线回退用）。
+    if (remoteReady_) {
+        for (int i = 0; i < users_.userCount(); ++i) {
+            syncProfileToServer(users_.users()[i].uid);
+        }
+    }
     if (usersPath_.isEmpty()) {
-        userStatusLabel_->setText(QStringLiteral("未找到 data/users/users.csv，无法保存"));
+        userStatusLabel_->setText(remoteReady_
+            ? QStringLiteral("已将 %1 个用户的画像同步到服务器（本地无 CSV 快照）").arg(users_.userCount())
+            : QStringLiteral("未找到 data/users/users.csv，无法保存"));
         return;
     }
     std::string error;
@@ -1503,9 +1721,11 @@ void MemberBMainWindow::onSaveUsersToDisk() {
         userStatusLabel_->setText(QStringLiteral("保存失败：%1").arg(toQt(error)));
         return;
     }
-    userStatusLabel_->setText(QStringLiteral("已写入 %1 个用户到 %2")
-                                  .arg(users_.userCount())
-                                  .arg(usersPath_));
+    userStatusLabel_->setText(
+        QStringLiteral("已写入 %1 个用户%2")
+            .arg(users_.userCount())
+            .arg(remoteReady_ ? QStringLiteral("（服务器 + 本地快照 %1）").arg(usersPath_)
+                              : QStringLiteral("到 %1").arg(usersPath_)));
 }
 
 // ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@
 
 The graded core of this project is **not** merely "getting the features working" but **designing the data structures ourselves, implementing the core algorithms ourselves, and comparing multiple algorithms** in both complexity and measured runtime. All core searching, sorting, graph, text-retrieval and compression algorithms are hand-written — STL containers or algorithms are **not** used as shortcuts on the critical path (see the "self-implementation red lines" in [docs/AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md)).
 
-> Status: **the data-structure and algorithm libraries are complete and tested** (`ts_tests` 90 assertions, `test_member_b` 3255 assertions, `test_member_c` all green), and **all three windows — road-network navigation, recommendation/search and the diary community — are wired to the real back end and runnable** (`travel_system.exe --module=route|memberb|diary`). See Section 7, "Roadmap".
+> Status: **the data-structure and algorithm libraries are complete and tested** (`ts_tests` 90 assertions, `test_member_b` 3255 assertions, `test_member_c` all green), and **all three windows — road-network navigation, recommendation/search and the diary community — are wired to the real back end and runnable** (`travel_system.exe --module=route|memberb|diary`). Accounts, interest profiles, favourites, visit history and diaries are now **stored on a server** (`http://47.93.87.66:8710`, SQLite + HTTP API) with an automatic local-file fallback when offline — see [docs/10_server_storage.md](docs/10_server_storage.md). See Section 7, "Roadmap".
 
 ---
 
@@ -64,12 +64,12 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 | Layer | Choice | Actual usage |
 | :--- | :--- | :--- |
 | Language and standard | C++17 | Whole repository, UTF-8 without BOM, 4-space indentation |
-| Build system | CMake ≥ 3.20 + Ninja | 3 static libraries + 6 executables (5 console + 1 Qt GUI), `enable_testing()` wired into CTest |
+| Build system | CMake ≥ 3.20 + Ninja | 3 static libraries + 8 executables (7 console + 1 Qt GUI), `enable_testing()` wired into CTest |
 | GUI | Qt 6 (Widgets + QGraphicsView vector drawing) | Three windows share `travel_system.exe`: road-network navigation, recommendation/search (4 tabs) and the diary community, switched with `--module=route` / `memberb` / `diary` |
-| Networking | Qt Network (`QNetworkAccessManager`) | AIGC calls an OpenAI-compatible endpoint; **no libcurl** |
+| Networking | Qt Network (`QNetworkAccessManager`) | Shared by the storage API (HTTP/JSON) and the AIGC calls; **no libcurl**; the only blocking waits happen after a user click and time out after 8 s |
 | JSON | Qt JSON (`QJsonDocument`) | Request and response parsing; **no third-party JSON library** |
 | Media | FFmpeg (CLI, optional) | Composes an MP4 when `ffmpeg` exists, otherwise exports a PNG frame sequence |
-| Persistence | Custom text / binary formats | CSV (RFC4180 subset) for attractions and users, `.tdat` binary compressed bundles for diaries |
+| Persistence | Server-side SQLite 3 + HTTP/JSON (`server/`), local CSV / `.tdat` as offline fallback | Accounts, profiles, favourites, history and diaries live on the server; attractions and the road graph still ship with the client |
 | Data collection | Python 3 standard library | `urllib` + hand-written regex parsing; **no requests / bs4 / pandas** |
 | Version control | Git + Gitee | `master` trunk, Conventional Commits |
 
@@ -96,7 +96,9 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 |   HashTable (FNV-1a chaining) | SkipList | Trie | IndexedTopK                    |
 +----------------------------------------------------------------------------------+
 |                     Storage & external interfaces                                |
-|   459-attraction CSV | 220-site generator | user CSV | diary .tdat | LLM API     |
+|  459-attraction CSV | 220-site generator | LLM API (storyboard, FFmpeg)          |
+|  Server SQLite: accounts / profiles / favourites / history / diaries             |
+|  Local CSV + .tdat: offline fallback, ready to serve when the server is gone     |
 ```
 
 ---
@@ -105,9 +107,15 @@ The course enforces hard lower bounds on dataset size. The **actually delivered 
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # top-level build script (3 static libs + 6 executables)
+├── CMakeLists.txt                    # top-level build script (3 static libs + 8 executables)
 ├── run.bat                           # one-click launch (Windows); builds if missing, self-contained
 ├── run.sh                            # one-click launch (Git Bash / Linux / macOS)
+├── server/                           # server-side storage (Python 3 stdlib + SQLite, no deps)
+│   ├── server.py                     # HTTP/JSON API + token auth + table access
+│   ├── schema.sql                    # schema (WAL, foreign keys, cascade deletes)
+│   ├── travel-system.service         # systemd unit (boot start, restart on crash)
+│   └── deploy.sh                     # one-shot deploy (upload + install + restart + check)
+├── config/server.json                # server address (--server > env var > this file > default)
 ├── AGENTS.md                         # repository-level coding rules and red lines (AI + human)
 ├── README.md / README.en.md          # Chinese / English documentation
 ├── docs/                             # process documents and course deliverables
@@ -119,7 +127,8 @@ travel_system/
 │   ├── 05_llm_evaluation.md          # LLM comparison and capability summary
 │   ├── 06_member_c_design_and_test.md# diary / search / compression / AIGC design (member C)
 │   ├── 07_recommend_query_detail.md  # recommendation / search / nearby design (member B)
-│   └── 09_env_and_issues.md          # environment setup and issue log
+│   ├── 09_env_and_issues.md          # environment setup and issue log
+│   └── 10_server_storage.md          # server storage: design, schema, deploy, verify, rollback
 ├── data/
 │   ├── README.md                     # field dictionary, provenance, coverage, reproduction
 │   ├── raw/                          # three-stage attraction pipeline: SPARQL → enrich → CSV
@@ -127,7 +136,9 @@ travel_system/
 ├── scripts/crawler/                  # data collection and validation (Python 3, stdlib only)
 │   ├── fetch_attractions.py          # three-stage crawler with resume and offline rebuild
 │   └── validate_data.py              # encoding / count / dedup / coordinate / field checks
-├── tools/seed_users.cpp              # generates the initial multi-user dataset
+├── tools/
+│   ├── seed_users.cpp                # generates the initial multi-user dataset
+│   └── remote_check.cpp              # end-to-end storage self-check (register / profile / diary)
 ├── include/                          # public headers (contract layer, synced by all three)
 │   ├── common/                       # types.h / poi_types.h / diary_types.h
 │   ├── ds/                           # ArrayList, MinIndexHeap, BinaryHeap, DirectedGraph,
@@ -142,7 +153,8 @@ travel_system/
 ├── src/                              # implementations mirroring include/ (core / services /
 │                                     # storage / aigc / ui)
 │   └── ui/                           # main.cpp (module selector) / main_window (A) /
-│                                     # member_b_main_window (B) / diary_main_window (C)
+│                                     # member_b_main_window (B) / diary_main_window (C) /
+│                                     # remote_store (HTTP client for server storage)
 └── tests/                            # unit tests and benchmarks
     ├── test_core.cpp                 # member A: graph and road-network algorithms (90 assertions)
     ├── test_member_b.cpp             # member B: recommendation / search / nearby / users (3255 + bench)
@@ -225,7 +237,27 @@ What the scripts do:
                                                    # member A: plan a sample route and screenshot
 ./build/bin/travel_system.exe --module=memberb --demo --shot-dir shots/
                                                    # member B: drive all 4 tabs and screenshot each
+./build/bin/remote_check.exe --server=http://47.93.87.66:8710
+                                                   # storage self-check: register → profile → diary → read back
 ```
+
+#### Server storage (accounts / profiles / favourites / history / diaries)
+
+Accounts and diaries go to `http://47.93.87.66:8710` by default. Address precedence:
+`--server=<url>` > `TS_SERVER_URL` > `config/server.json` > compiled-in default.
+When the server is unreachable the client silently falls back to `data/users/users.csv`
+and `data/diaries.tdat`, so the UI never blocks.
+
+```bash
+./build/bin/travel_system.exe --module=memberb                                 # default server
+./build/bin/travel_system.exe --module=diary --server=http://127.0.0.1:8799    # local dev server
+TS_SERVER_URL=http://127.0.0.1:9 ./build/bin/travel_system.exe --module=diary  # force local-only mode
+
+python server/server.py --host 127.0.0.1 --port 8799 --db /tmp/travel.db       # run a server locally
+```
+
+Deployment, schema, migration and rollback are documented in
+[docs/10_server_storage.md](docs/10_server_storage.md).
 
 Data preparation (finished data is already committed; the commands below only reproduce or extend it):
 
@@ -258,7 +290,8 @@ A git-ignored `config/secrets.local.json` is also supported. Without a key the A
 | 2. Data structures and algorithm library | 2026.10 | MinHeap, Trie, HashTable, graph, Dijkstra/`A*`, TSP, KMP/AC, Huffman/LZ77 | ✅ Done: 8 hand-written structures + 20+ algorithms, all unit-tested and benchmarked |
 | 3. Integration and Qt UI | 2026.11 | Multi-user, recommendation/search, map navigation, nearby facilities, diary community | ✅ Done: all three windows (routing, recommend/search with 4 tabs, diary) run against the real back end |
 | 4. AIGC and comparative experiments | 2026.12 | Animation generation, algorithm benchmarks, LLM comparison | 🟡 In progress: storyboard generation and 25 fps rendering done (with offline fallback); evaluation draft exists |
-| 5. Documents and packaging | before 2027.1 | 8 documents, `report.doc`, packaged `run.exe` | ⬜ Not started |
+| 5. Server-side storage | 2026.12 | Move accounts / profiles / favourites / history / diaries to a server, keep an offline fallback | ✅ Done: `server/` (Python + SQLite) + `RemoteStore`; deployed at 47.93.87.66:8710 with 12 accounts and 30 diaries migrated |
+| 6. Documents and packaging | before 2027.1 | 9 documents, `report.doc`, packaged `run.exe` | ⬜ Not started |
 
 Measured numbers per module are in [docs/04_routing_detail.md](docs/04_routing_detail.md), [docs/07_recommend_query_detail.md](docs/07_recommend_query_detail.md) and [docs/06_member_c_design_and_test.md](docs/06_member_c_design_and_test.md).
 
@@ -322,6 +355,7 @@ test(facility): add correctness test for nearby lookup on a 200-edge network
 | [06 Diary / search / compression / AIGC design](docs/06_member_c_design_and_test.md) | Member C module design, benchmarks and user instructions | ✅ |
 | [07 Recommendation / search / nearby design](docs/07_recommend_query_detail.md) | Member B pseudocode, complexity tables, measurements and edge cases | ✅ |
 | [09 Environment and issues](docs/09_env_and_issues.md) | Development environment, setup steps, common build and link problems | ✅ |
+| [10 Server storage and deployment](docs/10_server_storage.md) | Current state, schema, API list, deployment commands, verification, rollback | ✅ |
 | [data/README.md](data/README.md) | Provenance and licensing, field dictionary, coverage, known gaps, reproduction | ✅ |
 
 The course requires the final delivery folder to be named `name1-name2-name3` and to contain `report.doc`, `run.exe`, `source_code/` and `document/`.

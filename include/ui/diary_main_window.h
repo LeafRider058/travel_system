@@ -27,6 +27,7 @@
 
 #include "aigc/aigc_animator.h"
 #include "services/diary_service.h"
+#include "remote_store.h"
 
 namespace travel::ui {
 
@@ -79,6 +80,18 @@ private:
     std::vector<DiaryEntry> currentDisplayed_;
     int selectedDiaryId_ = -1;
     QString activeCategory_ = QStringLiteral("全部");
+
+    // 服务器存储：日记以服务器为准，本地 TDAT 归档保留为离线回退
+    travel::net::RemoteStore remote_;
+    bool remoteReady_ = false;
+    QString remoteStatus_;  // 服务器状态描述，供界面提示
+    void loadDiariesFromServer();
+    void persistDiaryToServer(const DiaryEntry& entry);
+    // 写操作（发布/评分/点评）需要服务器会话；没有就弹口令框登录一次。
+    // 返回当前登录用户名（离线模式下返回本地用户栏名字）。
+    bool ensureServerSession(QString* outName);
+    int selectedUserId_ = -1;    // 服务器会话对应的 uid（离线模式为 -1）
+    QString selectedUserName_;   // 该 uid 的用户名，用作新日记的作者
 
     // 顶部用户栏
     QComboBox* userCombo_ = nullptr;

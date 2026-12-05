@@ -1,0 +1,5 @@
+{
+    "baseUrl": "http://47.93.87.66:8710",
+    "enabled": true,
+    "timeoutMs": 8000
+}

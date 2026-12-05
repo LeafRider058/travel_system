@@ -20,7 +20,7 @@
 
 本项目的考核重点不是「把功能做出来」，而是**自行设计数据结构、自行实现核心算法，并对多种算法做性能与效果对比**。因此仓库中所有核心查询、排序、图算法、文本检索与压缩算法均为手写实现，**不使用 STL 现成容器/算法在核心路径上替代**（详见 [docs/AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md) 中的「自研红线」）。
 
-> 当前状态：**核心数据结构与算法库已全部落地并通过测试**（`ts_tests` 90 项、`test_member_b` 3255 项、`test_member_c` 全绿），**路网导航、推荐查询、日记社区三个界面均已接入真实后端并可运行**（`travel_system.exe --module=route|memberb|diary`）。各模块进度见第七节「开发进度」。
+> 当前状态：**核心数据结构与算法库已全部落地并通过测试**（`ts_tests` 90 项、`test_member_b` 3255 项、`test_member_c` 全绿），**路网导航、推荐查询、日记社区三个界面均已接入真实后端并可运行**（`travel_system.exe --module=route|memberb|diary`）。账号、兴趣画像、收藏、足迹与日记已改为**服务器存储**（`http://47.93.87.66:8710`，SQLite + HTTP API），断网时自动回退本地文件，详见 [docs/10_server_storage.md](docs/10_server_storage.md)。各模块进度见第七节「开发进度」。
 
 ---
 
@@ -64,12 +64,12 @@
 | 层次 | 技术选型 | 实际使用情况 |
 | :--- | :--- | :--- |
 | 语言与标准 | C++17 | 全仓库统一，UTF-8 无 BOM，4 空格缩进 |
-| 构建系统 | CMake ≥ 3.20 + Ninja | 3 个静态库 + 6 个可执行目标（5 个命令行 + 1 个 Qt GUI），`enable_testing()` 接入 CTest |
+| 构建系统 | CMake ≥ 3.20 + Ninja | 3 个静态库 + 8 个可执行目标（7 个命令行 + 1 个 Qt GUI），`enable_testing()` 接入 CTest |
 | 图形界面 | Qt 6（Widgets + QGraphicsView 矢量绘制） | 三个窗口共用 `travel_system.exe`：路网导航、景点推荐与查询（4 个 Tab）、日记社区，`--module=route` / `memberb` / `diary` 切换 |
-| 网络请求 | Qt Network（`QNetworkAccessManager`） | AIGC 调用 OpenAI 兼容接口，**不依赖 libcurl** |
+| 网络请求 | Qt Network（`QNetworkAccessManager`） | 自建存储接口（HTTP/JSON）与 AIGC 调用共用，**不依赖 libcurl**；同步等待仅发生在用户点击后，带 8 秒超时 |
 | JSON 解析 | Qt JSON（`QJsonDocument`） | 请求体与响应解析，**不引入第三方 JSON 库** |
 | 多媒体合成 | FFmpeg（命令行调用，可选） | 存在 `ffmpeg` 时自动合成 MP4，缺失则导出 PNG 帧序列 |
-| 持久化 | 自定义文本 / 二进制格式 | 景点与用户用 CSV（RFC4180 子集），日记用 `.tdat` 二进制压缩包 |
+| 持久化 | 服务器 SQLite 3 + HTTP/JSON（`server/`），本地 CSV / `.tdat` 作离线回退 | 账号、画像、收藏、足迹、日记落服务器；景点与路网仍随客户端分发 |
 | 数据采集 | Python 3 标准库 | `urllib` + 手写正则解析，**不依赖 requests / bs4 / pandas** |
 | 版本管理 | Git + Gitee | `master` 主干，Conventional Commits |
 
@@ -94,7 +94,8 @@
 |   HashTable(FNV-1a 链地址) | SkipList | Trie(字节级) | IndexedTopK / PostingList |
 +----------------------------------------------------------------------------------+
 |                       数据与持久化层 (Storage & External)                        |
-|   459 条真实景点 CSV | 220 站点生成器 | 用户 CSV | 日记 .tdat | 大模型 HTTP API  |
+|  459 条真实景点 CSV | 220 站点生成器 | 服务器 SQLite（账号/画像/收藏/足迹）      |
+|  本地 CSV / .tdat（离线回退）| 大模型 HTTP API（分镜生成与动画渲染）             |
 +----------------------------------------------------------------------------------+
 ```
 
@@ -104,9 +105,15 @@
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 6 个可执行目标）
+├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 8 个可执行目标）
 ├── run.bat                           # 一键运行（Windows）：缺 exe 时自动构建，自包含部署
 ├── run.sh                            # 一键运行（Git Bash / Linux / macOS）
+├── server/                           # 服务器存储端（Python 3 标准库 + SQLite，无第三方依赖）
+│   ├── server.py                     # HTTP/JSON 接口 + Token 鉴权 + 库表读写
+│   ├── schema.sql                    # 建表脚本（WAL、外键、级联删除）
+│   ├── travel-system.service         # systemd 单元（开机自启、崩溃重启）
+│   └── deploy.sh                     # 一键部署（上传 + 安装 + 重启 + 健康自检）
+├── config/server.json                # 服务器地址配置（--server > 环境变量 > 本文件 > 默认值）
 ├── AGENTS.md                         # 仓库级编码规范与自研红线（供 AI 与人工共用）
 ├── README.md / README.en.md          # 中英文说明
 ├── docs/                             # 过程文档与课程交付文档
@@ -118,7 +125,8 @@ travel_system/
 │   ├── 05_llm_evaluation.md          # 大模型能力对比与开发能力总结
 │   ├── 06_member_c_design_and_test.md# 日记 / 检索 / 压缩 / AIGC 设计与实测（成员 C）
 │   ├── 07_recommend_query_detail.md  # 推荐 / 查询 / 周边详细设计与算法对比（成员 B）
-│   └── 09_env_and_issues.md          # 环境搭建与问题记录
+│   ├── 09_env_and_issues.md          # 环境搭建与问题记录
+│   └── 10_server_storage.md          # 服务器存储：方案、表结构、部署、验证与回滚
 ├── data/
 │   ├── README.md                     # 字段字典、数据来源与许可、复现与自检命令
 │   ├── raw/                          # 景点数据三阶段产物：SPARQL → 逐条富化 → 清洗后 CSV
@@ -126,7 +134,9 @@ travel_system/
 ├── scripts/crawler/                  # 数据采集与自检（Python 3，无第三方依赖）
 │   ├── fetch_attractions.py          # 三阶段爬虫，支持断点续跑与离线重建
 │   └── validate_data.py              # 编码 / 条数 / 去重 / 坐标 / 字段完整性自检
-├── tools/seed_users.cpp              # 生成初始多用户数据集
+├── tools/
+│   ├── seed_users.cpp                # 生成初始多用户数据集
+│   └── remote_check.cpp              # 服务器存储端到端自检（注册 / 画像 / 日记往返）
 ├── include/                          # 公共头文件（契约层，改动需三人同步）
 │   ├── common/                       # types.h / poi_types.h / diary_types.h
 │   ├── ds/                           # ArrayList、MinIndexHeap、BinaryHeap、DirectedGraph、
@@ -141,7 +151,8 @@ travel_system/
 ├── src/                              # 与 include/ 对应的实现（core / services / storage /
 │                                     # aigc / ui）
 │   └── ui/                           # main.cpp（模块选择器）/ main_window（A）/
-│                                     # member_b_main_window（B）/ diary_main_window（C）
+│                                     # member_b_main_window（B）/ diary_main_window（C）/
+│                                     # remote_store（服务器存储的 HTTP 客户端）
 └── tests/                            # 单元测试与基准
     ├── test_core.cpp                 # 成员 A：图与路网算法（90 项断言）
     ├── test_member_b.cpp             # 成员 B：推荐 / 查询 / 周边 / 多用户（3255 项断言 + 基准）
@@ -224,7 +235,25 @@ cmake --build build
                                                  # 成员 A 自动规划示例路径并截图自检
 ./build/bin/travel_system.exe --module=memberb --demo --shot-dir shots/
                                                  # 成员 B 依次驱动 4 个 Tab 并逐页截图
+./build/bin/remote_check.exe --server=http://47.93.87.66:8710
+                                                 # 服务器存储端到端自检（注册→画像→日记→回读）
 ```
+
+#### 服务器存储（账号 / 画像 / 收藏 / 足迹 / 日记）
+
+账号与日记默认走服务器 `http://47.93.87.66:8710`。地址优先级：
+`--server=<url>` > 环境变量 `TS_SERVER_URL` > `config/server.json` > 编译期默认值。
+服务器不可用时自动回退 `data/users/users.csv` 与 `data/diaries.tdat`，界面不阻塞。
+
+```bash
+./build/bin/travel_system.exe --module=memberb                    # 连默认服务器
+./build/bin/travel_system.exe --module=diary --server=http://127.0.0.1:8799   # 连本地调试服务端
+TS_SERVER_URL=http://127.0.0.1:9 ./build/bin/travel_system.exe --module=diary # 强制纯本地模式
+
+python server/server.py --host 127.0.0.1 --port 8799 --db /tmp/travel.db      # 本机起一个服务端
+```
+
+部署、表结构、迁移与回滚方式见 [docs/10_server_storage.md](docs/10_server_storage.md)。
 
 数据准备（本仓库已提交成品数据，以下命令仅用于复现或扩容）：
 
@@ -257,7 +286,8 @@ export TRAVEL_LLM_BASE_URL="https://api.example.com/v1"
 | 二、核心数据结构与算法库 | 2026.10 | MinHeap、Trie、HashTable、有向图、Dijkstra/`A*`、TSP、KMP/AC、Huffman/LZ77 | ✅ 完成：8 个自研结构 + 20 余种算法，全部有单测与基准 |
 | 三、业务联调与 Qt 界面 | 2026.11 | 多用户、推荐检索、地图导航、周边查询、日记社区 | ✅ 完成：路网导航、推荐查询（Top-K / 多关键字 / 周边 / 多用户 4 个 Tab）、日记社区三个界面均已接入真实后端并可运行 |
 | 四、AIGC 集成与对比实验 | 2026.12 | AIGC 动画生成、多算法基准对比、大模型横向评测 | 🟡 进行中：分镜生成与 25fps 渲染已实现（支持离线降级），评测文档有初稿 |
-| 五、文档定稿与打包验收 | 2027.1 前 | 8 项文档、`report.doc`、`run.exe` 打包 | ⬜ 未开始 |
+| 五、服务器化改造 | 2026.12 | 账号 / 画像 / 收藏 / 足迹 / 日记改服务器存储，保留离线回退 | ✅ 完成：`server/`（Python + SQLite）+ `RemoteStore`，已部署 47.93.87.66:8710，12 账号与 30 篇日记迁移完毕 |
+| 六、文档定稿与打包验收 | 2027.1 前 | 9 项文档、`report.doc`、`run.exe` 打包 | ⬜ 未开始 |
 
 各模块的实测数据见 [docs/04_routing_detail.md](docs/04_routing_detail.md)、[docs/07_recommend_query_detail.md](docs/07_recommend_query_detail.md)、[docs/06_member_c_design_and_test.md](docs/06_member_c_design_and_test.md)。
 
@@ -321,6 +351,7 @@ test(facility): 新增 200 边路网下周边设施查询正确性测试
 | [06 日记 / 检索 / 压缩 / AIGC 设计与实测](docs/06_member_c_design_and_test.md) | 成员 C 模块详细设计、实测基准与用户使用说明 | ✅ |
 | [07 推荐 / 查询 / 周边详细设计与算法对比](docs/07_recommend_query_detail.md) | 成员 B 模块的伪码、复杂度表、实测对比与边界条件 | ✅ |
 | [09 环境搭建与问题记录](docs/09_env_and_issues.md) | 开发环境、配置步骤、常见编译与链接问题 | ✅ |
+| [10 服务器存储与部署](docs/10_server_storage.md) | 现状梳理、表结构、接口清单、部署命令、验证结果、回滚方式 | ✅ |
 | [data/README.md](data/README.md) | 数据来源与许可、字段字典、覆盖率与已知缺口、复现命令 | ✅ |
 
 课程要求最终交付目录命名为 `姓名1-姓名2-姓名3`，包含 `report.doc`、`run.exe`、`source_code/`、`document/` 四部分。

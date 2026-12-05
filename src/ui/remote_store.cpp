@@ -1,0 +1,693 @@
+// src/ui/remote_store.cpp
+// 服务器持久化的 HTTP 客户端实现。
+//
+// 每类请求都用 QEventLoop 同步等待 finished 信号。这是 GUI 线程里的阻塞调用，
+// 但每次调用都发生在用户点按钮之后、且设置了 8 秒超时（`timeoutMs`），
+// 与仓库里既有的 map_view / aigc_animator 网络请求保持同一套风格，不引入新范式。
+#include "remote_store.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QProcessEnvironment>
+#include <QSaveFile>
+#include <QTimer>
+#include <QUrl>
+
+#include <cstring>
+
+namespace travel::net {
+namespace {
+
+QString g_overrideUrl;
+
+QString configPath() {
+    // 优先与可执行文件同级的 config/，其次当前工作目录的 config/
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString beside = appDir + QStringLiteral("/config/server.json");
+    if (QFileInfo::exists(beside)) return beside;
+    return QStringLiteral("config/server.json");
+}
+
+QString trimmed(const QString& text) { return text.trimmed(); }
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// 配置
+// ---------------------------------------------------------------------------
+void RemoteStore::setGlobalOverride(const QString& baseUrl) { g_overrideUrl = trimmed(baseUrl); }
+
+QString RemoteStore::globalOverride() { return g_overrideUrl; }
+
+RemoteConfig RemoteConfig::load() {
+    RemoteConfig cfg;
+
+    QFile file(configPath());
+    if (file.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+        file.close();
+        if (doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (obj.contains("baseUrl")) cfg.baseUrl = obj.value("baseUrl").toString();
+            if (obj.contains("enabled")) cfg.enabled = obj.value("enabled").toBool(true);
+            if (obj.contains("timeoutMs")) cfg.timeoutMs = obj.value("timeoutMs").toInt(8000);
+        }
+    }
+
+    const QString envUrl = trimmed(QProcessEnvironment::systemEnvironment().value("TS_SERVER_URL"));
+    if (!envUrl.isEmpty()) cfg.baseUrl = envUrl;
+
+    if (!g_overrideUrl.isEmpty()) cfg.baseUrl = g_overrideUrl;
+
+    while (cfg.baseUrl.endsWith('/')) cfg.baseUrl.chop(1);
+    if (cfg.timeoutMs < 500) cfg.timeoutMs = 500;
+    return cfg;
+}
+
+bool RemoteConfig::save(QString* error) const {
+    const QString path = configPath();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+
+    QJsonObject obj;
+    obj.insert("baseUrl", baseUrl);
+    obj.insert("enabled", enabled);
+    obj.insert("timeoutMs", timeoutMs);
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error != nullptr) *error = QStringLiteral("无法写入 %1").arg(path);
+        return false;
+    }
+    file.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        if (error != nullptr) *error = QStringLiteral("提交 %1 失败").arg(path);
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 构造
+// ---------------------------------------------------------------------------
+RemoteStore::RemoteStore(RemoteConfig config) : config_(std::move(config)) {
+    while (config_.baseUrl.endsWith('/')) config_.baseUrl.chop(1);
+}
+
+// ---------------------------------------------------------------------------
+// 底层请求
+// ---------------------------------------------------------------------------
+bool RemoteStore::request(const QByteArray& verb,
+                          const QString& path,
+                          const QByteArray& body,
+                          int* status,
+                          QByteArray* out,
+                          QString* error,
+                          int timeoutMs,
+                          int authUid) {
+    if (status != nullptr) *status = 0;
+    if (!config_.isConfigured()) {
+        if (error != nullptr) *error = QStringLiteral("服务器地址未配置或已被禁用");
+        return false;
+    }
+
+    const int budget = timeoutMs > 0 ? timeoutMs : config_.timeoutMs;
+    QNetworkRequest req{QUrl(config_.baseUrl + path)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::NoLessSafeRedirectPolicy);
+    if (authUid >= 0) {
+        const QString token = tokens_.value(authUid);
+        if (!token.isEmpty()) {
+            req.setRawHeader("Authorization", "Bearer " + token.toLatin1());
+        }
+    }
+
+    QNetworkReply* reply = nullptr;
+    if (verb == "GET") {
+        reply = manager_.get(req);
+    } else if (verb == "POST") {
+        reply = manager_.post(req, body);
+    } else if (verb == "DELETE") {
+        reply = manager_.deleteResource(req);
+    } else {
+        if (error != nullptr) *error = QStringLiteral("不支持的 HTTP 方法 %1").arg(QString::fromLatin1(verb));
+        return false;
+    }
+
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    bool timedOut = false;
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        reply->abort();
+        loop.quit();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    timer.start(budget);
+    if (!reply->isFinished()) loop.exec();
+    timer.stop();
+
+    const bool ok = reply->error() == QNetworkReply::NoError;
+    if (status != nullptr) {
+        *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    }
+    if (out != nullptr) *out = reply->readAll();
+
+    if (!ok) {
+        if (error != nullptr) {
+            if (timedOut) {
+                *error = QStringLiteral("连接 %1 超时（%2 ms）").arg(config_.baseUrl).arg(budget);
+            } else {
+                *error = QStringLiteral("%1：%2")
+                             .arg(config_.baseUrl, reply->errorString());
+            }
+        }
+    }
+    reply->deleteLater();
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 探活
+// ---------------------------------------------------------------------------
+bool RemoteStore::probe(QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/health", QByteArray(), &status, &body, &err, 3000)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("健康检查返回 HTTP %1").arg(status);
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 账号
+// ---------------------------------------------------------------------------
+bool RemoteStore::registerUser(const QString& name, const QString& password, int* uid, QString* error) {
+    QJsonObject payload;
+    payload.insert("name", name);
+    payload.insert("password", password);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/register", QJsonDocument(payload).toJson(QJsonDocument::Compact),
+                 &status, &body, &err)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (status != 200) {
+        if (error != nullptr) *error = obj.value("error").toString(QStringLiteral("注册失败"));
+        return false;
+    }
+    if (uid != nullptr) *uid = obj.value("uid").toInt(-1);
+    const QString token = obj.value("token").toString();
+    if (!token.isEmpty() && uid != nullptr) {
+        tokens_.insert(*uid, token);
+        sessionUid_ = *uid;  // 注册成功即视为已登录，日记写操作可直接带上令牌
+    }
+    return true;
+}
+
+bool RemoteStore::login(const QString& name, const QString& password, int* uid, QString* error) {
+    QJsonObject payload;
+    payload.insert("name", name);
+    payload.insert("password", password);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/login", QJsonDocument(payload).toJson(QJsonDocument::Compact),
+                 &status, &body, &err)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (status != 200) {
+        if (error != nullptr) *error = obj.value("error").toString(QStringLiteral("登录失败"));
+        return false;
+    }
+    if (uid != nullptr) *uid = obj.value("uid").toInt(-1);
+    const QString token = obj.value("token").toString();
+    if (!token.isEmpty() && uid != nullptr) {
+        tokens_.insert(*uid, token);
+        sessionUid_ = *uid;  // 登录即成为当前会话用户
+    }
+    return true;
+}
+
+bool RemoteStore::listUsers(QVector<RemoteUserSummary>* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/users", QByteArray(), &status, &body, &err)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("列出用户失败（HTTP %1）").arg(status);
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray users = QJsonDocument::fromJson(body).object().value("users").toArray();
+    for (const QJsonValue& value : users) {
+        const QJsonObject item = value.toObject();
+        RemoteUserSummary summary;
+        summary.uid = item.value("uid").toInt(-1);
+        summary.name = item.value("name").toString();
+        summary.role = item.value("role").toString(QStringLiteral("user"));
+        for (const QJsonValue& tag : item.value("interests").toArray()) {
+            summary.interests.append(tag.toString());
+        }
+        summary.favoriteCount = item.value("favoriteCount").toInt();
+        summary.historyCount = item.value("historyCount").toInt();
+        out->append(summary);
+    }
+    return true;
+}
+
+bool RemoteStore::fetchUser(int uid, RemoteUserInfo* out, QString* error) {
+    if (!tokens_.contains(uid)) {
+        if (error != nullptr) *error = QStringLiteral("尚未登录，无法读取用户资料");
+        return false;
+    }
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", QStringLiteral("/api/users/%1").arg(uid), QByteArray(), &status, &body,
+                 &err, -1, uid)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("读取用户资料失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+
+    const QJsonObject user = QJsonDocument::fromJson(body).object().value("user").toObject();
+    out->uid = user.value("uid").toInt(-1);
+    out->name = user.value("name").toString();
+    out->role = user.value("role").toString(QStringLiteral("user"));
+    out->interests.clear();
+    for (const QJsonValue& tag : user.value("interests").toArray()) out->interests.append(tag.toString());
+    out->favorites.clear();
+    for (const QJsonValue& v : user.value("favorites").toArray()) out->favorites.append(v.toInt());
+    out->history.clear();
+    for (const QJsonValue& v : user.value("history").toArray()) out->history.append(v.toInt());
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 用户数据（需要 token）
+// ---------------------------------------------------------------------------
+namespace {
+
+QByteArray patchJson(const QJsonObject& obj) {
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
+}  // namespace
+
+bool RemoteStore::pushInterests(int uid, const QStringList& tags, QString* error) {
+    QJsonObject payload;
+    QJsonArray array;
+    for (const QString& tag : tags) array.append(tag);
+    payload.insert("tags", array);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/interests").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, uid)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("保存兴趣失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::pushFavorite(int uid, int poiUid, bool on, QString* error) {
+    QJsonObject payload;
+    payload.insert("poiUid", poiUid);
+    payload.insert("on", on);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/favorites").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, uid)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("同步收藏失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::pushVisit(int uid, int poiUid, QString* error) {
+    QJsonObject payload;
+    payload.insert("poiUid", poiUid);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/history").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, uid)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("同步足迹失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 日记
+// ---------------------------------------------------------------------------
+bool RemoteStore::fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/diaries", QByteArray(), &status, &body, &err)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("拉取日记失败（HTTP %1）").arg(status);
+        return false;
+    }
+    if (out == nullptr) return true;
+
+    out->clear();
+    const QJsonArray diaries = QJsonDocument::fromJson(body).object().value("diaries").toArray();
+    for (const QJsonValue& value : diaries) {
+        const QJsonObject obj = value.toObject();
+        travel::DiaryEntry entry;
+        entry.id = obj.value("id").toInt();
+        entry.title = obj.value("title").toString().toStdString();
+        entry.authorId = obj.value("authorId").toString().toStdString();
+        entry.authorName = obj.value("authorName").toString().toStdString();
+        entry.destination = obj.value("destination").toString().toStdString();
+        entry.sourceInfo = obj.value("sourceInfo").toString().toStdString();
+        entry.content = obj.value("content").toString().toStdString();
+        entry.tags.clear();
+        for (const QJsonValue& tag : obj.value("tags").toArray()) entry.tags.push_back(tag.toString().toStdString());
+        entry.imagePaths.clear();
+        for (const QJsonValue& p : obj.value("imagePaths").toArray()) entry.imagePaths.push_back(p.toString().toStdString());
+        entry.videoPaths.clear();
+        for (const QJsonValue& p : obj.value("videoPaths").toArray()) entry.videoPaths.push_back(p.toString().toStdString());
+        entry.comments.clear();
+        for (const QJsonValue& c : obj.value("comments").toArray()) {
+            const QJsonObject item = c.toObject();
+            travel::DiaryComment comment;
+            comment.author = item.value("author").toString().toStdString();
+            comment.rating = item.value("rating").toDouble(5.0);
+            comment.content = item.value("content").toString().toStdString();
+            comment.source = item.value("source").toString().toStdString();
+            comment.date = item.value("date").toString().toStdString();
+            entry.comments.push_back(comment);
+        }
+        entry.views = obj.value("views").toInt();
+        entry.ratingSum = obj.value("ratingSum").toDouble();
+        entry.ratingCount = obj.value("ratingCount").toInt();
+        entry.createdAt = static_cast<int64_t>(obj.value("createdAt").toDouble());
+        entry.compressionAlgo = static_cast<travel::CompressionAlgo>(obj.value("compressionAlgo").toInt());
+        entry.originalContentBytes = static_cast<size_t>(obj.value("originalContentBytes").toDouble());
+        entry.compressedContentBytes = static_cast<size_t>(obj.value("compressedContentBytes").toDouble());
+        out->push_back(std::move(entry));
+    }
+    return true;
+}
+
+bool RemoteStore::pushDiary(const travel::DiaryEntry& entry, int* outId, QString* error) {
+    QJsonObject payload;
+    payload.insert("id", entry.id);
+    payload.insert("title", QString::fromStdString(entry.title));
+    payload.insert("authorId", QString::fromStdString(entry.authorId));
+    payload.insert("authorName", QString::fromStdString(entry.authorName));
+    payload.insert("destination", QString::fromStdString(entry.destination));
+    payload.insert("sourceInfo", QString::fromStdString(entry.sourceInfo));
+    payload.insert("content", QString::fromStdString(entry.content));
+    QJsonArray tags;
+    for (const std::string& tag : entry.tags) tags.append(QString::fromStdString(tag));
+    payload.insert("tags", tags);
+    QJsonArray images;
+    for (const std::string& p : entry.imagePaths) images.append(QString::fromStdString(p));
+    payload.insert("imagePaths", images);
+    QJsonArray videos;
+    for (const std::string& p : entry.videoPaths) videos.append(QString::fromStdString(p));
+    payload.insert("videoPaths", videos);
+    QJsonArray comments;
+    for (const travel::DiaryComment& comment : entry.comments) {
+        QJsonObject item;
+        item.insert("author", QString::fromStdString(comment.author));
+        item.insert("rating", comment.rating);
+        item.insert("content", QString::fromStdString(comment.content));
+        item.insert("source", QString::fromStdString(comment.source));
+        item.insert("date", QString::fromStdString(comment.date));
+        comments.append(item);
+    }
+    payload.insert("comments", comments);
+    payload.insert("views", entry.views);
+    payload.insert("ratingSum", entry.ratingSum);
+    payload.insert("ratingCount", entry.ratingCount);
+    payload.insert("createdAt", static_cast<double>(entry.createdAt));
+    payload.insert("compressionAlgo", static_cast<int>(entry.compressionAlgo));
+    payload.insert("originalContentBytes", static_cast<double>(entry.originalContentBytes));
+    payload.insert("compressedContentBytes", static_cast<double>(entry.compressedContentBytes));
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/diaries", patchJson(payload), &status, &body, &err, -1,
+                 sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (status != 200) {
+        if (error != nullptr) *error = obj.value("error").toString(QStringLiteral("保存日记失败"));
+        return false;
+    }
+    if (outId != nullptr) *outId = obj.value("id").toInt(entry.id);
+    return true;
+}
+
+bool RemoteStore::deleteDiary(int diaryId, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("DELETE", QStringLiteral("/api/diaries/%1").arg(diaryId), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("删除日记失败（HTTP %1）").arg(status);
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::bumpViews(int diaryId, int* views, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/diaries/%1/view").arg(diaryId), QByteArray("{}"),
+                 &status, &body, &err)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("更新浏览量失败（HTTP %1）").arg(status);
+        return false;
+    }
+    if (views != nullptr) *views = QJsonDocument::fromJson(body).object().value("views").toInt();
+    return true;
+}
+
+bool RemoteStore::rateDiary(int diaryId, double score, QString* error) {
+    QJsonObject payload;
+    payload.insert("score", score);
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/diaries/%1/rate").arg(diaryId), patchJson(payload),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("评分失败（HTTP %1）").arg(status);
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, QString* error) {
+    QJsonObject payload;
+    payload.insert("author", QString::fromStdString(comment.author));
+    payload.insert("rating", comment.rating);
+    payload.insert("content", QString::fromStdString(comment.content));
+    payload.insert("source", QString::fromStdString(comment.source));
+    payload.insert("date", QString::fromStdString(comment.date));
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/diaries/%1/comments").arg(diaryId), patchJson(payload),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("发表评论失败（HTTP %1）").arg(status);
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 统计与迁移
+// ---------------------------------------------------------------------------
+bool RemoteStore::stats(int* userCount, int* diaryCount, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/health", QByteArray(), &status, &body, &err, 3000)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("读取统计失败（HTTP %1）").arg(status);
+        return false;
+    }
+    const QJsonObject statsObj = QJsonDocument::fromJson(body).object().value("stats").toObject();
+    if (userCount != nullptr) *userCount = statsObj.value("users").toInt();
+    if (diaryCount != nullptr) *diaryCount = statsObj.value("diaries").toInt();
+    return true;
+}
+
+bool RemoteStore::importUsers(const QVector<QJsonObject>* users, int* imported, QString* error) {
+    QJsonArray array;
+    if (users != nullptr) {
+        for (const QJsonObject& item : *users) array.append(item);
+    }
+    QJsonObject payload;
+    payload.insert("users", array);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/users/import", patchJson(payload), &status, &body, &err, 20000)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (status != 200) {
+        if (error != nullptr) *error = obj.value("error").toString(QStringLiteral("导入用户失败"));
+        return false;
+    }
+    if (imported != nullptr) *imported = obj.value("imported").toInt();
+    return true;
+}
+
+bool RemoteStore::importDiaries(const std::vector<travel::DiaryEntry>& entries, int* imported,
+                                QString* error) {
+    QJsonArray array;
+    for (const travel::DiaryEntry& entry : entries) {
+        QJsonObject payload;
+        payload.insert("id", entry.id);
+        payload.insert("title", QString::fromStdString(entry.title));
+        payload.insert("authorId", QString::fromStdString(entry.authorId));
+        payload.insert("authorName", QString::fromStdString(entry.authorName));
+        payload.insert("destination", QString::fromStdString(entry.destination));
+        payload.insert("sourceInfo", QString::fromStdString(entry.sourceInfo));
+        payload.insert("content", QString::fromStdString(entry.content));
+        QJsonArray tags;
+        for (const std::string& tag : entry.tags) tags.append(QString::fromStdString(tag));
+        payload.insert("tags", tags);
+        QJsonArray images;
+        for (const std::string& p : entry.imagePaths) images.append(QString::fromStdString(p));
+        payload.insert("imagePaths", images);
+        QJsonArray videos;
+        for (const std::string& p : entry.videoPaths) videos.append(QString::fromStdString(p));
+        payload.insert("videoPaths", videos);
+        QJsonArray comments;
+        for (const travel::DiaryComment& comment : entry.comments) {
+            QJsonObject item;
+            item.insert("author", QString::fromStdString(comment.author));
+            item.insert("rating", comment.rating);
+            item.insert("content", QString::fromStdString(comment.content));
+            item.insert("source", QString::fromStdString(comment.source));
+            item.insert("date", QString::fromStdString(comment.date));
+            comments.append(item);
+        }
+        payload.insert("comments", comments);
+        payload.insert("views", entry.views);
+        payload.insert("ratingSum", entry.ratingSum);
+        payload.insert("ratingCount", entry.ratingCount);
+        payload.insert("createdAt", static_cast<double>(entry.createdAt));
+        payload.insert("compressionAlgo", static_cast<int>(entry.compressionAlgo));
+        payload.insert("originalContentBytes", static_cast<double>(entry.originalContentBytes));
+        payload.insert("compressedContentBytes", static_cast<double>(entry.compressedContentBytes));
+        array.append(payload);
+    }
+    QJsonObject root;
+    root.insert("diaries", array);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/diaries/import", patchJson(root), &status, &body, &err, 30000)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (status != 200) {
+        if (error != nullptr) *error = obj.value("error").toString(QStringLiteral("导入日记失败"));
+        return false;
+    }
+    if (imported != nullptr) *imported = obj.value("imported").toInt();
+    return true;
+}
+
+}  // namespace travel::net

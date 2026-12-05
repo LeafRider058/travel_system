@@ -52,6 +52,9 @@ public:
     // 6. 预置丰富中英文示范数据（涵盖多用户、高校校园与热门景区）
     void seedSampleData();
 
+    // 6.5 清空内存中的全部日记与索引（服务器模式下拉取远端数据前调用）
+    void clear();
+
     // 7. 成员 C 多算法性能基准对比套件（返回真实耗时与压缩率数据）
     static std::vector<BenchmarkRow> runPerformanceBenchmarks();
 

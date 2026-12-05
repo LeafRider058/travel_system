@@ -109,6 +109,15 @@ public:
     // 浏览历史（保留最近 kHistoryLimit 条，重复浏览去重后置顶）
     bool recordVisit(int uid, int poiUid);
 
+    // 服务器模式用：只同步资料，不携带口令摘要。
+    // 口令校验交给服务端，本地不再需要 hash/salt；uid 由服务端分配。
+    // 若该 uid 已存在则原地更新（保留原 passwordHash/salt，避免把本地缓存覆盖坏）。
+    bool upsertProfile(int uid, const std::string& name,
+                       const ArrayList<std::string>& interestTags,
+                       const ArrayList<int>& favorites,
+                       const ArrayList<int>& history,
+                       UserRole role = UserRole::kUser);
+
     // 序列化（CSV 一行一用户，逗号分隔；字段内 '|' 分隔列表）
     // 为了不让 CSV 读写层变成公共依赖，这里用 std::string 的行数组交换
     ArrayList<std::string> toCsvLines() const;

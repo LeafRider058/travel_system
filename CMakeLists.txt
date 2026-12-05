@@ -185,6 +185,8 @@ if(TS_BUILD_GUI)
             src/ui/nearby_map_widget.h
             src/ui/map_tiles.cpp
             src/ui/map_tiles.h
+            src/ui/remote_store.cpp
+            src/ui/remote_store.h
             src/ui/ai_chat_widget.cpp
             src/ui/ai_chat_widget.h
             src/aigc/aigc_animator.cpp
@@ -287,6 +289,26 @@ if(TS_BUILD_GUI)
         set_target_properties(test_llm_api PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
         add_test(NAME llm_protocol_tests COMMAND test_llm_api)
+
+        # 服务器存储端到端自检：用与 GUI 完全相同的 RemoteStore 代码路径
+        # 对一个运行中的服务器做「注册 -> 画像 -> 日记」往返验证。
+        # 不连数据库、不依赖 GUI，可在 CI 或部署后直接执行。
+        add_executable(remote_check
+            tools/remote_check.cpp
+            src/ui/remote_store.cpp
+            src/ui/remote_store.h
+        )
+        target_include_directories(remote_check PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+        )
+        target_link_libraries(remote_check PRIVATE
+            travel_diary_core
+            Qt6::Core
+            Qt6::Network
+        )
+        set_target_properties(remote_check PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
     else()
         message(WARNING "Qt6 not found -> GUI target skipped (core libraries and tests still build). "
                         "Pass -DCMAKE_PREFIX_PATH=<Qt>/6.8.0/mingw_64 to enable it.")

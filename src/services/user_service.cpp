@@ -391,6 +391,48 @@ bool UserService::recordVisit(int uid, int poiUid) {
     return true;
 }
 
+bool UserService::upsertProfile(int uid, const std::string& name,
+                                const ArrayList<std::string>& interestTags,
+                                const ArrayList<int>& favorites,
+                                const ArrayList<int>& history,
+                                UserRole role) {
+    if (uid <= 0 || name.empty()) return false;
+
+    const int* slot = uidToIndex_.find(uid);
+    if (slot == nullptr) {
+        // 首次从服务器同步下来：本地没有口令摘要，留空即可。
+        // 服务端模式下的 login() 不会被调用（口令校验在服务器），所以空摘要不会造成越权。
+        UserRecord record;
+        record.uid = uid;
+        record.name = name;
+        record.role = role;
+        record.interestTags = interestTags;
+        record.favorites = favorites;
+        record.history = history;
+        users_.pushBack(record);
+        uidToIndex_.insertOrAssign(uid, users_.size() - 1);
+        nameToIndex_.insertOrAssign(name, users_.size() - 1);
+        if (uid >= nextUid_) nextUid_ = uid + 1;
+        return true;
+    }
+
+    UserRecord* record = &users_[*slot];
+    if (record->name != name) {
+        // 名字变了要把旧的反查索引摘掉，否则 findByName 会指向脏位置
+        const int* nameSlot = nameToIndex_.find(record->name);
+        if (nameSlot != nullptr && *nameSlot == *slot) nameToIndex_.erase(record->name);
+        record->name = name;
+        nameToIndex_.insertOrAssign(name, *slot);
+    }
+    record->role = role;
+    record->interestTags = interestTags;
+    record->favorites = favorites;
+    record->history = history;
+    while (record->history.size() > kHistoryLimit) record->history.popBack();
+    if (uid >= nextUid_) nextUid_ = uid + 1;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // 序列化：一行一个用户
 // 格式：uid,name,password_hash,salt,interest_tags,favorites,history

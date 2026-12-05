@@ -12,6 +12,8 @@
 
 #include <QMainWindow>
 #include <QTabWidget>
+#include <QHash>
+#include <QPair>
 #include <QString>
 #include <QVector>
 
@@ -22,6 +24,7 @@
 #include "services/route_service.h"
 #include "services/user_service.h"
 #include "storage/attraction_catalog.h"
+#include "remote_store.h"
 
 class QCheckBox;
 class QComboBox;
@@ -105,6 +108,14 @@ private:
     void setQueryStatus(const QString& text);
     void setNearbyStatus(const QString& text);
 
+    // ---- 服务器存储（多用户）----
+    // 服务器可用时，登录/注册/画像/收藏/足迹全部写服务器；不可用时退回本地 CSV。
+    void refreshUsersFromServer();
+    void syncProfileToServer(int uid);
+    void syncFavoriteToServer(int uid, int poiUid, bool on);
+    void syncVisitToServer(int uid, int poiUid);
+    void reportStorageMode(const QString& action, const QString& serverError);
+
     // ---- 后端 ----
     ts::AttractionCatalog catalog_;
     ts::RecommendEngine recommend_;
@@ -115,6 +126,14 @@ private:
     QString catalogPath_;
     QString usersPath_;
     bool catalogReady_ = false;
+
+    // 服务器存储状态：remoteReady_ 为 true 时以服务器为准，否则退回本地 CSV
+    travel::net::RemoteStore remote_;
+    bool remoteReady_ = false;
+    QString remoteStatus_;
+    // 服务器只回公开摘要（uid/名字/兴趣/计数），不泄露他人收藏明细。
+    // 列表按摘要渲染，这里缓存计数，避免把「0 / 0」当成真实数据展示。
+    QHash<int, QPair<int, int>> remoteCounts_;  // uid -> (收藏数, 历史数)  // 供界面提示的服务器状态描述
 
     int currentUserId_ = -1;
     QVector<int> recommendUids_;  // 推荐结果行 -> POI uid

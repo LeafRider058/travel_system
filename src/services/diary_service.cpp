@@ -532,6 +532,15 @@ bool DiaryService::loadFromFileOnce(const std::string& filePath) {
     return true;
 }
 
+void DiaryService::clear() {
+    idIndex_.clear();
+    titleHashIndex_.clear();
+    titleSkipIndex_.clear();
+    destinationIndex_.clear();
+    fullTextIndex_.clear();
+    nextId_ = 1;
+}
+
 void DiaryService::seedSampleData() {
     if (!idIndex_.empty()) {
         return;

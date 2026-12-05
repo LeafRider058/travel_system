@@ -19,6 +19,7 @@
 #include "app_theme.h"
 #include "main_window.h"              // 路网导航与地图
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
+#include "remote_store.h"             // 服务器存储配置（--server / 配置文件）
 #include "ui/diary_main_window.h"     // 日记社区 + 压缩 + AIGC
 #include "unified_app_window.h"       // 一体化现代主窗口
 
@@ -69,13 +70,24 @@ int main(int argc, char** argv) {
     QCommandLineOption focusOption(QStringLiteral("focus"),
                                    QStringLiteral("route 模块精准定位指定坐标：名称,lat,lon"),
                                    QStringLiteral("spec"));
+    QCommandLineOption serverOption(
+        QStringLiteral("server"),
+        QStringLiteral("指定服务器存储地址，如 http://47.93.87.66:8710（优先级最高，"
+                       "其次环境变量 TS_SERVER_URL、config/server.json）"),
+        QStringLiteral("url"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
     parser.addOption(shotDirOption);
     parser.addOption(layerOption);
     parser.addOption(focusOption);
+    parser.addOption(serverOption);
     parser.process(app);
+
+    // 必须在任何窗口构造之前生效：窗口构造时就会探测服务器并拉取数据
+    if (parser.isSet(serverOption)) {
+        travel::net::RemoteStore::setGlobalOverride(parser.value(serverOption));
+    }
 
     const QString module = parser.value(moduleOption).trimmed().toLower();
 

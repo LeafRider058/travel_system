@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""智游系统 · 服务端 API
+
+单文件实现，只依赖 Python 3.8+ 标准库（http.server / sqlite3 / hmac / hashlib），
+无需 pip 安装任何东西。设计目标：
+
+  * 存储账号、兴趣画像、收藏、足迹、日记与评论等「需要跨设备共享」的数据；
+  * 459 条景点目录、路网拓扑、地图瓦片属于只读静态数据，随客户端分发，不在此库；
+  * 密码永不明文落库：新注册用 PBKDF2-HMAC-SHA256（12 万轮）；
+    旧版客户端迁移过来的账号保留原 FNV-1a 摘要格式，服务端按同算法校验，
+    因此老用户口令无需重置即可继续登录；
+  * 认证用 HMAC-SHA256 签名的无状态 Bearer Token，服务端不存会话表。
+
+用法：
+    python3 server.py --host 0.0.0.0 --port 8710 --db /opt/travel_system/data/travel.db
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+# ---------------------------------------------------------------------------
+# 常量
+# ---------------------------------------------------------------------------
+PBKDF2_ROUNDS = 120_000
+TOKEN_TTL_SECONDS = 30 * 24 * 3600      # 30 天
+MAX_BODY_BYTES = 8 * 1024 * 1024        # 单请求上限 8 MB（日记正文可能较长）
+HISTORY_LIMIT = 20
+MAX_INTERESTS = 12
+NAME_PATTERN = re.compile(r"^[^\s,|\\\"]{1,32}$")
+MIN_PASSWORD_LEN = 4
+
+SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
+
+
+# ---------------------------------------------------------------------------
+# 密码摘要
+# ---------------------------------------------------------------------------
+def _hex16(value: int) -> str:
+    return format(value & 0xFFFFFFFFFFFFFFFF, "016x")
+
+
+def _fnv1a(text: str) -> int:
+    h = 14695981039346656037
+    for byte in text.encode("utf-8"):
+        h ^= byte
+        h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def legacy_fnv_hash(password: str, salt: str) -> str:
+    """复刻客户端 UserService::hashPassword（1024 轮 FNV-1a），用于校验老账号。"""
+    digest = _fnv1a(salt + password)
+    for _ in range(1024):
+        digest = _fnv1a(_hex16(digest) + salt)
+    return _hex16(digest) + _hex16(_fnv1a(salt + _hex16(digest)))
+
+
+def make_password_record(password: str) -> tuple[str, str]:
+    """返回 (salt, password_hash)，格式 pbkdf2_sha256$轮数$盐$摘要。"""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                                 salt.encode("utf-8"), PBKDF2_ROUNDS).hex()
+    return salt, f"pbkdf2_sha256${PBKDF2_ROUNDS}${salt}${digest}"
+
+
+def verify_password(password: str, salt: str, stored: str) -> bool:
+    if stored.startswith("pbkdf2_sha256$"):
+        parts = stored.split("$")
+        if len(parts) != 4:
+            return False
+        rounds = int(parts[1])
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                                     parts[2].encode("utf-8"), rounds).hex()
+        return hmac.compare_digest(digest, parts[3])
+    if stored.startswith("fnv1a1024$"):
+        expected = stored.split("$", 1)[1]
+        return hmac.compare_digest(legacy_fnv_hash(password, salt), expected)
+    # 兼容早期只存裸摘要的记录
+    return hmac.compare_digest(legacy_fnv_hash(password, salt), stored)
+
+
+# ---------------------------------------------------------------------------
+# Token
+# ---------------------------------------------------------------------------
+class TokenSigner:
+    def __init__(self, secret: bytes):
+        self._secret = secret
+
+    def issue(self, uid: int) -> str:
+        exp = int(time.time()) + TOKEN_TTL_SECONDS
+        payload = f"{uid}:{exp}".encode("ascii")
+        mac = hmac.new(self._secret, payload, hashlib.sha256).digest()
+        raw = payload + b"." + mac
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    def verify(self, token: str) -> int | None:
+        try:
+            padded = token + "=" * (-len(token) % 4)
+            raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+            payload, mac = raw.rsplit(b".", 1)
+            uid_text, exp_text = payload.split(b":")
+            expected = hmac.new(self._secret, payload, hashlib.sha256).digest()
+            if not hmac.compare_digest(mac, expected):
+                return None
+            if int(exp_text) < int(time.time()):
+                return None
+            return int(uid_text)
+        except Exception:
+            return None
+
+
+# ---------------------------------------------------------------------------
+# 数据库
+# ---------------------------------------------------------------------------
+class Store:
+    def __init__(self, db_path: str):
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            with open(SCHEMA_PATH, "r", encoding="utf-8") as fh:
+                self._conn.executescript(fh.read())
+            self._migrate()
+            self._conn.commit()
+
+    def _migrate(self) -> None:
+        """把旧库补齐到当前结构（只在缺列时执行，已有数据不动）。"""
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(users)")}
+        if "role" not in cols:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+            # 旧库第一个账号视为管理员，避免升级后没人能管理用户表
+            self._conn.execute(
+                "UPDATE users SET role = 'admin' WHERE uid = (SELECT MIN(uid) FROM users)")
+
+    # -- 基础 ------------------------------------------------------------
+    def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, args).fetchall()
+
+    def _x(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
+        with self._lock:
+            cur = self._conn.execute(sql, args)
+            self._conn.commit()
+            return cur
+
+    # -- 账号 ------------------------------------------------------------
+    def create_user(self, name: str, password: str) -> tuple[int | None, str]:
+        if not NAME_PATTERN.match(name):
+            return None, "用户名不合法（1-32 字符，不能含空格、逗号、竖线、引号）"
+        if len(password) < MIN_PASSWORD_LEN:
+            return None, f"密码至少 {MIN_PASSWORD_LEN} 位"
+        if self._q("SELECT 1 FROM users WHERE name = ?", (name,)):
+            return None, "用户名已被占用"
+        salt, record = make_password_record(password)
+        now = int(time.time())
+        # 第一个注册的账号自动成为管理员（与客户端 ensureDefaultAdmin 语义一致）
+        role = "admin" if not self._q("SELECT 1 FROM users LIMIT 1") else "user"
+        cur = self._x(
+            "INSERT INTO users(name, password_hash, salt, role, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?)", (name, record, salt, role, now, now))
+        return int(cur.lastrowid), ""
+
+    def import_legacy_user(self, uid: int, name: str, salt: str, password_hash: str,
+                           interests: list[str], favorites: list[int],
+                           history: list[int], role: str = "user") -> None:
+        """迁移旧客户端 CSV：保留原 salt/摘要与角色，老口令继续可登录。"""
+        now = int(time.time())
+        stored = password_hash if "$" in password_hash else f"fnv1a1024${password_hash}"
+        role = "admin" if role == "admin" else "user"
+        self._x(
+            "INSERT INTO users(uid, name, password_hash, salt, role, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?)"
+            " ON CONFLICT(uid) DO UPDATE SET name=excluded.name,"
+            " password_hash=excluded.password_hash, salt=excluded.salt,"
+            " role=excluded.role, updated_at=excluded.updated_at",
+            (uid, name, stored, salt, role, now, now))
+        self._x("DELETE FROM user_interests WHERE uid = ?", (uid,))
+        for tag in interests:
+            self._x("INSERT OR IGNORE INTO user_interests(uid, tag) VALUES(?,?)", (uid, tag))
+        self._x("DELETE FROM user_favorites WHERE uid = ?", (uid,))
+        for poi in favorites:
+            self._x("INSERT OR IGNORE INTO user_favorites(uid, poi_uid, created_at)"
+                    " VALUES(?,?,?)", (uid, poi, now))
+        self._x("DELETE FROM user_history WHERE uid = ?", (uid,))
+        for poi in history[:HISTORY_LIMIT]:
+            self._x("INSERT OR IGNORE INTO user_history(uid, poi_uid, visited_at)"
+                    " VALUES(?,?,?)", (uid, poi, now))
+
+    def authenticate(self, name: str, password: str) -> int | None:
+        rows = self._q("SELECT uid, salt, password_hash FROM users WHERE name = ?", (name,))
+        if not rows:
+            return None
+        row = rows[0]
+        if verify_password(password, row["salt"], row["password_hash"]):
+            return int(row["uid"])
+        return None
+
+    def user_exists(self, uid: int) -> bool:
+        return bool(self._q("SELECT 1 FROM users WHERE uid = ?", (uid,)))
+
+    def user_payload(self, uid: int) -> dict | None:
+        rows = self._q("SELECT uid, name, role, created_at FROM users WHERE uid = ?", (uid,))
+        if not rows:
+            return None
+        row = rows[0]
+        interests = [r["tag"] for r in
+                     self._q("SELECT tag FROM user_interests WHERE uid = ? ORDER BY tag", (uid,))]
+        favorites = [int(r["poi_uid"]) for r in
+                     self._q("SELECT poi_uid FROM user_favorites WHERE uid = ?"
+                             " ORDER BY created_at", (uid,))]
+        history = [int(r["poi_uid"]) for r in
+                   self._q("SELECT poi_uid FROM user_history WHERE uid = ?"
+                           " ORDER BY visited_at DESC LIMIT ?", (uid, HISTORY_LIMIT))]
+        return {"uid": int(row["uid"]), "name": row["name"],
+                "role": row["role"] or "user",
+                "createdAt": int(row["created_at"]),
+                "interests": interests, "favorites": favorites, "history": history}
+
+    def list_users(self) -> list[dict]:
+        # 列表页要展示「兴趣标签」与「收藏/足迹条数」，但不应泄露他人收藏明细，
+        # 所以这里只回聚合计数 + 标签名。
+        out = []
+        for row in self._q("SELECT uid, name, role FROM users ORDER BY uid"):
+            uid = int(row["uid"])
+            tags = [r["tag"] for r in
+                    self._q("SELECT tag FROM user_interests WHERE uid = ? ORDER BY tag", (uid,))]
+            favs = self._q("SELECT COUNT(*) AS n FROM user_favorites WHERE uid = ?", (uid,))
+            hist = self._q("SELECT COUNT(*) AS n FROM user_history WHERE uid = ?", (uid,))
+            out.append({"uid": uid, "name": row["name"], "role": row["role"] or "user",
+                        "interests": tags,
+                        "favoriteCount": int(favs[0]["n"]) if favs else 0,
+                        "historyCount": int(hist[0]["n"]) if hist else 0})
+        return out
+
+    def set_interests(self, uid: int, tags: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for tag in tags:
+            tag = tag.strip()
+            if tag and tag not in cleaned and len(cleaned) < MAX_INTERESTS:
+                cleaned.append(tag)
+        self._x("DELETE FROM user_interests WHERE uid = ?", (uid,))
+        for tag in cleaned:
+            self._x("INSERT OR IGNORE INTO user_interests(uid, tag) VALUES(?,?)", (uid, tag))
+        return cleaned
+
+    def set_favorite(self, uid: int, poi_uid: int, on: bool) -> None:
+        if on:
+            self._x("INSERT OR IGNORE INTO user_favorites(uid, poi_uid, created_at)"
+                    " VALUES(?,?,?)", (uid, poi_uid, int(time.time())))
+        else:
+            self._x("DELETE FROM user_favorites WHERE uid = ? AND poi_uid = ?", (uid, poi_uid))
+
+    def record_visit(self, uid: int, poi_uid: int) -> None:
+        self._x("INSERT INTO user_history(uid, poi_uid, visited_at) VALUES(?,?,?)"
+                " ON CONFLICT(uid, poi_uid) DO UPDATE SET visited_at=excluded.visited_at",
+                (uid, poi_uid, int(time.time())))
+        # 只保留最近 HISTORY_LIMIT 条
+        self._x(
+            "DELETE FROM user_history WHERE uid = ? AND poi_uid NOT IN ("
+            "  SELECT poi_uid FROM user_history WHERE uid = ?"
+            "  ORDER BY visited_at DESC LIMIT ?)", (uid, uid, HISTORY_LIMIT))
+
+    # -- 日记 ------------------------------------------------------------
+    def _diary_payload(self, row: sqlite3.Row) -> dict:
+        did = int(row["id"])
+        tags = [r["tag"] for r in
+                self._q("SELECT tag FROM diary_tags WHERE diary_id = ?", (did,))]
+        media = self._q("SELECT kind, path FROM diary_media WHERE diary_id = ? ORDER BY id", (did,))
+        comments = self._q(
+            "SELECT author, rating, content, source, date FROM diary_comments"
+            " WHERE diary_id = ? ORDER BY id", (did,))
+        return {
+            "id": did, "title": row["title"], "authorId": row["author_id"],
+            "authorName": row["author_name"], "destination": row["destination"],
+            "sourceInfo": row["source_info"], "content": row["content"],
+            "tags": tags,
+            "imagePaths": [m["path"] for m in media if m["kind"] == "image"],
+            "videoPaths": [m["path"] for m in media if m["kind"] == "video"],
+            "comments": [{"author": c["author"], "rating": float(c["rating"]),
+                          "content": c["content"], "source": c["source"],
+                          "date": c["date"]} for c in comments],
+            "views": int(row["views"]), "ratingSum": float(row["rating_sum"]),
+            "ratingCount": int(row["rating_count"]),
+            "createdAt": int(row["created_at"]),
+            "compressionAlgo": int(row["compression_algo"]),
+            "originalContentBytes": int(row["original_bytes"]),
+            "compressedContentBytes": int(row["compressed_bytes"]),
+        }
+
+    def list_diaries(self) -> list[dict]:
+        return [self._diary_payload(r) for r in
+                self._q("SELECT * FROM diaries ORDER BY id")]
+
+    def upsert_diary(self, d: dict) -> int:
+        did = int(d.get("id") or 0)
+        if did <= 0:
+            did = int(self._x("SELECT COALESCE(MAX(id),0)+1 FROM diaries").fetchone()[0])
+        now = int(time.time())
+        self._x(
+            "INSERT INTO diaries(id, title, author_id, author_name, destination, source_info,"
+            " content, views, rating_sum, rating_count, created_at, compression_algo,"
+            " original_bytes, compressed_bytes, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
+            " author_id=excluded.author_id, author_name=excluded.author_name,"
+            " destination=excluded.destination, source_info=excluded.source_info,"
+            " content=excluded.content, views=excluded.views,"
+            " rating_sum=excluded.rating_sum, rating_count=excluded.rating_count,"
+            " created_at=excluded.created_at, compression_algo=excluded.compression_algo,"
+            " original_bytes=excluded.original_bytes,"
+            " compressed_bytes=excluded.compressed_bytes, updated_at=excluded.updated_at",
+            (did, d.get("title", ""), d.get("authorId", ""), d.get("authorName", ""),
+             d.get("destination", ""), d.get("sourceInfo", ""), d.get("content", ""),
+             int(d.get("views", 0)), float(d.get("ratingSum", 0.0)),
+             int(d.get("ratingCount", 0)), int(d.get("createdAt", 0)),
+             int(d.get("compressionAlgo", 1)), int(d.get("originalContentBytes", 0)),
+             int(d.get("compressedContentBytes", 0)), now))
+
+        self._x("DELETE FROM diary_tags WHERE diary_id = ?", (did,))
+        for tag in d.get("tags", []):
+            self._x("INSERT OR IGNORE INTO diary_tags(diary_id, tag) VALUES(?,?)", (did, tag))
+
+        self._x("DELETE FROM diary_media WHERE diary_id = ?", (did,))
+        for path in d.get("imagePaths", []):
+            self._x("INSERT INTO diary_media(diary_id, kind, path) VALUES(?,?,?)",
+                    (did, "image", path))
+        for path in d.get("videoPaths", []):
+            self._x("INSERT INTO diary_media(diary_id, kind, path) VALUES(?,?,?)",
+                    (did, "video", path))
+
+        # 评论允许客户端整体覆盖（日记是单一作者的聚合对象）
+        self._x("DELETE FROM diary_comments WHERE diary_id = ?", (did,))
+        for c in d.get("comments", []):
+            self._x("INSERT INTO diary_comments(diary_id, author, rating, content, source,"
+                    " date, created_at) VALUES(?,?,?,?,?,?,?)",
+                    (did, c.get("author", ""), float(c.get("rating", 5.0)),
+                     c.get("content", ""), c.get("source", ""), c.get("date", ""), now))
+        return did
+
+    def delete_diary(self, did: int) -> bool:
+        cur = self._x("DELETE FROM diaries WHERE id = ?", (did,))
+        return cur.rowcount > 0
+
+    def bump_views(self, did: int) -> int | None:
+        cur = self._x("UPDATE diaries SET views = views + 1 WHERE id = ?", (did,))
+        if cur.rowcount == 0:
+            return None
+        row = self._q("SELECT views FROM diaries WHERE id = ?", (did,))[0]
+        return int(row["views"])
+
+    def add_rating(self, did: int, score: float) -> bool:
+        cur = self._x("UPDATE diaries SET rating_sum = rating_sum + ?,"
+                      " rating_count = rating_count + 1 WHERE id = ?", (score, did))
+        return cur.rowcount > 0
+
+    def add_comment(self, did: int, c: dict) -> bool:
+        if not self._q("SELECT 1 FROM diaries WHERE id = ?", (did,)):
+            return False
+        self._x("INSERT INTO diary_comments(diary_id, author, rating, content, source, date,"
+                " created_at) VALUES(?,?,?,?,?,?,?)",
+                (did, c.get("author", ""), float(c.get("rating", 5.0)),
+                 c.get("content", ""), c.get("source", ""), c.get("date", ""),
+                 int(time.time())))
+        return True
+
+    def stats(self) -> dict:
+        return {
+            "users": int(self._q("SELECT COUNT(*) c FROM users")[0]["c"]),
+            "diaries": int(self._q("SELECT COUNT(*) c FROM diaries")[0]["c"]),
+            "comments": int(self._q("SELECT COUNT(*) c FROM diary_comments")[0]["c"]),
+        }
+
+
+# ---------------------------------------------------------------------------
+# HTTP 层
+# ---------------------------------------------------------------------------
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "TravelSystemAPI/1.0"
+    store: Store
+    signer: TokenSigner
+
+    # -- 工具 ------------------------------------------------------------
+    def log_message(self, fmt, *args):  # 精简日志，带时间戳
+        sys.stderr.write("[%s] %s - %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                                             self.address_string(), fmt % args))
+
+    def _send(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        if length > MAX_BODY_BYTES:
+            raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "请求体过大")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "请求体不是合法 JSON")
+        if not isinstance(data, dict):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "请求体必须是 JSON 对象")
+        return data
+
+    def _auth_uid(self, required: bool = True) -> int | None:
+        header = self.headers.get("Authorization", "")
+        token = header[7:].strip() if header.startswith("Bearer ") else ""
+        uid = self.signer.verify(token) if token else None
+        if uid is None and required:
+            raise ApiError(HTTPStatus.UNAUTHORIZED, "未登录或登录已过期")
+        return uid
+
+    def _path_parts(self):
+        parsed = urlparse(self.path)
+        return [p for p in parsed.path.split("/") if p], parse_qs(parsed.query)
+
+    # -- 路由 ------------------------------------------------------------
+    def do_OPTIONS(self):
+        self._send(HTTPStatus.NO_CONTENT, {})
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method: str):
+        try:
+            parts, query = self._path_parts()
+            if not parts or parts[0] != "api":
+                raise ApiError(HTTPStatus.NOT_FOUND, "未知路径")
+            route = parts[1:]
+            handler = self._route(method, route, query)
+            self._send(HTTPStatus.OK, handler)
+        except ApiError as err:
+            self._send(err.status, {"error": err.message})
+        except BrokenPipeError:
+            pass
+        except Exception as exc:  # 兜底，避免线程异常导致连接半开
+            self.log_message("internal error: %r", exc)
+            try:
+                self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "服务端内部错误"})
+            except Exception:
+                pass
+
+    def _route(self, method: str, route: list[str], query: dict) -> dict:
+        store = self.store
+
+        # GET /api/health
+        if method == "GET" and route == ["health"]:
+            return {"ok": True, "service": "travel_system", "version": "1.0",
+                    "time": int(time.time()), "stats": store.stats()}
+
+        # POST /api/register
+        if method == "POST" and route == ["register"]:
+            body = self._read_json()
+            uid, err = store.create_user(str(body.get("name", "")).strip(),
+                                         str(body.get("password", "")))
+            if uid is None:
+                raise ApiError(HTTPStatus.BAD_REQUEST, err)
+            return {"uid": uid, "token": self.signer.issue(uid),
+                    "user": store.user_payload(uid)}
+
+        # POST /api/login
+        if method == "POST" and route == ["login"]:
+            body = self._read_json()
+            uid = store.authenticate(str(body.get("name", "")).strip(),
+                                     str(body.get("password", "")))
+            if uid is None:
+                raise ApiError(HTTPStatus.UNAUTHORIZED, "用户名或密码错误")
+            return {"uid": uid, "token": self.signer.issue(uid),
+                    "user": store.user_payload(uid)}
+
+        # GET /api/users  （演示用账号列表：只返回 uid/name）
+        if method == "GET" and route == ["users"]:
+            return {"users": store.list_users()}
+
+        # POST /api/users/import  （迁移旧客户端账号，保留原摘要）
+        if method == "POST" and route == ["users", "import"]:
+            body = self._read_json()
+            imported = 0
+            for item in body.get("users", []):
+                store.import_legacy_user(
+                    int(item["uid"]), str(item["name"]), str(item["salt"]),
+                    str(item["passwordHash"]),
+                    [str(t) for t in item.get("interests", [])],
+                    [int(v) for v in item.get("favorites", [])],
+                    [int(v) for v in item.get("history", [])],
+                    str(item.get("role", "user")))
+                imported += 1
+            return {"imported": imported}
+
+        # /api/users/<uid>...
+        if len(route) >= 2 and route[0] == "users" and route[1].isdigit():
+            uid = int(route[1])
+            me = self._auth_uid()
+            if me != uid:
+                raise ApiError(HTTPStatus.FORBIDDEN, "只能访问自己的数据")
+            if method == "GET" and len(route) == 2:
+                payload = store.user_payload(uid)
+                if payload is None:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "用户不存在")
+                return {"user": payload}
+            if method == "POST" and route[2:] == ["interests"]:
+                tags = self._read_json().get("tags", [])
+                return {"interests": store.set_interests(uid, [str(t) for t in tags])}
+            if method == "POST" and route[2:] == ["favorites"]:
+                body = self._read_json()
+                store.set_favorite(uid, int(body.get("poiUid", -1)),
+                                   bool(body.get("on", True)))
+                return {"ok": True}
+            if method == "POST" and route[2:] == ["history"]:
+                store.record_visit(uid, int(self._read_json().get("poiUid", -1)))
+                return {"ok": True}
+
+        # GET /api/diaries
+        if method == "GET" and route == ["diaries"]:
+            return {"diaries": store.list_diaries()}
+
+        # POST /api/diaries  （整条 upsert）
+        if method == "POST" and route == ["diaries"]:
+            self._auth_uid()
+            did = store.upsert_diary(self._read_json())
+            return {"id": did}
+
+        # POST /api/diaries/import  （批量迁移）
+        if method == "POST" and route == ["diaries", "import"]:
+            body = self._read_json()
+            ids = [store.upsert_diary(d) for d in body.get("diaries", [])]
+            return {"imported": len(ids), "ids": ids}
+
+        # /api/diaries/<id>...
+        if route and route[0] == "diaries" and len(route) >= 2 and route[1].isdigit():
+            did = int(route[1])
+            rest = route[2:]
+            if method == "DELETE" and not rest:
+                self._auth_uid()
+                if not store.delete_diary(did):
+                    raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
+                return {"ok": True}
+            if method == "POST" and rest == ["view"]:
+                views = store.bump_views(did)
+                if views is None:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
+                return {"views": views}
+            if method == "POST" and rest == ["rate"]:
+                self._auth_uid()
+                score = float(self._read_json().get("score", 0))
+                if not (1.0 <= score <= 5.0):
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "评分需在 1.0-5.0 之间")
+                if not store.add_rating(did, score):
+                    raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
+                return {"ok": True}
+            if method == "POST" and rest == ["comments"]:
+                self._auth_uid()
+                if not store.add_comment(did, self._read_json()):
+                    raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
+                return {"ok": True}
+
+        raise ApiError(HTTPStatus.NOT_FOUND, "未知接口：%s /%s" % (method, "/".join(route)))
+
+
+# ---------------------------------------------------------------------------
+# 启动
+# ---------------------------------------------------------------------------
+def load_or_create_secret(path: str) -> bytes:
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            return fh.read()
+    secret = secrets.token_bytes(48)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(secret)
+    os.chmod(path, 0o600)
+    return secret
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="智游系统服务端")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8710)
+    parser.add_argument("--db", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                     "data", "travel.db"))
+    args = parser.parse_args()
+
+    secret = load_or_create_secret(os.path.join(os.path.dirname(os.path.abspath(args.db)),
+                                                "secret.key"))
+    Handler.store = Store(args.db)
+    Handler.signer = TokenSigner(secret)
+
+    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    httpd.daemon_threads = True
+    print("travel_system API listening on %s:%d  db=%s" % (args.host, args.port, args.db),
+          flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nbye", flush=True)
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
