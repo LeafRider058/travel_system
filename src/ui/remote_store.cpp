@@ -156,20 +156,22 @@ bool RemoteStore::request(const QByteArray& verb,
     if (!reply->isFinished()) loop.exec();
     timer.stop();
 
-    const bool ok = reply->error() == QNetworkReply::NoError;
-    if (status != nullptr) {
-        *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    }
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (status != nullptr) *status = httpStatus;
     if (out != nullptr) *out = reply->readAll();
 
-    if (!ok) {
-        if (error != nullptr) {
-            if (timedOut) {
-                *error = QStringLiteral("连接 %1 超时（%2 ms）").arg(config_.baseUrl).arg(budget);
-            } else {
-                *error = QStringLiteral("%1：%2")
-                             .arg(config_.baseUrl, reply->errorString());
-            }
+    // Qt 把 4xx/5xx 也算成 QNetworkReply 错误，但"拿到 HTTP 响应"和"没连上服务器"
+    // 是两件不同的事：前者应该把状态码与 JSON 错误体交给调用方翻译成人话
+    // （例如 401 → 用户名或密码错误），后者才需要报网络故障。
+    const bool responded = !timedOut && httpStatus >= 100;
+    const bool ok = responded || reply->error() == QNetworkReply::NoError;
+
+    if (!ok && error != nullptr) {
+        if (timedOut) {
+            *error = QStringLiteral("连接 %1 超时（%2 ms）").arg(config_.baseUrl).arg(budget);
+        } else {
+            *error = QStringLiteral("%1：%2")
+                         .arg(config_.baseUrl, reply->errorString());
         }
     }
     reply->deleteLater();

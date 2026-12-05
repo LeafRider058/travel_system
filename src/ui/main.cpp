@@ -75,6 +75,12 @@ int main(int argc, char** argv) {
         QStringLiteral("指定服务器存储地址，如 http://47.93.87.66:8710（优先级最高，"
                        "其次环境变量 TS_SERVER_URL、config/server.json）"),
         QStringLiteral("url"));
+    QCommandLineOption loginOption(QStringLiteral("login"),
+                                   QStringLiteral("启动后以指定账号登录（演示/验收用）：用户名:口令"),
+                                   QStringLiteral("user:password"));
+    QCommandLineOption pageOption(QStringLiteral("page"),
+                                  QStringLiteral("直达页面：主窗口 0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 AI / 5 个人中心；memberb 模式下为 Tab 序号"),
+                                  QStringLiteral("index"));
     parser.addOption(moduleOption);
     parser.addOption(shotOption);
     parser.addOption(demoOption);
@@ -82,12 +88,20 @@ int main(int argc, char** argv) {
     parser.addOption(layerOption);
     parser.addOption(focusOption);
     parser.addOption(serverOption);
+    parser.addOption(loginOption);
+    parser.addOption(pageOption);
     parser.process(app);
 
     // 必须在任何窗口构造之前生效：窗口构造时就会探测服务器并拉取数据
     if (parser.isSet(serverOption)) {
         travel::net::RemoteStore::setGlobalOverride(parser.value(serverOption));
     }
+
+    // 演示登录：仍然走完整口令校验，失败时界面会照常显示行内错误
+    const QString loginSpec = parser.value(loginOption);
+    const int loginSep = loginSpec.indexOf(QLatin1Char(':'));
+    const QString loginUser = loginSep > 0 ? loginSpec.left(loginSep) : QString();
+    const QString loginPassword = loginSep > 0 ? loginSpec.mid(loginSep + 1) : QString();
 
     // 模块名既支持 --module=memberb，也支持裸位置参数 `run.bat memberb`。
     // 后者是 run.bat / run.sh 用法说明里写的写法，若只认 --module 会被静默忽略。
@@ -145,6 +159,8 @@ int main(int argc, char** argv) {
                                     : QStringLiteral("shots");
             QTimer::singleShot(600, &window, [&window, dir]() { window.runDemo(dir); });
         } else if (parser.isSet(shotOption)) {
+            if (parser.isSet(pageOption)) window.showUserTab();
+            if (!loginUser.isEmpty()) window.loginWithFeedback(loginUser, loginPassword);
             scheduleScreenshot(&window, parser.value(shotOption), 1400);
         }
         return app.exec();
@@ -178,6 +194,19 @@ int main(int argc, char** argv) {
 
     // ---- 默认：一体化现代桌面主窗口 ----
     travel::ui::UnifiedAppWindow unifiedWindow;
+    if (parser.isSet(pageOption)) {
+        bool ok = false;
+        const int page = parser.value(pageOption).toInt(&ok);
+        if (ok) unifiedWindow.switchToPage(page);
+    }
+    if (!loginUser.isEmpty()) {
+        // 走成员 B 的完整登录流程：本地模式校验摘要，服务器模式由服务端校验
+        unifiedWindow.loginForDemo(loginUser, loginPassword);
+    }
+    if (parser.isSet(shotOption)) {
+        // 截图不受物理屏幕尺寸限制：不真正上屏，但保留布局与绘制
+        unifiedWindow.setAttribute(Qt::WA_DontShowOnScreen, true);
+    }
     unifiedWindow.show();
     if (parser.isSet(shotOption)) {
         scheduleScreenshot(&unifiedWindow, parser.value(shotOption), 900);

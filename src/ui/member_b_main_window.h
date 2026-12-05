@@ -29,6 +29,7 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -38,6 +39,7 @@ class QTableWidget;
 
 namespace travel::ui {
 class NearbyMapWidget;
+class UserSession;
 }
 
 namespace travel::ui {
@@ -51,6 +53,17 @@ public:
     // 自检/演示：依次驱动四个 Tab 的关键动作并把每页截图存到 outDir。
     // 仅用于报告配图与自动化验收，不参与正常交互路径。
     void runDemo(const QString& outDir);
+
+    // ---- 身份中枢（供统一外壳与个人中心共用） ----
+    UserSession* userSession() const { return session_; }
+    const ts::AttractionCatalog* catalogPtr() const { return catalogReady_ ? &catalog_ : nullptr; }
+    // 切到「多用户与兴趣画像」页（个人中心未登录时引导到这里）
+    void showUserTab();
+    // 按景点名直接展示查询详情（个人中心的收藏 / 足迹双击跳转）
+    void focusSpotByName(const QString& name);
+    // 带界面反馈的登录：写入输入框后走完整的 onLogin 流程（行内报错也会显示）。
+    // 供演示脚本与自动化验收复用，避免绕过第 3 项做的即时反馈。
+    bool loginWithFeedback(const QString& name, const QString& password);
 
 signals:
     void navigateToSiteRequested(const QString& siteName,
@@ -95,6 +108,13 @@ private:
 
     ts::UserInterest currentInterest() const;
     int currentUserId() const { return currentUserId_; }
+    // 由 session 的 currentUserChanged 驱动：同步画像输入、表格、徽标与推荐
+    void applySessionUser(int uid);
+    // 统一的身份变更入口：有 session 走 session（会回调 applySessionUser），否则本地生效
+    void commitUserChange(int uid);
+    void setInlineError(QLabel* label, QLineEdit* field, const QString& text);
+    void clearInlineError(QLabel* label, QLineEdit* field);
+    void syncLoginFormFromSession();
     void refreshUserTable();
     void refreshUserBadge();
     void refreshNearbyPoiList();
@@ -195,9 +215,14 @@ private:
     QLabel* nearestCardMeta_ = nullptr;
 
     // ---- Tab 4：多用户 ----
+    UserSession* session_ = nullptr;
+    QGroupBox* loginBox_ = nullptr;
+    QGroupBox* registerBox_ = nullptr;
+    QLabel* loginIdentityLabel_ = nullptr;
     QTableWidget* userTable_ = nullptr;
     QLineEdit* registerNameInput_ = nullptr;
     QLineEdit* registerPasswordInput_ = nullptr;
+    QLineEdit* registerConfirmInput_ = nullptr;
     QLineEdit* loginNameInput_ = nullptr;
     QLineEdit* loginPasswordInput_ = nullptr;
     QLineEdit* interestTagInput_ = nullptr;
@@ -205,6 +230,12 @@ private:
     QListWidget* favoriteList_ = nullptr;
     QListWidget* historyList_ = nullptr;
     QLabel* userStatusLabel_ = nullptr;
+    QLabel* loginErrorLabel_ = nullptr;
+    QLabel* registerErrorLabel_ = nullptr;
+    QLabel* registerHintLabel_ = nullptr;
+    QCheckBox* rememberNameCheck_ = nullptr;
+    QPushButton* loginEyeBtn_ = nullptr;
+    QPushButton* registerEyeBtn_ = nullptr;
 };
 
 }  // namespace travel::ui

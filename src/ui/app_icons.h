@@ -3,12 +3,14 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QIcon>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
 #include <QPolygonF>
+#include <QString>
 #include <cmath>
 
 namespace travel::ui {
@@ -70,7 +72,41 @@ inline QIcon makeAppWindowIcon() {
     return icon;
 }
 
-enum class NavIconKind { Home, Discover, RouteMap, DiaryAi, AiChat };
+enum class NavIconKind { Home, Discover, RouteMap, DiaryAi, AiChat, User };
+
+// 圆形渐变头像：首字母 + 按 uid 轮换的配色（不依赖任何外部图片）
+inline QPixmap makeUserAvatarPixmap(const QString& name, int size, int uid) {
+    static const QColor kPairs[5][2] = {
+        {QColor("#2563eb"), QColor("#38bdf8")}, {QColor("#7c3aed"), QColor("#c084fc")},
+        {QColor("#059669"), QColor("#34d399")}, {QColor("#d97706"), QColor("#fbbf24")},
+        {QColor("#dc2626"), QColor("#fb7185")},
+    };
+    const int idx = uid > 0 ? (uid % 5) : 0;
+    const int S = size * 2;  // 2x 超采样
+    QPixmap pm(S, S);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    QLinearGradient gradient(0, 0, S, S);
+    gradient.setColorAt(0.0, uid > 0 ? kPairs[idx][0] : QColor("#64748b"));
+    gradient.setColorAt(1.0, uid > 0 ? kPairs[idx][1] : QColor("#94a3b8"));
+    p.setPen(Qt::NoPen);
+    p.setBrush(gradient);
+    p.drawEllipse(QRectF(1, 1, S - 2, S - 2));
+
+    const QString trimmed = name.trimmed();
+    const QString initial = trimmed.isEmpty() ? QStringLiteral("?") : trimmed.left(1).toUpper();
+    QFont font = p.font();
+    font.setPixelSize(qRound(S * 0.44));
+    font.setBold(true);
+    p.setFont(font);
+    p.setPen(Qt::white);
+    p.drawText(QRectF(0, 0, S, S), Qt::AlignCenter, initial);
+    p.end();
+    pm.setDevicePixelRatio(2.0);
+    return pm;
+}
 
 inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 232, 240)) {
     const int S = 40;
@@ -128,6 +164,14 @@ inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 23
         p.setBrush(QColor(253, 224, 71));
         p.setPen(Qt::NoPen);
         p.drawPolygon(spark);
+    } else if (kind == NavIconKind::User) {
+        // 个人中心：头像 + 肩线
+        p.drawEllipse(QPointF(20, 15.5), 5.6, 5.6);
+        QPainterPath shoulders;
+        shoulders.moveTo(9.5, 31.5);
+        shoulders.cubicTo(10.5, 23.5, 15.0, 21.2, 20.0, 21.2);
+        shoulders.cubicTo(25.0, 21.2, 29.5, 23.5, 30.5, 31.5);
+        p.drawPath(shoulders);
     } else {
         // 日记书页 + AI 星光
         p.drawRoundedRect(QRectF(9, 8, 22, 24), 3.5, 3.5);

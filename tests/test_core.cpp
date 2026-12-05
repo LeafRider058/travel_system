@@ -310,6 +310,69 @@ void testLandmarkAstar() {
     }
 }
 
+void testAccountManagement() {
+    std::printf("[12] Account management (password / delete)\n");
+    UserService svc;
+    int uidAlice = -1;
+    int uidBob = -1;
+    CHECK(svc.registerUser("alice", "pass1234", &uidAlice) == UserResult::Ok);
+    CHECK(svc.registerUser("bob", "pass1234", &uidBob) == UserResult::Ok);
+
+    // 口令下限统一为 6 位
+    CHECK(svc.registerUser("shorty", "12345", nullptr) == UserResult::kInvalidInput);
+
+    // 改密：旧口令必须正确，新口令必须够长
+    CHECK(svc.changePassword(uidBob, "wrongpass", "newpass66") == UserResult::kBadCredentials);
+    CHECK(svc.changePassword(uidBob, "pass1234", "123") == UserResult::kInvalidInput);
+    CHECK(svc.changePassword(uidBob, "pass1234", "newpass66") == UserResult::Ok);
+    CHECK(svc.changePassword(9999, "pass1234", "newpass66") == UserResult::kNotFound);
+
+    int uid = -1;
+    CHECK(svc.login("bob", "pass1234", &uid) == UserResult::kBadCredentials);
+    CHECK(svc.login("bob", "newpass66", &uid) == UserResult::Ok && uid == uidBob);
+
+    // 改密后换盐：同样口令再改一次，摘要也应不同
+    const UserRecord* bobBefore = svc.findByUid(uidBob);
+    CHECK(bobBefore != nullptr);
+    const std::string oldSalt = bobBefore->salt;
+    const std::string oldHash = bobBefore->passwordHash;
+    CHECK(svc.changePassword(uidBob, "newpass66", "newpass66") == UserResult::Ok);
+    const UserRecord* bobAfter = svc.findByUid(uidBob);
+    CHECK(bobAfter != nullptr);
+    CHECK(bobAfter->salt != oldSalt);
+    CHECK(bobAfter->passwordHash != oldHash);
+    CHECK(svc.login("bob", "newpass66", &uid) == UserResult::Ok);
+
+    // 管理员强制重置（权限判断在 UI 层，服务层不校验调用者）
+    CHECK(svc.resetPassword(uidBob, "reset999") == UserResult::Ok);
+    CHECK(svc.login("bob", "newpass66", &uid) == UserResult::kBadCredentials);
+    CHECK(svc.login("bob", "reset999", &uid) == UserResult::Ok);
+
+    // 删除账号：索引必须重建，不能留下悬空槽位
+    CHECK(svc.removeUser(9999) == false);
+    CHECK(svc.removeUser(uidBob));
+    CHECK(svc.userCount() == 1);
+    CHECK(svc.findByName("bob") == nullptr);
+    CHECK(svc.findByUid(uidBob) == nullptr);
+    CHECK(svc.findByUid(uidAlice) != nullptr);
+    CHECK(svc.login("alice", "pass1234", &uid) == UserResult::Ok && uid == uidAlice);
+    // 删掉一个用户后仍可正常注册，且不能复用被删的 uid
+    int uidCarol = -1;
+    CHECK(svc.registerUser("carol", "pass1234", &uidCarol) == UserResult::Ok);
+    CHECK(uidCarol != uidBob);
+
+    // 最后一个管理员不能被删除
+    CHECK(svc.isAdmin(uidAlice));
+    CHECK(svc.removeUser(uidAlice) == false);
+    CHECK(svc.userCount() == 2);
+
+    // 改密后的盐/摘要必须能随 CSV 往返
+    UserService reloaded;
+    CHECK(reloaded.loadCsvLines(svc.toCsvLines()) == 2);
+    CHECK(reloaded.login("alice", "pass1234", &uid) == UserResult::Ok);
+    std::printf("  account ok: change/reset/remove + last-admin protection\n");
+}
+
 void testUserRoles() {
     std::printf("[11] User roles / permissions\n");
     UserService svc;
@@ -554,6 +617,7 @@ int main() {
     testCongestion();
     testService();
     testUserRoles();
+    testAccountManagement();
 
     std::printf("\n=== result: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

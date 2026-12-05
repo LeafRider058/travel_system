@@ -36,7 +36,7 @@ enum class UserResult {
 inline const char* userResultMessage(UserResult r) {
     switch (r) {
         case UserResult::Ok: return "成功";
-        case UserResult::kInvalidInput: return "用户名或密码为空/不合法";
+        case UserResult::kInvalidInput: return "用户名或密码为空，或密码少于 6 位";
         case UserResult::kDuplicateUser: return "用户名已被占用";
         case UserResult::kBadCredentials: return "用户名或密码错误";
         case UserResult::kNotFound: return "用户不存在";
@@ -93,6 +93,15 @@ public:
     bool addInterest(int uid, const std::string& tag);
     bool removeInterest(int uid, const std::string& tag);
 
+    // 口令管理（个人中心用）
+    // 改密：校验旧口令，成功后换盐重算摘要；旧口令错误返回 kBadCredentials
+    UserResult changePassword(int uid, const std::string& oldPassword, const std::string& newPassword);
+    // 管理员强制重置：不校验旧口令，权限判断由调用方（UI 层）负责
+    UserResult resetPassword(int uid, const std::string& newPassword);
+
+    // 删除账号：拒绝删除最后一个管理员，成功时重建用户名/uid 索引
+    bool removeUser(int uid);
+
     // 权限
     bool isAdmin(int uid) const;
     int adminCount() const;
@@ -126,6 +135,8 @@ public:
     void clear();
 
     static constexpr int kHistoryLimit = 20;
+    // 口令最短长度（注册与改密共用；课程演示账号 demo1234 满足）
+    static constexpr int kMinPasswordLength = 6;
 
 private:
     static std::string makeSalt(const std::string& name, int uid);

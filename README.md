@@ -227,7 +227,7 @@ cmake --build build
 ./build/bin/test_member_c.exe     # 成员 C：检索/压缩/日记，含实测基准表
 ./build/bin/ts_bench.exe          # 成员 A：批量路网基准，输出 CSV
 
-./build/bin/travel_system.exe                    # 模块选择器：路网导航 / 推荐查询 / 日记社区
+./build/bin/travel_system.exe                    # 一体化主窗口：首页 / 推荐 / 导航 / 日记 / AI / 个人中心
 ./build/bin/travel_system.exe --module=route     # 成员 A：路网导航与地图
 ./build/bin/travel_system.exe --module=memberb   # 成员 B：推荐 / 查询 / 周边 / 多用户（4 个 Tab）
 ./build/bin/travel_system.exe --module=diary     # 成员 C：日记社区 / 压缩 / AIGC
@@ -237,6 +237,9 @@ cmake --build build
                                                  # 成员 B 依次驱动 4 个 Tab 并逐页截图
 ./build/bin/remote_check.exe --server=http://47.93.87.66:8710
                                                  # 服务器存储端到端自检（注册→画像→日记→回读）
+./build/bin/travel_system.exe --page=5            # 直达个人中心（账号资料 / 画像 / 收藏足迹 / 用户管理）
+./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=5 --shot pc.png
+                                                 # 演示登录后截图（仍走完整口令校验）
 ```
 
 #### 服务器存储（账号 / 画像 / 收藏 / 足迹 / 日记）

@@ -8,12 +8,15 @@
 #include <QStackedWidget>
 
 class MainWindow;
+class QLabel;
 
 namespace travel::ui {
 
 class AiChatWidget;
 class DiaryMainWindow;
 class MemberBMainWindow;
+class PersonalCenterPage;
+class UserSession;
 
 class UnifiedAppWindow : public QMainWindow {
     Q_OBJECT
@@ -22,11 +25,18 @@ public:
     explicit UnifiedAppWindow(QWidget* parent = nullptr);
 
     void switchToPage(int index);
+    // 当前身份中枢（由成员 B 创建）：供需要读取「谁登录了」的外部入口使用
+    UserSession* userSession() const { return session_; }
+    // 演示 / 验收用登录：委托成员 B 的完整登录流程（本地或服务器，均校验口令）
+    bool loginForDemo(const QString& name, const QString& password);
 
 private:
     void setupUi();
     QWidget* createSidebar();
+    QWidget* createAccountCard();
     QWidget* createHomePage();
+    // 侧栏账号卡：头像 + 名字 + 角色，随 UserSession 变化刷新
+    void refreshAccountCard();
     QWidget* createMetricCard(const QString& value,
                               const QString& title,
                               const QString& subtitle,
@@ -54,6 +64,11 @@ private:
     QList<QPushButton*> navButtons_;
 
     MemberBMainWindow* recommendPage_ = nullptr;
+    PersonalCenterPage* personalPage_ = nullptr;
+    UserSession* session_ = nullptr;
+    QLabel* accountAvatar_ = nullptr;
+    QLabel* accountName_ = nullptr;
+    QLabel* accountHint_ = nullptr;
     MainWindow* routePage_ = nullptr;
     DiaryMainWindow* diaryPage_ = nullptr;
     AiChatWidget* aiChatPage_ = nullptr;

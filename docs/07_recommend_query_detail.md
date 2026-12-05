@@ -319,8 +319,8 @@ passwordHash = toHex(digest) + toHex( fnv1a(salt + toHex(digest)) )    # 32 hex 
 个十六进制字符，因此 CSV 里不会出现任何明文口令——测试断言 `alice->passwordHash.find("pass1234") == npos` 且 `size() >= 32`（`tests/test_member_b.cpp:478`）。登录失败统一返回 `kBadCredentials`，不区分「用户不存在」与「密码错误」，避免用户名枚举。
 ### 5.2 CSV 行格式与转义
 ```text
-# uid,name,password_hash,salt,interest_tags,favorites,history
-1,xiaoyu,bd5230d35333e229f79153a2bfb57c1b,c53c06a6ff2f69d1,山|湖泊,5|6,0|10|5
+# uid,name,password_hash,salt,interest_tags,favorites,history,role
+1,xiaoyu,bd5230d35333e229f79153a2bfb57c1b,c53c06a6ff2f69d1,山|湖泊,5|6,0|10|5,admin
 ```
 - 首行 `#` 开头为注释，`loadCsvLines` 直接跳过（`src/services/user_service.cpp:391`）；
 - 列表字段用 `|` 分隔；`favorites` / `history` 是 int 列表，解析时去重；
@@ -339,6 +339,71 @@ passwordHash = toHex(digest) + toHex( fnv1a(salt + toHex(digest)) )    # 32 hex 
 - 登录 1000/1000 成功，即摘要比对全部命中；
 - `data/users/users.csv` 共 **12 个用户**，全部有兴趣画像与收藏，均可用演示口令 `demo1234` 登录；
 - 文件往返（`saveUsers` → `loadUsers`）无损：hash / salt / 兴趣数 / 收藏数 / 历史数逐一相等（`tests/test_member_b.cpp:866`）。
+
+### 5.5 身份层：从「某个 Tab 的成员」到「全局唯一真相」
+
+早期版本的登录是座孤岛：`UserService` 与 `currentUserId_` 只活在「多用户」这一页，
+切到导航、日记、AI 页系统就不知道你是谁；同时还有三个语义漏洞：
+
+1. 启动时直接 `currentUserId_ = users_[0].uid`，用户什么都没做就已经是 xiaoyu；
+2. 账号表点任意一行就切换身份，状态栏还老实写着「未切换口令」，管理员权限可被一键绕过；
+3. 改角色 / 改兴趣后必须手动点「保存到 users.csv」，不点就丢。
+
+现在新增 **`src/ui/user_session.{h,cpp}`** 作为身份中枢（`UserSession : QObject`）：
+
+| 职责 | 说明 |
+| :--- | :--- |
+| 唯一身份 | 持有 `UserService*` 与 `currentUid_`，侧栏账号卡、账号页、个人中心都从这里取 |
+| 权限判断 | `isAdmin()` / `setRole()` / `resetPasswordFor()` / `removeUser()` 在本层校验「调用者是否为管理员」，服务层只做数据 |
+| 自动落盘 | 注册、改密、角色变更、删除、画像/收藏变化后立即 `persist()`，不依赖「保存」按钮 |
+| 广播 | `currentUserChanged(int)` / `usersChanged()` / `profileChanged(int)`，界面据此刷新 |
+| 登录节流 | 同一用户名连续 5 次口令错误锁定 30 秒（内存计数），返回「还可尝试 N 次」 |
+
+启动改为**游客态**：需要身份的操作会明确提示去登录，个性化推荐回落为「评分 + 热度」排序。
+「记住用户名」用 `QSettings`（`TravelAI/ZhiYou`）只回填用户名，**不做免登录 token** —— 自动登录等于绕开口令，与「身份切换必须校验口令」的目标冲突。
+
+侧栏底部新增账号卡（首字母渐变头像 + 名字 + 角色），点击直达个人中心；
+`--login=user:password` 与 `--page=N` 只用于演示与自动化验收，仍然走完整口令校验。
+
+### 5.6 登录 / 注册的交互改造
+
+| 项 | 改造前 | 改造后 |
+| :--- | :--- | :--- |
+| 顺序 | 注册在上、登录在下 | **登录在前**，注册收进「没有账号？注册新用户 ▾」 |
+| 报错 | 左栏底部 11px 灰字 | 登录卡内**红色行内错误** + 口令框红边框，失败自动清空并聚焦口令 |
+| 回车 | 只有口令框绑定 | 用户名回车 → 未填口令则跳口令框，否则直接登录；注册两框逐级流转 |
+| 口令可见 | 无 | 「显示 / 隐藏」切换按钮（登录与注册各一个） |
+| 注册 | 单框 + 无校验 | **确认口令** + 口令下限 6 位 + 用户名输入时即时判断「已被占用 / 可用 / 将成为首位管理员」 |
+| 演示 | 分组标题里硬编码 `demo1234` | 「填入演示账号」链接，只填不代办登录 |
+| 记住 | 无 | 记住用户名（可取消），下次自动回填 |
+
+### 5.7 个人中心与账号治理
+
+新增第 6 个导航页 `src/ui/personal_center_page.{h,cpp}`：
+
+- **身份卡**：圆形渐变头像（按 uid 轮换配色）、用户名、角色徽标、uid / 兴趣 / 收藏 / 足迹统计；
+- **四张统计卡** + **个人资料**（账号、角色、当前画像）+ **兴趣画像编辑**（添加即保存，双击删除）；
+- **安全设置**：原口令 / 新口令 / 确认新口令 → `changePassword`，成功后**换盐重算摘要**并立即写盘，
+  因此「同一口令改两次」得到的摘要也不同（`tests/test_core.cpp` 的 `[12]` 有断言）；
+- **我的收藏 / 我的浏览足迹**：POI uid 经 `AttractionCatalog::byUid` 翻成名字，双击跳转景点详情；
+- **用户管理（仅管理员）**：整表列出 uid / 用户名 / 角色 / 兴趣收藏 / 足迹，支持
+  「设为管理员」「降为普通用户」「重置选中账号口令」「删除选中账号」；普通用户看得到列表但按钮禁用，
+  并显示一行橙色说明。
+
+服务层相应补齐三个方法（`include/services/user_service.h`）：
+
+| 方法 | 语义 | 边界 |
+| :--- | :--- | :--- |
+| `changePassword(uid, old, new)` | 校验旧口令后换盐重算 | 旧口令错 → `kBadCredentials`；新口令 < 6 位 → `kInvalidInput` |
+| `resetPassword(uid, new)` | 管理员强制重置，不校验旧口令（权限在 `UserSession` 判断） | uid 不存在 → `kNotFound` |
+| `removeUser(uid)` | 删除并**重建**用户名 / uid 索引 | 拒绝删除最后一个管理员；不能删当前登录账号（UI 层拦截） |
+
+口令下限统一为 `UserService::kMinPasswordLength = 6`，注册与改密共用同一常量。
+
+### 5.8 变更即落盘
+所有写路径最终都汇到 `UserSession::persist()` → `ts::saveUsers()` → `writeTextFile()`（`.tmp` → 刷盘 → `.bak` 轮转 → `rename`）。
+账号页保留的「立即保存到 users.csv」退化为管理员的**显式确认**入口，旁边标注「变更已自动落盘」；
+普通用户不再需要（也无法）手动整表写盘。
 
 ## 6. 模块集成说明
 `ts_recommend_core` 静态库由 **7 个 `.cpp` **组成（`CMakeLists.txt:63`）：

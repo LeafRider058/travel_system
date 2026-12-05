@@ -97,6 +97,11 @@ UserRecord* writableUser(ArrayList<UserRecord>& users,
     return &users[*slot];
 }
 
+// 改密时换用与口令相关的新盐：同一个用户先后两次改成同一口令也不会得到同一个摘要
+std::string deriveSalt(const std::string& baseSalt, const std::string& password) {
+    return toHex(fnv1a(baseSalt + password));
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -210,7 +215,9 @@ UserResult UserService::registerUser(const std::string& name, const std::string&
                                      int* outUid) {
     const std::string trimmed = trim(name);
     if (trimmed.empty() || password.empty()) return UserResult::kInvalidInput;
-    if (trimmed.size() > 32 || password.size() < 4) return UserResult::kInvalidInput;
+    if (trimmed.size() > 32 || password.size() < static_cast<std::size_t>(kMinPasswordLength)) {
+        return UserResult::kInvalidInput;
+    }
     if (nameToIndex_.contains(trimmed)) return UserResult::kDuplicateUser;
 
     UserRecord record;
@@ -320,6 +327,59 @@ bool UserService::setRole(int uid, UserRole role) {
         return false;
     }
     u->role = role;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 口令管理 / 删除账号（个人中心）
+// ---------------------------------------------------------------------------
+UserResult UserService::changePassword(int uid, const std::string& oldPassword,
+                                       const std::string& newPassword) {
+    UserRecord* u = writableUser(users_, uidToIndex_, uid);
+    if (u == nullptr) return UserResult::kNotFound;
+    if (oldPassword.empty() ||
+        newPassword.size() < static_cast<std::size_t>(kMinPasswordLength)) {
+        return UserResult::kInvalidInput;
+    }
+    if (hashPassword(oldPassword, u->salt) != u->passwordHash) {
+        return UserResult::kBadCredentials;
+    }
+    // 旧盐只由用户名与 uid 决定，改密时必须换一个与口令相关的新盐
+    u->salt = deriveSalt(u->salt, newPassword);
+    u->passwordHash = hashPassword(newPassword, u->salt);
+    return UserResult::Ok;
+}
+
+UserResult UserService::resetPassword(int uid, const std::string& newPassword) {
+    UserRecord* u = writableUser(users_, uidToIndex_, uid);
+    if (u == nullptr) return UserResult::kNotFound;
+    if (newPassword.size() < static_cast<std::size_t>(kMinPasswordLength)) {
+        return UserResult::kInvalidInput;
+    }
+    u->salt = deriveSalt(u->salt, newPassword);
+    u->passwordHash = hashPassword(newPassword, u->salt);
+    return UserResult::Ok;
+}
+
+bool UserService::removeUser(int uid) {
+    const int* slot = uidToIndex_.find(uid);
+    if (slot == nullptr) return false;
+    const int index = *slot;
+    // 最后一个管理员不能被删，否则系统再没人能管理用户
+    if (users_[index].role == UserRole::kAdmin && adminCount() <= 1) return false;
+
+    for (int i = index; i + 1 < users_.size(); ++i) {
+        users_[i] = users_[i + 1];
+    }
+    users_.popBack();
+
+    // 整表搬移后原索引全部失效，重建（O(n)）
+    nameToIndex_.clear();
+    uidToIndex_.clear();
+    for (int i = 0; i < users_.size(); ++i) {
+        nameToIndex_.insertOrAssign(users_[i].name, i);
+        uidToIndex_.insertOrAssign(users_[i].uid, i);
+    }
     return true;
 }
 

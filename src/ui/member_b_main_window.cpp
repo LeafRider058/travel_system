@@ -14,6 +14,7 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QInputDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -36,6 +37,7 @@
 #include "app_theme.h"
 #include "map_tiles.h"
 #include "nearby_map_widget.h"
+#include "user_session.h"
 #include "common/poi_types.h"
 #include "storage/user_store.h"
 
@@ -81,19 +83,22 @@ void put(QTableWidget* table, int row, int col, const QString& text) {
 
 MemberBMainWindow::MemberBMainWindow(QWidget* parent) : QMainWindow(parent) {
     loadBackendData();
-    // 本地文件模式（服务器不可用）下没有口令会话概念，默认选中第一个演示账号，
-    // 让收藏、足迹与个性化推荐开箱即用。
-    // 服务器模式下必须显式登录（口令由服务器校验），因此这里不自动登录，
-    // 否则会出现「界面显示已登录但服务器没有 token」的越权假象。
-    if (!remoteReady_ && users_.userCount() > 0) {
-        currentUserId_ = users_.users()[0].uid;
-    }
+
+    // 身份中枢：把「谁登录了」从本页私有成员提升为可被外壳 / 个人中心共享的对象。
+    // 启动保持未登录（游客），不再默认顶替成第一个账号 —— 那会让「未登录」状态形同虚设。
+    session_ = new UserSession(&users_, usersPath_, this);
+    session_->setRemoteBacked(remoteReady_);
+    connect(session_, &UserSession::currentUserChanged, this, &MemberBMainWindow::applySessionUser);
+    connect(session_, &UserSession::usersChanged, this, [this]() { refreshUserTable(); });
+    connect(session_, &UserSession::profileChanged, this, [this](int) {
+        refreshUserTable();
+        if (catalogReady_) onRecommend();
+    });
+
     setupUi();
-    refreshUserTable();
-    refreshUserBadge();
+    applySessionUser(session_->currentUid());
     refreshNearbyPoiList();
     if (catalogReady_) {
-        onRecommend();
         onQuery();
     }
     onNearbyQuery();
@@ -151,7 +156,7 @@ void MemberBMainWindow::refreshUsersFromServer() {
     // 用服务器数据整体重建内存视图。列表接口出于隐私只给计数，不含他人
     // 收藏/足迹明细（服务端对 /api/users/<uid> 做 uid 一致性校验，越权会 403）。
     // 因此：所有人用摘要渲染；只有「已登录本人」才拉一次完整明细。
-    const int keepUid = currentUserId_;
+    const int keepUid = (session_ != nullptr) ? session_->currentUid() : currentUserId_;
     users_.clear();
     remoteCounts_.clear();
     for (const travel::net::RemoteUserSummary& summary : summaries) {
@@ -184,7 +189,13 @@ void MemberBMainWindow::refreshUsersFromServer() {
         users_.upsertProfile(summary.uid, summary.name.toStdString(), tags, ts::ArrayList<int>(),
                              ts::ArrayList<int>(), summaryRole);
     }
-    if (keepUid > 0 && users_.findByUid(keepUid) == nullptr) currentUserId_ = -1;
+    if (keepUid > 0 && users_.findByUid(keepUid) == nullptr) {
+        if (session_ != nullptr) {
+            session_->setCurrentUser(-1);
+        } else {
+            currentUserId_ = -1;
+        }
+    }
 }
 
 void MemberBMainWindow::syncProfileToServer(int uid) {
@@ -258,7 +269,7 @@ void MemberBMainWindow::setupUi() {
 
     quickUserCombo_ = new QComboBox();
     quickUserCombo_->setMinimumWidth(140);
-    quickUserCombo_->setToolTip(QStringLiteral("一键切换登录用户，自动同步个人兴趣画像与收藏"));
+    quickUserCombo_->setToolTip(QStringLiteral("查看当前身份或切换到其他账号（切换需输入该账号口令）"));
     connect(quickUserCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &MemberBMainWindow::onQuickUserSwitch);
     topBar->addWidget(quickUserCombo_);
@@ -638,15 +649,18 @@ void MemberBMainWindow::onToggleFavorite() {
         return;
     }
     const int uid = recommendUids_[row];
-    if (users_.isFavorite(currentUserId_, uid)) {
-        users_.removeFavorite(currentUserId_, uid);
-        syncFavoriteToServer(currentUserId_, uid, false);
-        setRecommendStatus(QStringLiteral("已取消收藏：%1").arg(currentSpotName_));
-    } else {
+    const bool willFavorite = !users_.isFavorite(currentUserId_, uid);
+    if (session_ != nullptr) {
+        // 走 session：统一原子落盘 + 广播，个人中心与账号表同步刷新
+        session_->toggleFavorite(uid, nullptr);
+    } else if (willFavorite) {
         users_.addFavorite(currentUserId_, uid);
-        syncFavoriteToServer(currentUserId_, uid, true);
-        setRecommendStatus(QStringLiteral("已收藏景点：%1").arg(currentSpotName_));
+    } else {
+        users_.removeFavorite(currentUserId_, uid);
     }
+    syncFavoriteToServer(currentUserId_, uid, willFavorite);
+    setRecommendStatus(willFavorite ? QStringLiteral("已收藏景点：%1").arg(currentSpotName_)
+                                    : QStringLiteral("已取消收藏：%1").arg(currentSpotName_));
     updateSpotlightCard(row);
     refreshUserTable();
 }
@@ -1276,56 +1290,44 @@ QWidget* MemberBMainWindow::createUserTab() {
     layout->setContentsMargins(10, 10, 10, 10);
     layout->setSpacing(10);
 
-    auto* left = new QGroupBox(QStringLiteral("账号列表（点击一行切换当前用户）"));
+    auto makeErrorLabel = []() {
+        auto* label = new QLabel();
+        label->setWordWrap(true);
+        label->setStyleSheet(QStringLiteral("color:#b91c1c; font-size:12px;"));
+        label->hide();
+        return label;
+    };
+
+    // ------------------------------------------------------------------
+    // 左：账号总览（只读）+ 我的画像
+    // ------------------------------------------------------------------
+    auto* left = new QGroupBox(QStringLiteral("账号总览（点击一行仅查看详情，切换身份需口令）"));
     auto* leftLayout = new QVBoxLayout(left);
+
     userTable_ = new QTableWidget(0, 5);
     setReadOnlyTable(userTable_,
                      {QStringLiteral("uid"), QStringLiteral("用户名"), QStringLiteral("角色"),
-                      QStringLiteral("兴趣标签"), QStringLiteral("收藏/历史")});
-    leftLayout->addWidget(userTable_);
+                      QStringLiteral("兴趣标签"), QStringLiteral("收藏 / 足迹")});
+    leftLayout->addWidget(userTable_, 1);
 
+    auto* saveRow = new QHBoxLayout();
     auto* saveBtn = new QPushButton(remoteReady_
                                         ? QStringLiteral("同步到服务器（并写本地快照）")
-                                        : QStringLiteral("保存到 data/users/users.csv"));
-    leftLayout->addWidget(saveBtn);
+                                        : QStringLiteral("立即保存到 users.csv"));
+    saveBtn->setProperty("role", QStringLiteral("secondary"));
+    auto* autoSaveHint = new QLabel(QStringLiteral("· 变更已自动落盘"));
+    autoSaveHint->setStyleSheet(QStringLiteral("color:#047857; font-size:11px;"));
+    saveRow->addWidget(saveBtn);
+    saveRow->addWidget(autoSaveHint);
+    saveRow->addStretch(1);
+    leftLayout->addLayout(saveRow);
 
     userStatusLabel_ = new QLabel(QStringLiteral("未登录"));
     userStatusLabel_->setWordWrap(true);
     userStatusLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:11px;"));
     leftLayout->addWidget(userStatusLabel_);
 
-    layout->addWidget(left, 2);
-
-    auto* right = new QGroupBox(QStringLiteral("注册 / 登录 / 画像"));
-    auto* rightLayout = new QVBoxLayout(right);
-
-    auto* registerBox = new QGroupBox(QStringLiteral("注册新用户"));
-    auto* registerForm = new QFormLayout(registerBox);
-    registerNameInput_ = new QLineEdit();
-    registerPasswordInput_ = new QLineEdit();
-    registerPasswordInput_->setEchoMode(QLineEdit::Password);
-    registerForm->addRow(QStringLiteral("用户名"), registerNameInput_);
-    registerForm->addRow(QStringLiteral("密码（≥4 位）"), registerPasswordInput_);
-    auto* registerBtn = new QPushButton(QStringLiteral("注册并登录"));
-    registerForm->addRow(registerBtn);
-    rightLayout->addWidget(registerBox);
-
-    auto* loginBox = new QGroupBox(QStringLiteral("登录（演示账号口令 demo1234）"));
-    auto* loginForm = new QFormLayout(loginBox);
-    loginNameInput_ = new QLineEdit();
-    loginPasswordInput_ = new QLineEdit();
-    loginPasswordInput_->setEchoMode(QLineEdit::Password);
-    loginForm->addRow(QStringLiteral("用户名"), loginNameInput_);
-    loginForm->addRow(QStringLiteral("密码"), loginPasswordInput_);
-    auto* loginRow = new QHBoxLayout();
-    auto* loginBtn = new QPushButton(QStringLiteral("登录"));
-    auto* logoutBtn = new QPushButton(QStringLiteral("退出登录"));
-    loginRow->addWidget(loginBtn);
-    loginRow->addWidget(logoutBtn);
-    loginForm->addRow(loginRow);
-    rightLayout->addWidget(loginBox);
-
-    auto* profileBox = new QGroupBox(QStringLiteral("兴趣画像 / 收藏 / 浏览历史"));
+    auto* profileBox = new QGroupBox(QStringLiteral("我的兴趣画像 / 收藏 / 足迹"));
     auto* profileLayout = new QVBoxLayout(profileBox);
 
     auto* tagRow = new QHBoxLayout();
@@ -1340,44 +1342,245 @@ QWidget* MemberBMainWindow::createUserTab() {
 
     auto* lists = new QHBoxLayout();
     auto* interestCol = new QVBoxLayout();
-    interestCol->addWidget(new QLabel(QStringLiteral("兴趣标签（双击可删除）")));
+    interestCol->addWidget(new QLabel(QStringLiteral("兴趣标签（双击删除）")));
     interestList_ = new QListWidget();
     interestCol->addWidget(interestList_);
     lists->addLayout(interestCol);
 
     auto* favCol = new QVBoxLayout();
-    favCol->addWidget(new QLabel(QStringLiteral("收藏景点（双击查看详情）")));
+    favCol->addWidget(new QLabel(QStringLiteral("收藏景点（双击查看）")));
     favoriteList_ = new QListWidget();
     favCol->addWidget(favoriteList_);
     lists->addLayout(favCol);
 
     auto* histCol = new QVBoxLayout();
-    histCol->addWidget(new QLabel(QStringLiteral("浏览历史（双击查看详情）")));
+    histCol->addWidget(new QLabel(QStringLiteral("浏览历史（双击查看）")));
     historyList_ = new QListWidget();
     histCol->addWidget(historyList_);
     lists->addLayout(histCol);
 
-    profileLayout->addLayout(lists);
-    rightLayout->addWidget(profileBox, 1);
+    profileLayout->addLayout(lists, 1);
+    leftLayout->addWidget(profileBox, 0);
 
-    layout->addWidget(right, 3);
+    layout->addWidget(left, 3);
 
-    connect(registerBtn, &QPushButton::clicked, this, &MemberBMainWindow::onRegister);
-    connect(registerPasswordInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onRegister);
+    // ------------------------------------------------------------------
+    // 右：登录（前置）→ 注册（折叠）
+    // ------------------------------------------------------------------
+    auto* right = new QGroupBox(QStringLiteral("登录与账号"));
+    auto* rightLayout = new QVBoxLayout(right);
+    rightLayout->setSpacing(9);
+
+    // ---- 登录卡：老用户第一眼就能看到 ----
+    loginBox_ = new QGroupBox(QStringLiteral("登录"));
+    auto* loginLayout = new QVBoxLayout(loginBox_);
+    loginLayout->setSpacing(7);
+
+    loginIdentityLabel_ = new QLabel();
+    loginIdentityLabel_->setWordWrap(true);
+    loginLayout->addWidget(loginIdentityLabel_);
+
+    auto* loginForm = new QFormLayout();
+    loginForm->setSpacing(7);
+
+    loginNameInput_ = new QLineEdit();
+    loginNameInput_->setPlaceholderText(QStringLiteral("用户名"));
+    loginForm->addRow(QStringLiteral("用户名"), loginNameInput_);
+
+    auto* pwdRow = new QHBoxLayout();
+    pwdRow->setSpacing(6);
+    loginPasswordInput_ = new QLineEdit();
+    loginPasswordInput_->setPlaceholderText(QStringLiteral("口令"));
+    loginPasswordInput_->setEchoMode(QLineEdit::Password);
+    loginEyeBtn_ = new QPushButton(QStringLiteral("显示"));
+    loginEyeBtn_->setProperty("role", QStringLiteral("secondary"));
+    loginEyeBtn_->setCheckable(true);
+    loginEyeBtn_->setFixedSize(64, 32);
+    loginEyeBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { padding:0px; font-size:12px; }"
+        "QPushButton:checked { background:#e0f2fe; color:#0369a1; border-color:#7dd3fc; }"));
+    loginEyeBtn_->setCursor(Qt::PointingHandCursor);
+    pwdRow->addWidget(loginPasswordInput_, 1);
+    pwdRow->addWidget(loginEyeBtn_);
+    loginForm->addRow(QStringLiteral("口令"), pwdRow);
+    loginLayout->addLayout(loginForm);
+
+    loginErrorLabel_ = makeErrorLabel();
+    loginLayout->addWidget(loginErrorLabel_);
+
+    rememberNameCheck_ = new QCheckBox(QStringLiteral("记住用户名（下次自动填入，不自动登录）"));
+    rememberNameCheck_->setChecked(!session_->rememberedUserName().isEmpty());
+    loginLayout->addWidget(rememberNameCheck_);
+
+    auto* loginBtns = new QHBoxLayout();
+    auto* loginBtn = new QPushButton(QStringLiteral("登录"));
+    loginBtn->setMinimumHeight(34);
+    auto* logoutBtn = new QPushButton(QStringLiteral("退出登录"));
+    logoutBtn->setProperty("role", QStringLiteral("secondary"));
+    loginBtns->addWidget(loginBtn, 1);
+    loginBtns->addWidget(logoutBtn);
+    loginLayout->addLayout(loginBtns);
+
+    auto* fillDemoBtn = new QPushButton(QStringLiteral("填入演示账号"));
+    fillDemoBtn->setFlat(true);
+    fillDemoBtn->setCursor(Qt::PointingHandCursor);
+    fillDemoBtn->setFixedHeight(22);
+    fillDemoBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:transparent; color:#2563eb; font-size:12px;"
+        "text-align:left; border:none; padding:0px; }"
+        "QPushButton:hover { color:#1d4ed8; text-decoration:underline; }"));
+    fillDemoBtn->setToolTip(QStringLiteral("演示账号口令统一为 demo1234，点击只做填入，不会绕过校验"));
+    loginLayout->addWidget(fillDemoBtn);
+
+    rightLayout->addWidget(loginBox_);
+
+    // ---- 注册：默认收起，避免抢占老用户视线 ----
+    auto* registerToggleBtn = new QPushButton(QStringLiteral("没有账号？注册新用户 ▾"));
+    registerToggleBtn->setProperty("role", QStringLiteral("secondary"));
+    registerToggleBtn->setCheckable(true);
+    registerToggleBtn->setCursor(Qt::PointingHandCursor);
+    rightLayout->addWidget(registerToggleBtn);
+
+    registerBox_ = new QGroupBox(QStringLiteral("注册新用户"));
+    auto* registerForm = new QFormLayout(registerBox_);
+    registerForm->setSpacing(7);
+    registerNameInput_ = new QLineEdit();
+    registerNameInput_->setPlaceholderText(QStringLiteral("3–32 个字符，注册后不可修改"));
+    registerForm->addRow(QStringLiteral("用户名"), registerNameInput_);
+
+    auto* regPwdRow = new QHBoxLayout();
+    regPwdRow->setSpacing(6);
+    registerPasswordInput_ = new QLineEdit();
+    registerPasswordInput_->setPlaceholderText(QStringLiteral("至少 6 位"));
+    registerPasswordInput_->setEchoMode(QLineEdit::Password);
+    registerEyeBtn_ = new QPushButton(QStringLiteral("显示"));
+    registerEyeBtn_->setProperty("role", QStringLiteral("secondary"));
+    registerEyeBtn_->setCheckable(true);
+    registerEyeBtn_->setFixedSize(64, 32);
+    registerEyeBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { padding:0px; font-size:12px; }"
+        "QPushButton:checked { background:#e0f2fe; color:#0369a1; border-color:#7dd3fc; }"));
+    registerEyeBtn_->setCursor(Qt::PointingHandCursor);
+    regPwdRow->addWidget(registerPasswordInput_, 1);
+    regPwdRow->addWidget(registerEyeBtn_);
+    registerForm->addRow(QStringLiteral("口令"), regPwdRow);
+
+    registerConfirmInput_ = new QLineEdit();
+    registerConfirmInput_->setPlaceholderText(QStringLiteral("再输入一次"));
+    registerConfirmInput_->setEchoMode(QLineEdit::Password);
+    registerForm->addRow(QStringLiteral("确认口令"), registerConfirmInput_);
+
+    registerHintLabel_ = new QLabel(QStringLiteral("首个注册的账号将自动成为管理员；口令至少 6 位。"));
+    registerHintLabel_->setWordWrap(true);
+    registerHintLabel_->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px;"));
+    rightLayout->addWidget(registerHintLabel_);
+
+    registerErrorLabel_ = makeErrorLabel();
+    registerForm->addRow(registerErrorLabel_);
+
+    auto* registerBtn = new QPushButton(QStringLiteral("注册并登录"));
+    registerBtn->setMinimumHeight(34);
+    registerForm->addRow(registerBtn);
+    rightLayout->addWidget(registerBox_);
+    registerBox_->setVisible(false);
+
+    // ---- 安全说明 ----
+    const QString tipsText =
+        remoteReady_
+            ? QStringLiteral("\u25cf 账号由服务器托管：口令在服务端校验（PBKDF2），本地只保留画像快照。\n"
+                             "\u25cf 账号表点击只查看详情；切换身份必须输入目标账号口令。\n"
+                             "\u25cf 断网时自动回退本地 CSV，恢复后重新同步服务器账号表。")
+            : QStringLiteral("\u25cf 口令以「每用户独立盐 + 1024 轮 FNV-1a」保存摘要，CSV 中没有明文。\n"
+                             "\u25cf 连续 5 次口令错误会锁定该用户名 30 秒。\n"
+                             "\u25cf 账号表点击只查看详情；切换身份必须输入目标账号口令。");
+    auto* tips = new QLabel(tipsText);
+    tips->setWordWrap(true);
+    tips->setStyleSheet(QStringLiteral(
+        "color:#475569; font-size:11.5px; background:#f8fafc; border:1px solid #e2e8f0;"
+        "border-radius:7px; padding:8px;"));
+    rightLayout->addWidget(tips);
+    rightLayout->addStretch(1);
+
+    layout->addWidget(right, 2);
+
+    // ------------------------------------------------------------------
+    // 信号连接
+    // ------------------------------------------------------------------
+    connect(registerToggleBtn, &QPushButton::toggled, this, [this, registerToggleBtn](bool on) {
+        registerBox_->setVisible(on);
+        registerToggleBtn->setText(on ? QStringLiteral("收起注册表单 ▴")
+                                      : QStringLiteral("没有账号？注册新用户 ▾"));
+    });
+
     connect(loginBtn, &QPushButton::clicked, this, &MemberBMainWindow::onLogin);
-    connect(loginPasswordInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onLogin);
     connect(logoutBtn, &QPushButton::clicked, this, &MemberBMainWindow::onLogout);
+    connect(registerBtn, &QPushButton::clicked, this, &MemberBMainWindow::onRegister);
+
+    // 回车流转：用户名回车 -> 未填口令则跳口令，否则直接登录；口令回车 -> 登录
+    connect(loginNameInput_, &QLineEdit::returnPressed, this, [this]() {
+        if (loginPasswordInput_->text().isEmpty()) {
+            loginPasswordInput_->setFocus();
+        } else {
+            onLogin();
+        }
+    });
+    connect(loginPasswordInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onLogin);
+    connect(registerPasswordInput_, &QLineEdit::returnPressed, this,
+            [this]() { registerConfirmInput_->setFocus(); });
+    connect(registerConfirmInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onRegister);
+
+    // 口令可见性
+    connect(loginEyeBtn_, &QPushButton::toggled, this, [this](bool on) {
+        loginPasswordInput_->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+        loginEyeBtn_->setText(on ? QStringLiteral("隐藏") : QStringLiteral("显示"));
+    });
+    connect(registerEyeBtn_, &QPushButton::toggled, this, [this](bool on) {
+        registerPasswordInput_->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+        registerEyeBtn_->setText(on ? QStringLiteral("隐藏") : QStringLiteral("显示"));
+    });
+
+    // 注册：用户名输入时即时判断重名 / 可用 / 首位管理员
+    connect(registerNameInput_, &QLineEdit::textChanged, this, [this](const QString& text) {
+        if (registerHintLabel_ == nullptr) return;
+        const QString name = text.trimmed();
+        if (name.isEmpty()) {
+            registerHintLabel_->setText(QStringLiteral("首个注册的账号将自动成为管理员；口令至少 6 位。"));
+            registerHintLabel_->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px;"));
+        } else if (users_.findByName(name.toStdString()) != nullptr) {
+            registerHintLabel_->setText(QStringLiteral("「%1」已被占用，换一个用户名").arg(name));
+            registerHintLabel_->setStyleSheet(QStringLiteral("color:#b91c1c; font-size:12px;"));
+        } else if (users_.userCount() == 0) {
+            registerHintLabel_->setText(QStringLiteral("「%1」可用 · 它将成为系统首位管理员").arg(name));
+            registerHintLabel_->setStyleSheet(QStringLiteral("color:#1d4ed8; font-size:12px;"));
+        } else {
+            registerHintLabel_->setText(QStringLiteral("「%1」可用").arg(name));
+            registerHintLabel_->setStyleSheet(QStringLiteral("color:#047857; font-size:12px;"));
+        }
+    });
+
+    // 演示账号：只填入，不代办登录（仍需走口令校验）
+    connect(fillDemoBtn, &QPushButton::clicked, this, [this]() {
+        if (users_.findByName("xiaoyu") == nullptr) {
+            loginErrorLabel_->setText(QStringLiteral("演示账号 xiaoyu 不在当前用户表中"));
+            loginErrorLabel_->show();
+            return;
+        }
+        loginNameInput_->setText(QStringLiteral("xiaoyu"));
+        loginPasswordInput_->setText(QStringLiteral("demo1234"));
+        loginPasswordInput_->setFocus();
+        loginPasswordInput_->selectAll();
+        loginErrorLabel_->hide();
+    });
 
     auto addInterestTag = [this]() {
         if (currentUserId_ <= 0) {
-            userStatusLabel_->setText(QStringLiteral("请先登录或点击左侧账号行切换用户"));
+            userStatusLabel_->setText(QStringLiteral("请先登录后再维护兴趣画像"));
             return;
         }
         const QString tag = interestTagInput_->text().trimmed();
         if (tag.isEmpty()) return;
         users_.addInterest(currentUserId_, tag.toStdString());
         interestTagInput_->clear();
-        refreshUserTable();
         onSaveInterests();
     };
     connect(addTagBtn, &QPushButton::clicked, this, addInterestTag);
@@ -1395,12 +1598,7 @@ QWidget* MemberBMainWindow::createUserTab() {
     // 双击收藏或浏览历史中的景点，直接跳到查询页展示完整信息
     auto jumpToSpot = [this](QListWidgetItem* item) {
         if (!item) return;
-        queryKeywordInput_->setText(item->text());
-        queryCategoryCombo_->setCurrentIndex(0);
-        queryRegionInput_->clear();
-        queryTagInput_->clear();
-        tabs_->setCurrentIndex(1);
-        onQuery();
+        focusSpotByName(item->text());
     };
     connect(favoriteList_, &QListWidget::itemDoubleClicked, this, jumpToSpot);
     connect(historyList_, &QListWidget::itemDoubleClicked, this, jumpToSpot);
@@ -1467,20 +1665,163 @@ void MemberBMainWindow::refreshUserTable() {
     }
 }
 
-void MemberBMainWindow::onQuickUserSwitch(int index) {
-    if (syncingUserCombo_ || quickUserCombo_ == nullptr || index < 0) return;
-    currentUserId_ = quickUserCombo_->itemData(index).toInt();
-    const ts::UserRecord* me = currentUserId_ > 0 ? users_.findByUid(currentUserId_) : nullptr;
-    if (me != nullptr && recommendInterestInput_ != nullptr) {
+// ---------------------------------------------------------------------------
+// 身份同步：session 是唯一真相，本类只做界面镜像
+// ---------------------------------------------------------------------------
+void MemberBMainWindow::applySessionUser(int uid) {
+    currentUserId_ = (session_ != nullptr) ? session_->currentUid() : uid;
+
+    // 推荐页的兴趣输入随身份切换（未登录时清空，回落到评分 + 热度排序）
+    if (recommendInterestInput_ != nullptr) {
         QString tags;
-        for (int i = 0; i < me->interestTags.size(); ++i) {
-            if (i > 0) tags += QStringLiteral(",");
-            tags += toQt(me->interestTags[i]);
+        const ts::UserRecord* me =
+            currentUserId_ > 0 ? users_.findByUid(currentUserId_) : nullptr;
+        if (me != nullptr) {
+            for (int i = 0; i < me->interestTags.size(); ++i) {
+                if (i > 0) tags += QStringLiteral(",");
+                tags += toQt(me->interestTags[i]);
+            }
         }
-        if (!tags.isEmpty()) recommendInterestInput_->setText(tags);
+        recommendInterestInput_->setText(tags);
     }
+
+    syncLoginFormFromSession();
     refreshUserTable();
     if (catalogReady_) onRecommend();
+}
+
+void MemberBMainWindow::commitUserChange(int uid) {
+    if (session_ != nullptr) {
+        session_->setCurrentUser(uid, false);  // 会通过 currentUserChanged 回调回来
+        return;
+    }
+    applySessionUser(uid);
+}
+
+void MemberBMainWindow::setInlineError(QLabel* label, QLineEdit* field, const QString& text) {
+    if (label != nullptr) {
+        label->setText(text);
+        label->show();
+    }
+    if (field != nullptr) {
+        field->setStyleSheet(QStringLiteral(
+            "QLineEdit { border:1px solid #ef4444; border-radius:6px; padding:4px 6px; }"));
+        field->setFocus();
+        field->selectAll();
+    }
+}
+
+void MemberBMainWindow::clearInlineError(QLabel* label, QLineEdit* field) {
+    if (label != nullptr) {
+        label->clear();
+        label->hide();
+    }
+    if (field != nullptr) field->setStyleSheet(QString());
+}
+
+void MemberBMainWindow::syncLoginFormFromSession() {
+    if (loginNameInput_ == nullptr || session_ == nullptr) return;
+    if (session_->isLoggedIn()) {
+        // 登录成功后不再把口令留在界面上
+        if (loginPasswordInput_ != nullptr) loginPasswordInput_->clear();
+        if (loginErrorLabel_ != nullptr) loginErrorLabel_->hide();
+        return;
+    }
+    const QString remembered = session_->rememberedUserName();
+    const bool wantRemember = rememberNameCheck_ == nullptr || rememberNameCheck_->isChecked();
+    if (loginNameInput_->text().trimmed().isEmpty() && wantRemember && !remembered.isEmpty()) {
+        loginNameInput_->setText(remembered);
+    }
+}
+
+void MemberBMainWindow::showUserTab() {
+    if (tabs_ != nullptr) tabs_->setCurrentIndex(3);
+    if (loginNameInput_ != nullptr) loginNameInput_->setFocus();
+}
+
+bool MemberBMainWindow::loginWithFeedback(const QString& name, const QString& password) {
+    if (loginNameInput_ == nullptr || loginPasswordInput_ == nullptr) return false;
+    loginNameInput_->setText(name);
+    loginPasswordInput_->setText(password);
+    onLogin();
+    return session_ != nullptr && session_->isLoggedIn();
+}
+
+void MemberBMainWindow::focusSpotByName(const QString& name) {
+    if (queryKeywordInput_ == nullptr) return;
+    queryKeywordInput_->setText(name);
+    if (queryCategoryCombo_ != nullptr) queryCategoryCombo_->setCurrentIndex(0);
+    if (queryRegionInput_ != nullptr) queryRegionInput_->clear();
+    if (queryTagInput_ != nullptr) queryTagInput_->clear();
+    if (tabs_ != nullptr) tabs_->setCurrentIndex(1);
+    onQuery();
+}
+
+void MemberBMainWindow::onQuickUserSwitch(int index) {
+    if (syncingUserCombo_ || quickUserCombo_ == nullptr || index < 0) return;
+    const int target = quickUserCombo_->itemData(index).toInt();
+    if (target == currentUserId_) return;
+
+    if (target < 0) {
+        commitUserChange(-1);
+        userStatusLabel_->setText(QStringLiteral("已切换到游客身份（未登录）"));
+        return;
+    }
+
+    const ts::UserRecord* targetUser = users_.findByUid(target);
+    if (targetUser == nullptr) {
+        refreshUserBadge();
+        return;
+    }
+
+    // 身份切换必须校验口令：账号表 / 下拉框只负责“选目标”，不负责“给身份”
+    bool ok = false;
+    const QString password = QInputDialog::getText(
+        this, QStringLiteral("切换账号"),
+        QStringLiteral("请输入「%1」的口令：").arg(toQt(targetUser->name)),
+        QLineEdit::Password, QString(), &ok);
+    if (!ok) {
+        refreshUserBadge();
+        return;
+    }
+    // 服务器模式：切换账号同样由服务端校验口令（本地没有口令摘要）
+    if (remoteReady_) {
+        int remoteUid = -1;
+        QString remoteError;
+        if (!remote_.login(toQt(targetUser->name), password, &remoteUid, &remoteError)) {
+            userStatusLabel_->setText(QStringLiteral("切换失败：%1").arg(remoteError));
+            refreshUserBadge();
+            return;
+        }
+        travel::net::RemoteUserInfo info;
+        QString detailError;
+        if (!remote_.fetchUser(remoteUid, &info, &detailError)) {
+            userStatusLabel_->setText(QStringLiteral("切换失败：%1").arg(detailError));
+            refreshUserBadge();
+            return;
+        }
+        ts::ArrayList<std::string> tags;
+        for (const QString& tag : info.interests) tags.pushBack(tag.toStdString());
+        ts::ArrayList<int> favorites;
+        for (int poiUid : info.favorites) favorites.pushBack(poiUid);
+        ts::ArrayList<int> history;
+        for (int poiUid : info.history) history.pushBack(poiUid);
+        users_.upsertProfile(info.uid, info.name.toStdString(), tags, favorites, history,
+                             info.role == QStringLiteral("admin") ? ts::UserRole::kAdmin
+                                                                  : ts::UserRole::kUser);
+        session_->setCurrentUser(info.uid, false);
+        userStatusLabel_->setText(
+            QStringLiteral("已切换为 %1（服务器校验）").arg(toQt(targetUser->name)));
+        return;
+    }
+
+    QString error;
+    if (session_ == nullptr || !session_->login(toQt(targetUser->name), password, &error)) {
+        userStatusLabel_->setText(QStringLiteral("切换失败：%1").arg(error));
+        refreshUserBadge();
+        return;
+    }
+    userStatusLabel_->setText(QStringLiteral("已切换为 %1").arg(toQt(targetUser->name)));
 }
 
 void MemberBMainWindow::refreshUserBadge() {
@@ -1500,38 +1841,94 @@ void MemberBMainWindow::refreshUserBadge() {
         quickUserCombo_->setCurrentIndex(activeIdx);
         syncingUserCombo_ = false;
     }
-    if (userBadge_ == nullptr) return;
-    if (currentUserId_ > 0) {
-        const ts::UserRecord* me = users_.findByUid(currentUserId_);
-        const bool admin = me != nullptr && me->role == ts::UserRole::kAdmin;
-        userBadge_->setText(QStringLiteral("已登录：%1%2")
-                                .arg(me != nullptr ? toQt(me->name) : QStringLiteral("?"),
-                                     admin ? QStringLiteral("（管理员）") : QString()));
-        userBadge_->setStyleSheet(QStringLiteral(
-            "background:#dcfce7; color:#166534; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;"));
-    } else {
-        userBadge_->setText(QStringLiteral("未登录"));
-        userBadge_->setStyleSheet(QStringLiteral(
-            "background:#fee2e2; color:#991b1b; padding:5px 12px; border-radius:12px; font-weight:700; font-size:12px;"));
+
+    const ts::UserRecord* me = currentUserId_ > 0 ? users_.findByUid(currentUserId_) : nullptr;
+    const bool admin = me != nullptr && me->role == ts::UserRole::kAdmin;
+
+    if (userBadge_ != nullptr) {
+        if (me != nullptr) {
+            userBadge_->setText(QStringLiteral("已登录：%1%2")
+                                    .arg(toQt(me->name),
+                                         admin ? QStringLiteral("（管理员）") : QString()));
+            userBadge_->setStyleSheet(QStringLiteral(
+                "background:#dcfce7; color:#166534; padding:5px 12px; border-radius:12px;"
+                "font-weight:700; font-size:12px;"));
+        } else {
+            userBadge_->setText(QStringLiteral("未登录 · 游客"));
+            userBadge_->setStyleSheet(QStringLiteral(
+                "background:#fee2e2; color:#991b1b; padding:5px 12px; border-radius:12px;"
+                "font-weight:700; font-size:12px;"));
+        }
+    }
+
+    if (loginBox_ != nullptr) {
+        loginBox_->setTitle(me != nullptr
+                                ? QStringLiteral("已登录 · %1").arg(toQt(me->name))
+                                : QStringLiteral("登录"));
+    }
+    if (loginIdentityLabel_ != nullptr) {
+        if (me != nullptr) {
+            loginIdentityLabel_->setText(
+                QStringLiteral("当前身份：%1%2 · uid=%3")
+                    .arg(toQt(me->name), admin ? QStringLiteral("（管理员）") : QString())
+                    .arg(me->uid));
+            loginIdentityLabel_->setStyleSheet(QStringLiteral(
+                "background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0;"
+                "border-radius:7px; padding:6px 9px; font-size:12px; font-weight:600;"));
+        } else {
+            loginIdentityLabel_->setText(
+                QStringLiteral("当前身份：游客 · 登录后可同步兴趣画像、收藏与足迹"));
+            loginIdentityLabel_->setStyleSheet(QStringLiteral(
+                "background:#f8fafc; color:#475569; border:1px solid #e2e8f0;"
+                "border-radius:7px; padding:6px 9px; font-size:12px;"));
+        }
     }
 }
 
 void MemberBMainWindow::onRegister() {
+    if (session_ == nullptr) return;
     const QString name = registerNameInput_->text().trimmed();
     const QString password = registerPasswordInput_->text();
+    const QString confirm = registerConfirmInput_->text();
+    // 清掉上一次的红框与行内错误（这里不能调 setInlineError，否则会把焦点抢到用户名并全选）
+    registerNameInput_->setStyleSheet(QString());
+    registerPasswordInput_->setStyleSheet(QString());
+    registerConfirmInput_->setStyleSheet(QString());
+    if (registerErrorLabel_ != nullptr) registerErrorLabel_->hide();
 
-    // 优先写服务器：账号从此在服务器端可查、可在任何客户端登录
+    if (name.isEmpty()) {
+        setInlineError(registerErrorLabel_, registerNameInput_, QStringLiteral("请输入用户名"));
+        return;
+    }
+    if (password.size() < ts::UserService::kMinPasswordLength) {
+        setInlineError(registerErrorLabel_, registerPasswordInput_,
+                       QStringLiteral("口令至少 %1 位").arg(ts::UserService::kMinPasswordLength));
+        return;
+    }
+    if (password != confirm) {
+        setInlineError(registerErrorLabel_, registerConfirmInput_,
+                       QStringLiteral("两次输入的口令不一致"));
+        return;
+    }
+    if (users_.findByName(name.toStdString()) != nullptr) {
+        setInlineError(registerErrorLabel_, registerNameInput_,
+                       QStringLiteral("「%1」已被占用").arg(name));
+        return;
+    }
+
+    // 服务器可用时账号建在服务器上（任何客户端都能登录），本地只留画像快照
     if (remoteReady_) {
         int remoteUid = -1;
-        QString error;
-        if (!remote_.registerUser(name, password, &remoteUid, &error)) {
-            userStatusLabel_->setText(QStringLiteral("注册失败：%1").arg(error));
+        QString remoteError;
+        if (!remote_.registerUser(name, password, &remoteUid, &remoteError)) {
+            setInlineError(registerErrorLabel_, registerNameInput_, remoteError);
             return;
         }
         travel::net::RemoteUserInfo info;
         QString detailError;
         if (!remote_.fetchUser(remoteUid, &info, &detailError)) {
-            userStatusLabel_->setText(QStringLiteral("注册成功，但读取画像失败：%1").arg(detailError));
+            setInlineError(registerErrorLabel_, registerNameInput_,
+                           QStringLiteral("注册成功，但读取画像失败：%1").arg(detailError));
             return;
         }
         ts::ArrayList<std::string> tags;
@@ -1539,119 +1936,146 @@ void MemberBMainWindow::onRegister() {
         users_.upsertProfile(info.uid, info.name.toStdString(), tags, ts::ArrayList<int>(),
                              ts::ArrayList<int>(),
                              info.role == QStringLiteral("admin") ? ts::UserRole::kAdmin
-                                                                     : ts::UserRole::kUser);
-        currentUserId_ = info.uid;
-        userStatusLabel_->setText(QStringLiteral("注册成功（已存服务器），uid=%1，已自动登录").arg(info.uid));
-        refreshUserTable();
-        if (catalogReady_) onRecommend();
+                                                                  : ts::UserRole::kUser);
+        registerNameInput_->clear();
+        registerPasswordInput_->clear();
+        registerConfirmInput_->clear();
+        if (rememberNameCheck_ == nullptr || rememberNameCheck_->isChecked()) {
+            session_->rememberUserName(name);
+        }
+        session_->setCurrentUser(info.uid, false);
+        userStatusLabel_->setText(
+            QStringLiteral("注册成功（已存服务器），uid=%1，已自动登录").arg(info.uid));
         return;
     }
 
-    int uid = -1;
-    const ts::UserResult result =
-        users_.registerUser(name.toStdString(), password.toStdString(), &uid);
-    if (result != ts::UserResult::Ok) {
-        userStatusLabel_->setText(QStringLiteral("注册失败：%1")
-                                      .arg(QString::fromUtf8(ts::userResultMessage(result))));
+    QString error;
+    const int uid = session_->registerAndLogin(name, password, &error);
+    if (uid < 0) {
+        setInlineError(registerErrorLabel_, registerNameInput_, error);
         return;
     }
-    currentUserId_ = uid;
-    userStatusLabel_->setText(QStringLiteral("注册成功（本地文件存储：服务器不可用），uid=%1").arg(uid));
-    refreshUserTable();
+    registerNameInput_->clear();
+    registerPasswordInput_->clear();
+    registerConfirmInput_->clear();
+    const ts::UserRecord* me = users_.findByUid(uid);
+    userStatusLabel_->setText(
+        QStringLiteral("注册成功：uid=%1%2，口令摘要已写入 users.csv")
+            .arg(uid)
+            .arg(me != nullptr && me->role == ts::UserRole::kAdmin ? QStringLiteral("（管理员）")
+                                                                   : QString()));
 }
 
 void MemberBMainWindow::onLogin() {
+    if (session_ == nullptr) return;
     const QString name = loginNameInput_->text().trimmed();
-    const QString password = loginPasswordInput_->text();
+    if (loginErrorLabel_ != nullptr) loginErrorLabel_->hide();
+    loginNameInput_->setStyleSheet(QString());
+    loginPasswordInput_->setStyleSheet(QString());
 
-    // 服务器模式下口令校验在服务器完成（PBKDF2；历史演示账号由服务端用
-    // 同一 FNV-1a 算法校验，因此 demo1234 等旧口令仍然有效）
+    if (name.isEmpty()) {
+        setInlineError(loginErrorLabel_, loginNameInput_, QStringLiteral("请输入用户名"));
+        return;
+    }
+    if (loginPasswordInput_->text().isEmpty()) {
+        setInlineError(loginErrorLabel_, loginPasswordInput_, QStringLiteral("请输入口令"));
+        return;
+    }
+
+    // 服务器模式：口令校验在服务器完成（PBKDF2；历史演示账号仍用 FNV-1a 兼容）
     if (remoteReady_) {
         int remoteUid = -1;
-        QString error;
-        if (!remote_.login(name, password, &remoteUid, &error)) {
-            userStatusLabel_->setText(QStringLiteral("登录失败：%1").arg(error));
+        QString remoteError;
+        if (!remote_.login(name, loginPasswordInput_->text(), &remoteUid, &remoteError)) {
+            setInlineError(loginErrorLabel_, loginPasswordInput_, remoteError);
+            loginPasswordInput_->clear();
             return;
         }
         travel::net::RemoteUserInfo info;
         QString detailError;
         if (!remote_.fetchUser(remoteUid, &info, &detailError)) {
-            userStatusLabel_->setText(QStringLiteral("登录成功，但读取画像失败：%1").arg(detailError));
+            setInlineError(loginErrorLabel_, loginPasswordInput_,
+                           QStringLiteral("登录成功，但读取画像失败：%1").arg(detailError));
             return;
         }
         ts::ArrayList<std::string> tags;
         for (const QString& tag : info.interests) tags.pushBack(tag.toStdString());
         ts::ArrayList<int> favorites;
-        for (int uid : info.favorites) favorites.pushBack(uid);
+        for (int poiUid : info.favorites) favorites.pushBack(poiUid);
         ts::ArrayList<int> history;
-        for (int uid : info.history) history.pushBack(uid);
+        for (int poiUid : info.history) history.pushBack(poiUid);
         users_.upsertProfile(info.uid, info.name.toStdString(), tags, favorites, history,
                              info.role == QStringLiteral("admin") ? ts::UserRole::kAdmin
                                                                   : ts::UserRole::kUser);
-
-        currentUserId_ = info.uid;
+        if (loginErrorLabel_ != nullptr) loginErrorLabel_->hide();
+        loginPasswordInput_->clear();
+        loginNameInput_->deselect();
+        if (rememberNameCheck_ == nullptr || rememberNameCheck_->isChecked()) {
+            session_->rememberUserName(name);
+        } else {
+            session_->forgetUserName();
+        }
+        session_->setCurrentUser(info.uid, false);
         userStatusLabel_->setText(QStringLiteral("登录成功（服务器校验），uid=%1").arg(info.uid));
-        QString joined;
-        for (int i = 0; i < tags.size(); ++i) {
-            if (i > 0) joined += QStringLiteral(",");
-            joined += toQt(tags[i]);
-        }
-        if (recommendInterestInput_ != nullptr && !joined.isEmpty()) {
-            recommendInterestInput_->setText(joined);
-        }
-        refreshUserTable();
-        if (catalogReady_) onRecommend();
         return;
     }
 
-    int uid = -1;
-    const ts::UserResult result =
-        users_.login(name.toStdString(), password.toStdString(), &uid);
-    if (result != ts::UserResult::Ok) {
-        userStatusLabel_->setText(QStringLiteral("登录失败：%1")
-                                      .arg(QString::fromUtf8(ts::userResultMessage(result))));
+    QString error;
+    if (!session_->login(name, loginPasswordInput_->text(), &error)) {
+        setInlineError(loginErrorLabel_, loginPasswordInput_, error);
+        loginPasswordInput_->clear();
         return;
     }
-    currentUserId_ = uid;
-    userStatusLabel_->setText(QStringLiteral("登录成功（本地文件存储：服务器不可用），uid=%1").arg(uid));
-    const ts::UserRecord* me = users_.findByUid(uid);
-    if (me != nullptr) {
-        QString tags;
-        for (int i = 0; i < me->interestTags.size(); ++i) {
-            if (i > 0) tags += QStringLiteral(",");
-            tags += toQt(me->interestTags[i]);
+
+    if (loginErrorLabel_ != nullptr) loginErrorLabel_->hide();
+    loginPasswordInput_->clear();
+    loginNameInput_->deselect();
+    if (rememberNameCheck_ != nullptr) {
+        if (rememberNameCheck_->isChecked()) {
+            session_->rememberUserName(name);
+        } else {
+            session_->forgetUserName();
         }
-        if (recommendInterestInput_ != nullptr) recommendInterestInput_->setText(tags);
     }
-    refreshUserTable();
+    const ts::UserRecord* me = session_->currentUser();
+    userStatusLabel_->setText(QStringLiteral("登录成功：%1%2")
+                                  .arg(me != nullptr ? toQt(me->name) : name,
+                                       me != nullptr && me->role == ts::UserRole::kAdmin
+                                           ? QStringLiteral("（管理员）")
+                                           : QString()));
 }
 
 void MemberBMainWindow::onLogout() {
-    currentUserId_ = -1;
-    userStatusLabel_->setText(QStringLiteral("已退出登录"));
-    refreshUserTable();
+    if (session_ != nullptr) {
+        const int uid = session_->currentUid();
+        if (uid > 0 && remoteReady_) remote_.forgetToken(uid);
+        session_->logout();
+    }
+    if (loginPasswordInput_ != nullptr) loginPasswordInput_->clear();
+    if (loginErrorLabel_ != nullptr) loginErrorLabel_->hide();
+    userStatusLabel_->setText(QStringLiteral("已退出登录，当前为游客身份"));
 }
 
 void MemberBMainWindow::onUserRowClicked(int row, int col) {
     Q_UNUSED(col);
     if (row < 0 || row >= users_.userCount()) return;
-    currentUserId_ = users_.users()[row].uid;
-    userStatusLabel_->setText(QStringLiteral("已切换到 uid=%1（未校验口令）").arg(currentUserId_));
-    const ts::UserRecord* me = users_.findByUid(currentUserId_);
-    if (me != nullptr && recommendInterestInput_ != nullptr) {
-        QString tags;
-        for (int i = 0; i < me->interestTags.size(); ++i) {
-            if (i > 0) tags += QStringLiteral(",");
-            tags += toQt(me->interestTags[i]);
-        }
-        recommendInterestInput_->setText(tags);
-    }
-    refreshUserTable();
+    // 账号表只用于「查看」：不再点一行就变成任何人（那是权限模型的最大漏洞）
+    const ts::UserRecord& u = users_.users()[row];
+    const QString self = (u.uid == currentUserId_) ? QStringLiteral(" · 当前登录")
+                                                    : QStringLiteral(" · 切换身份需输入口令");
+    userStatusLabel_->setText(
+        QStringLiteral("uid=%1 · %2 · 兴趣 %3 个 · 收藏 %4 · 足迹 %5%6")
+            .arg(u.uid)
+            .arg(QString::fromUtf8(ts::userRoleName(u.role)))
+            .arg(u.interestTags.size())
+            .arg(u.favorites.size())
+            .arg(u.history.size())
+            .arg(self));
 }
 
 void MemberBMainWindow::onSaveInterests() {
     if (currentUserId_ <= 0) {
-        userStatusLabel_->setText(QStringLiteral("请先登录或选择一个用户"));
+        userStatusLabel_->setText(QStringLiteral("请先登录后再维护兴趣画像"));
         return;
     }
     ts::ArrayList<std::string> tags;
@@ -1666,26 +2090,33 @@ void MemberBMainWindow::onSaveInterests() {
             }
         }
     }
-    users_.setInterests(currentUserId_, tags);
+    QString error;
+    if (session_ != nullptr) {
+        // 走 session：统一落盘 + 广播，其它页面（推荐 / 个人中心）同步刷新
+        QStringList tagList;
+        for (const QString& t : joined.split(QStringLiteral(","), Qt::SkipEmptyParts)) {
+            tagList.append(t.trimmed());
+        }
+        if (!session_->setInterests(tagList, &error)) {
+            userStatusLabel_->setText(QStringLiteral("画像保存失败：%1").arg(error));
+            return;
+        }
+    } else {
+        users_.setInterests(currentUserId_, tags);
+    }
     if (recommendInterestInput_ != nullptr && !joined.isEmpty()) {
         recommendInterestInput_->setText(joined);
     }
-
-    // 服务器模式：画像写服务器（同时仍写本地 CSV，保证离线可用）
     if (remoteReady_) {
-        QStringList tagList;
-        for (int i = 0; i < tags.size(); ++i) tagList << toQt(tags[i]);
-        QString error;
-        if (!remote_.pushInterests(currentUserId_, tagList, &error)) {
-            userStatusLabel_->setText(QStringLiteral("兴趣画像已存本地，但同步服务器失败：%1").arg(error));
+        QStringList pushTags;
+        for (int i = 0; i < tags.size(); ++i) pushTags << toQt(tags[i]);
+        QString syncError;
+        if (!remote_.pushInterests(currentUserId_, pushTags, &syncError)) {
+            userStatusLabel_->setText(
+                QStringLiteral("画像已存本地，但同步服务器失败：%1").arg(syncError));
             refreshUserTable();
             return;
         }
-    }
-
-    if (!usersPath_.isEmpty()) {
-        std::string err;
-        ts::saveUsers(users_, usersPath_.toStdString(), &err);
     }
     userStatusLabel_->setText(
         QStringLiteral("兴趣画像已保存%1（共 %2 个标签），已同步推荐页")
@@ -1696,10 +2127,10 @@ void MemberBMainWindow::onSaveInterests() {
 }
 
 void MemberBMainWindow::onSaveUsersToDisk() {
-    // 权限控制：整表落盘属于管理操作，只有管理员可以执行
+    // 所有变更已经自动落盘，这里的按钮是给管理员做「立即确认」用的
     if (currentUserId_ <= 0 || !users_.isAdmin(currentUserId_)) {
         userStatusLabel_->setText(
-            QStringLiteral("权限不足：只有管理员可以保存用户表（当前账号不是管理员）"));
+            QStringLiteral("权限不足：只有管理员可以手动整表落盘（普通用户的变更已自动保存）"));
         return;
     }
 
@@ -1716,9 +2147,9 @@ void MemberBMainWindow::onSaveUsersToDisk() {
             : QStringLiteral("未找到 data/users/users.csv，无法保存"));
         return;
     }
-    std::string error;
-    if (!ts::saveUsers(users_, usersPath_.toStdString(), &error)) {
-        userStatusLabel_->setText(QStringLiteral("保存失败：%1").arg(toQt(error)));
+    QString error;
+    if (session_ == nullptr || !session_->persist(&error)) {
+        userStatusLabel_->setText(QStringLiteral("保存失败：%1").arg(error));
         return;
     }
     userStatusLabel_->setText(
@@ -1728,9 +2159,6 @@ void MemberBMainWindow::onSaveUsersToDisk() {
                               : QStringLiteral("到 %1").arg(usersPath_)));
 }
 
-// ---------------------------------------------------------------------------
-// 自检/演示：驱动四个 Tab 并逐页截图（报告配图 + 自动化验收用）
-// ---------------------------------------------------------------------------
 void MemberBMainWindow::runDemo(const QString& outDir) {
     QDir().mkpath(outDir);
 

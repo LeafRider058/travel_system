@@ -15,7 +15,10 @@
 #include "app_theme.h"
 #include "main_window.h"
 #include "member_b_main_window.h"
+#include "personal_center_page.h"
+#include "services/user_service.h"
 #include "ui/diary_main_window.h"
+#include "user_session.h"
 
 namespace travel::ui {
 
@@ -61,6 +64,28 @@ void UnifiedAppWindow::setupUi() {
     aiChatPage_ = new AiChatWidget(stack_);
     stack_->addWidget(aiChatPage_);
 
+    // 5: 个人中心（账号资料 / 画像 / 收藏足迹 / 管理员用户管理）
+    // 身份来自成员 B 创建的 UserSession，全局唯一，侧栏账号卡与个人中心都从它取
+    session_ = recommendPage_->userSession();
+    personalPage_ = new PersonalCenterPage(session_, stack_);
+    personalPage_->setCatalog(recommendPage_->catalogPtr());
+    stack_->addWidget(personalPage_);
+
+    connect(personalPage_, &PersonalCenterPage::loginRequested, this, [this]() {
+        switchToPage(1);
+        if (recommendPage_ != nullptr) recommendPage_->showUserTab();
+    });
+    connect(personalPage_, &PersonalCenterPage::openSpotRequested, this,
+            [this](const QString& name) {
+                switchToPage(1);
+                if (recommendPage_ != nullptr) recommendPage_->focusSpotByName(name);
+            });
+    if (session_ != nullptr) {
+        connect(session_, &UserSession::currentUserChanged, this,
+                [this](int) { refreshAccountCard(); });
+        connect(session_, &UserSession::usersChanged, this, [this]() { refreshAccountCard(); });
+    }
+
     // 跨模块丝滑联动：在「景点推荐与查询」点击「去地图导航」精准纠偏定位全部 459 个真实景点
     connect(recommendPage_, &MemberBMainWindow::navigateToSiteRequested, this,
             [this](const QString& siteName, const QString& region, double wgsLat, double wgsLon, bool isCampus) {
@@ -88,6 +113,7 @@ void UnifiedAppWindow::setupUi() {
 
     layout->addWidget(stack_, 1);
     setCentralWidget(root);
+    refreshAccountCard();
 }
 
 QWidget* UnifiedAppWindow::createSidebar() {
@@ -104,9 +130,9 @@ QWidget* UnifiedAppWindow::createSidebar() {
             background: transparent;
             color: #cbd5e1;
             text-align: left;
-            padding: 12px 14px;
+            padding: 9px 12px;
             border-radius: 10px;
-            font-size: 14px;
+            font-size: 13.5px;
             font-weight: 600;
             border: 1px solid transparent;
         }
@@ -123,39 +149,60 @@ QWidget* UnifiedAppWindow::createSidebar() {
     )"));
 
     auto* vbox = new QVBoxLayout(sidebar);
-    vbox->setContentsMargins(16, 20, 16, 18);
-    vbox->setSpacing(8);
+    vbox->setContentsMargins(0, 0, 0, 0);
+    vbox->setSpacing(0);
+
+    // 导航区可滚动：1366×768 这类小屏上窗口高度会被系统压缩，
+    // 固定高度控件会被布局挤扁（账号卡只剩一条），滚动区能兜住这种情况
+    auto* scroll = new QScrollArea(sidebar);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet(QStringLiteral(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollArea > QWidget > QWidget { background: transparent; }"
+        "QScrollBar:vertical { background: transparent; width: 6px; margin: 2px; }"
+        "QScrollBar::handle:vertical { background: rgba(148,163,184,0.45);"
+        "border-radius: 3px; min-height: 28px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"));
+
+    auto* navHost = new QWidget(scroll);
+    navHost->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* vbox2 = new QVBoxLayout(navHost);
+    vbox2->setContentsMargins(15, 14, 15, 8);
+    vbox2->setSpacing(5);
 
     // 品牌 Logo + 名称锁屏区
     auto* brandRow = new QHBoxLayout();
     brandRow->setSpacing(10);
-    auto* logoLbl = new QLabel(sidebar);
+    auto* logoLbl = new QLabel(navHost);
     logoLbl->setPixmap(makeBrandLogoPixmap(38));
     logoLbl->setFixedSize(38, 38);
     brandRow->addWidget(logoLbl);
 
     auto* brandTextCol = new QVBoxLayout();
     brandTextCol->setSpacing(1);
-    auto* brandTitle = new QLabel(QStringLiteral("智游 · TravelAI"), sidebar);
+    auto* brandTitle = new QLabel(QStringLiteral("智游 · TravelAI"), navHost);
     brandTitle->setStyleSheet(QStringLiteral("color:#ffffff; font-size:18px; font-weight:800;"));
-    auto* brandSub = new QLabel(QStringLiteral("全流程智能出行平台"), sidebar);
+    auto* brandSub = new QLabel(QStringLiteral("全流程智能出行平台"), navHost);
     brandSub->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
     brandTextCol->addWidget(brandTitle);
     brandTextCol->addWidget(brandSub);
     brandRow->addLayout(brandTextCol);
     brandRow->addStretch();
-    vbox->addLayout(brandRow);
+    vbox2->addLayout(brandRow);
 
-    vbox->addSpacing(6);
-    auto* sep = new QFrame(sidebar);
+    vbox2->addSpacing(6);
+    auto* sep = new QFrame(navHost);
     sep->setFrameShape(QFrame::HLine);
     sep->setStyleSheet(QStringLiteral("background-color: rgba(148, 163, 184, 0.22); max-height: 1px;"));
-    vbox->addWidget(sep);
-    vbox->addSpacing(8);
+    vbox2->addWidget(sep);
+    vbox2->addSpacing(6);
 
-    auto* sectionLabel = new QLabel(QStringLiteral("核心模块"), sidebar);
+    auto* sectionLabel = new QLabel(QStringLiteral("核心模块"), navHost);
     sectionLabel->setStyleSheet(QStringLiteral("color:#64748b; font-size:11px; font-weight:700; padding-left:6px;"));
-    vbox->addWidget(sectionLabel);
+    vbox2->addWidget(sectionLabel);
 
     struct NavItem {
         QString label;
@@ -167,44 +214,125 @@ QWidget* UnifiedAppWindow::createSidebar() {
         {QStringLiteral("  景点推荐与检索"), QStringLiteral("旅游前：459 景点 Top-K 推荐、多关键字查询、周边设施"), NavIconKind::Discover},
         {QStringLiteral("  实景地图与导航"), QStringLiteral("旅游中：高德平面/卫星实景、GCJ-02 精准定位与智能寻路"), NavIconKind::RouteMap},
         {QStringLiteral("  旅游日记与 AIGC"), QStringLiteral("旅游后：真实游记与评价社区、无损压缩、大模型 AI 动画"), NavIconKind::DiaryAi},
-        {QStringLiteral("  AI 智游对话"), QStringLiteral("兼容 Gemini / Claude / GPT / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 文心 / 本地 Ollama"), NavIconKind::AiChat}
+        {QStringLiteral("  AI 智游对话"), QStringLiteral("兼容 Gemini / Claude / GPT / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 文心 / 本地 Ollama"), NavIconKind::AiChat},
+        {QStringLiteral("  个人中心"), QStringLiteral("账号资料、兴趣画像、收藏足迹，管理员可治理用户"), NavIconKind::User}
     };
 
     navButtons_.clear();
     for (int i = 0; i < items.size(); ++i) {
-        auto* btn = new QPushButton(items[i].label, sidebar);
+        auto* btn = new QPushButton(items[i].label, navHost);
         btn->setIcon(makeNavIcon(items[i].icon));
         btn->setIconSize(QSize(20, 20));
         btn->setProperty("nav", true);
         btn->setProperty("active", false);
         btn->setCursor(Qt::PointingHandCursor);
+        btn->setMinimumHeight(40);
         btn->setToolTip(items[i].tip);
         connect(btn, &QPushButton::clicked, this, [this, i]() { switchToPage(i); });
-        vbox->addWidget(btn);
+        vbox2->addWidget(btn);
         navButtons_.append(btn);
     }
 
-    vbox->addStretch(1);
+    vbox2->addStretch(1);
+    scroll->setWidget(navHost);
+    vbox->addWidget(scroll, 1);
 
-    // 底部信息卡片
-    auto* infoCard = new QFrame(sidebar);
+    // 账号卡与信息卡固定在底部，不随导航滚动
+    auto* bottomBox = new QWidget(sidebar);
+    bottomBox->setStyleSheet(QStringLiteral("background: transparent;"));
+    bottomBox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    bottomBox->setMinimumHeight(128);  // 账户卡 56 + 信息卡 + 间距，避免被布局压缩
+    auto* bottomLayout = new QVBoxLayout(bottomBox);
+    bottomLayout->setContentsMargins(15, 6, 15, 12);
+    bottomLayout->setSpacing(8);
+
+    auto* infoCard = new QFrame(bottomBox);
     infoCard->setObjectName(QStringLiteral("SidebarInfoCard"));
     infoCard->setStyleSheet(QStringLiteral(
         "QFrame#SidebarInfoCard { background: rgba(255, 255, 255, 0.05);"
         "border: 1px solid rgba(148, 163, 184, 0.20); border-radius: 11px; }"));
     auto* infoLayout = new QVBoxLayout(infoCard);
-    infoLayout->setContentsMargins(13, 11, 13, 11);
-    infoLayout->setSpacing(4);
+    infoLayout->setContentsMargins(13, 9, 13, 9);
+    infoLayout->setSpacing(3);
     auto* infoTitle = new QLabel(QStringLiteral("● 在线地图与 AI 引擎就绪"), infoCard);
     infoTitle->setStyleSheet(QStringLiteral("color:#34d399; font-size:11px; font-weight:700; border:none; background:transparent;"));
-    auto* infoDesc = new QLabel(QStringLiteral("BUPT 数据结构综合平台\nC++17 · Qt 6 · 全自研算法"), infoCard);
+    auto* infoDesc = new QLabel(QStringLiteral("C++17 · Qt 6 · 全自研算法"), infoCard);
     infoDesc->setWordWrap(true);
     infoDesc->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px; border:none; background:transparent;"));
     infoLayout->addWidget(infoTitle);
     infoLayout->addWidget(infoDesc);
-    vbox->addWidget(infoCard);
+
+    bottomLayout->addWidget(createAccountCard());
+    bottomLayout->addWidget(infoCard);
+    vbox->addWidget(bottomBox);
 
     return sidebar;
+}
+
+QWidget* UnifiedAppWindow::createAccountCard() {
+    auto* card = new QPushButton(this);
+    card->setObjectName(QStringLiteral("SidebarAccountCard"));
+    card->setCursor(Qt::PointingHandCursor);
+    card->setMinimumHeight(56);
+    card->setMaximumHeight(56);
+    card->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    card->setToolTip(QStringLiteral("打开个人中心：查看资料、兴趣画像、收藏足迹与用户管理"));
+    card->setStyleSheet(QStringLiteral(
+        "QPushButton#SidebarAccountCard { background: rgba(255,255,255,0.07);"
+        "border:1px solid rgba(148,163,184,0.24); border-radius:11px; text-align:left; padding:0; }"
+        "QPushButton#SidebarAccountCard:hover { background: rgba(255,255,255,0.14);"
+        "border-color: rgba(147,197,253,0.55); }"));
+
+    auto* row = new QHBoxLayout(card);
+    row->setContentsMargins(10, 8, 10, 8);
+    row->setSpacing(9);
+
+    accountAvatar_ = new QLabel(card);
+    accountAvatar_->setFixedSize(38, 38);
+    accountAvatar_->setPixmap(makeUserAvatarPixmap(QString(), 38, 0));
+    row->addWidget(accountAvatar_);
+
+    auto* col = new QVBoxLayout();
+    col->setSpacing(1);
+    accountName_ = new QLabel(QStringLiteral("游客（未登录）"), card);
+    accountName_->setStyleSheet(QStringLiteral(
+        "color:#e2e8f0; font-size:12.5px; font-weight:700; border:none; background:transparent;"));
+    accountHint_ = new QLabel(QStringLiteral("点击登录 / 注册"), card);
+    accountHint_->setStyleSheet(QStringLiteral(
+        "color:#94a3b8; font-size:10.5px; border:none; background:transparent;"));
+    col->addWidget(accountName_);
+    col->addWidget(accountHint_);
+    row->addLayout(col, 1);
+
+    connect(card, &QPushButton::clicked, this, [this]() { switchToPage(5); });
+    return card;
+}
+
+bool UnifiedAppWindow::loginForDemo(const QString& name, const QString& password) {
+    if (recommendPage_ == nullptr) return false;
+    return recommendPage_->loginWithFeedback(name, password);
+}
+
+void UnifiedAppWindow::refreshAccountCard() {
+    if (accountName_ == nullptr || accountAvatar_ == nullptr) return;
+    const ts::UserRecord* me = (session_ != nullptr) ? session_->currentUser() : nullptr;
+    if (me != nullptr) {
+        const QString name = QString::fromStdString(me->name);
+        accountAvatar_->setPixmap(makeUserAvatarPixmap(name, 38, me->uid));
+        accountName_->setText(name);
+        const bool admin = me->role == ts::UserRole::kAdmin;
+        accountHint_->setText(admin ? QStringLiteral("管理员 · 个人中心")
+                                    : QStringLiteral("普通用户 · 个人中心"));
+        accountHint_->setStyleSheet(
+            admin ? QStringLiteral("color:#c4b5fd; font-size:10.5px; border:none; background:transparent;")
+                  : QStringLiteral("color:#94a3b8; font-size:10.5px; border:none; background:transparent;"));
+    } else {
+        accountAvatar_->setPixmap(makeUserAvatarPixmap(QString(), 38, 0));
+        accountName_->setText(QStringLiteral("游客（未登录）"));
+        accountHint_->setText(QStringLiteral("点击登录 / 注册"));
+        accountHint_->setStyleSheet(QStringLiteral(
+            "color:#94a3b8; font-size:10.5px; border:none; background:transparent;"));
+    }
 }
 
 QWidget* UnifiedAppWindow::createMetricCard(const QString& value,

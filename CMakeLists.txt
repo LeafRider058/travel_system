@@ -181,6 +181,10 @@ if(TS_BUILD_GUI)
             include/ui/diary_main_window.h
             src/ui/member_b_main_window.cpp
             src/ui/member_b_main_window.h
+            src/ui/user_session.cpp
+            src/ui/user_session.h
+            src/ui/personal_center_page.cpp
+            src/ui/personal_center_page.h
             src/ui/nearby_map_widget.cpp
             src/ui/nearby_map_widget.h
             src/ui/map_tiles.cpp

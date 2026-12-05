@@ -104,8 +104,13 @@ UTF-8 无 BOM、LF、逗号分隔，首行为 `#` 开头的注释行（便于人
 
 `role` 列是后期追加的第 8 列，旧版 7 列文件可直接载入：缺该列时全部按普通用户处理，
 随后 `ensureDefaultAdmin()` 会把 uid 最小的用户提升为管理员，保证系统里始终有人能管理。
-权限规则：首个注册用户自动成为管理员；最后一个管理员不允许被降级（`setRole` 返回 false）；
-整表落盘（`onSaveUsersToDisk`）仅管理员可执行。
+权限规则：首个注册用户自动成为管理员；最后一个管理员不允许被降级（`setRole` 返回 false），
+也不允许被删除（`removeUser` 返回 false）；整表落盘仅管理员可手动触发，其余变更由
+`UserSession` 自动原子写盘。
+
+口令约束：注册与改密共用 `UserService::kMinPasswordLength = 6`；`changePassword` 需要先校验旧口令，
+并在成功时换成 `deriveSalt(旧盐, 新口令)` 的新盐再重算摘要，因此同一口令先后改两次得到的
+`password_hash` 不同。管理员 `resetPassword` 不校验旧口令（权限判断在 UI 层的 `UserSession`）。
 
 口令摘要的构造路径（`src/services/user_service.cpp`，`makeSalt` 与 `hashPassword`）：
 
