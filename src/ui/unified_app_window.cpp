@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -31,6 +32,43 @@ UnifiedAppWindow::UnifiedAppWindow(QWidget* parent) : QMainWindow(parent) {
     if (rootStack_ != nullptr && (session_ == nullptr || !session_->isLoggedIn())) {
         rootStack_->setCurrentIndex(0);
         if (authPage_ != nullptr) authPage_->focusLogin();
+    }
+    setupNavigationShortcuts();
+}
+
+void UnifiedAppWindow::setupNavigationShortcuts() {
+    // 全局快捷键会在登录门上也吃到按键，所以先判断「有没有越过启动门」：
+    // 还停在登录页时只把焦点还给表单，不能让 Ctrl+1 把主界面顶出来。
+    auto gateClosed = [this]() {
+        return rootStack_ != nullptr && rootStack_->currentIndex() != 1;
+    };
+
+    for (int i = 0; i < 6; ++i) {
+        auto* shortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+%1").arg(i + 1)), this);
+        connect(shortcut, &QShortcut::activated, this, [this, gateClosed, i]() {
+            if (gateClosed()) {
+                if (authPage_ != nullptr) authPage_->focusLogin();
+                return;
+            }
+            switchToPage(i);
+        });
+    }
+
+    // 注意两件事：
+    //   ① 不能写 QKeySequence("Ctrl+,")：逗号在 QKeySequence 文本格式里是「多个快捷键」
+    //     的分隔符，"Ctrl+," 会被解析成空序列，快捷键静默失效 → 用虚拟键码组合；
+    //   ② 中文输入法常把 Ctrl+, 抢去切标点，所以额外挂一个 Ctrl+P 作为退路。
+    const QList<QKeySequence> settingsKeys{QKeySequence(Qt::CTRL | Qt::Key_Comma),
+                                           QKeySequence(Qt::CTRL | Qt::Key_P)};
+    for (const auto& seq : settingsKeys) {
+        auto* settingsShortcut = new QShortcut(seq, this);
+        connect(settingsShortcut, &QShortcut::activated, this, [this, gateClosed]() {
+            if (gateClosed()) {
+                if (authPage_ != nullptr) authPage_->focusLogin();
+                return;
+            }
+            showSettingsPage();
+        });
     }
 }
 

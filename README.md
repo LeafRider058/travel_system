@@ -247,7 +247,7 @@ TS_SPLASH_CAPTURE_MS=1950 ./build/bin/travel_system.exe --splash --shot sp.png
 ./build/bin/travel_system.exe --auth=register --shot reg.png   # 直接停在注册标签（验收截图用）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234         # 走登录页表单登录（失败会显示行内红字）
 ./build/bin/travel_system.exe --page=5            # 直达个人中心（头像 / 账号资料 / 画像 / 收藏足迹 / 用户管理）
-./build/bin/travel_system.exe --page=6            # 直达个人中心里的「设置」（开屏 / 记住账号 / 数据位置）
+./build/bin/travel_system.exe --page=6            # 直达个人中心里的「设置」（开屏 / 界面缩放 / 快捷键 / 记住账号 / 数据位置）
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=5 --shot pc.png
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --page=6 --shot set.png
 ./build/bin/travel_system.exe --login=xiaoyu:demo1234 --remember   # 勾选「记住账号」→ 下次启动自动登录
@@ -282,14 +282,19 @@ TS_SPLASH_CAPTURE_MS=1950 ./build/bin/travel_system.exe --splash --shot sp.png
 | 设置项 | 可选值 | 说明 |
 | :--- | :--- | :--- |
 | 开屏动画 | 仅首次启动播放（默认）/ 每次启动都播放 / 不播放 | 「预览一次」立即重播，不消耗首次机会；「重置为首次启动」清掉已播标记 |
+| 界面缩放 | 90% / 100%（默认）/ 110% | 整窗等比缩放，字号、间距、图标一起变；改完需重启，旁边的「立即重启应用」一键完成 |
+| 快捷键 | 只读 | `Ctrl+1…6` 切换页面，`Ctrl+P` 打开设置（`Ctrl+,` 亦可，但常被输入法占用），`Esc` 跳过开屏 |
 | 记住登录状态 | 勾选 / 取消 | 与登录页「记住账号」共用同一个偏好与令牌；「清除本机登录令牌」只清令牌、不退出当前登录 |
 | 账户数据位置 | 只读 | 显示 `users.csv` 与 `avatars/` 的绝对路径，可一键打开目录排障 |
+
+设置页右上角的徽标显示**本次实际走的数据源**（绿「服务器数据」/ 蓝「本机数据」）：
+配了服务器却断网时程序会退回本地 CSV，这时徽标是蓝的，卡片里也会点破这一点。
 
 开屏默认**只在首次启动播一次**：第一次启动完整播完 2.84 s 并记录时间，之后启动直接进登录页；
 答辩 / 演示机想每次都播，把下拉框切到「每次启动都播放」即可（立即生效，下次启动开始）。
 
-偏好存在 `QSettings`（`TravelAI` / `ZhiYou`，键 `app/splash/*`），与免登录令牌同一处但互不影响；
-「恢复默认设置」只重置开屏相关项。细节与踩坑见 [docs/13_app_settings.md](docs/13_app_settings.md)。
+偏好存在 `QSettings`（`TravelAI` / `ZhiYou`，键 `app/splash/*`、`app/ui/scale`），与免登录令牌同一处但互不影响；
+「恢复默认设置」只重置这三项，不动账号与令牌。细节与踩坑见 [docs/13_app_settings.md](docs/13_app_settings.md)。
 
 #### 开屏动画 · AI 智算路网
 
@@ -421,7 +426,7 @@ test(facility): 新增 200 边路网下周边设施查询正确性测试
 | [10 服务器存储与部署](docs/10_server_storage.md) | 现状梳理、表结构、接口清单、部署命令、验证结果、回滚方式 | ✅ |
 | [11 矢量瓦片与地图渲染](docs/11_vector_tiles.md) | 瓦片格式、解析与渲染管线、精度与性能取舍 | ✅ |
 | [12 开屏动画「AI 智算路网」](docs/12_splash_animation.md) | 画面分层、2.84 s 时间轴、接入方式、启动策略、踩坑记录 | ✅ |
-| [13 个人中心设置与本机偏好](docs/13_app_settings.md) | 设置页结构、开屏三档策略、记住账号语义、存储键、验证与踩坑 | ✅ |
+| [13 个人中心设置与本机偏好](docs/13_app_settings.md) | 设置页结构、开屏三档策略、界面缩放、快捷键、记住账号语义、存储键、验证与 11 个坑 | ✅ |
 | [data/README.md](data/README.md) | 数据来源与许可、字段字典、覆盖率与已知缺口、复现命令 | ✅ |
 
 课程要求最终交付目录命名为 `姓名1-姓名2-姓名3`，包含 `report.doc`、`run.exe`、`source_code/`、`document/` 四部分。

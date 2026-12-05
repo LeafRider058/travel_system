@@ -4,13 +4,16 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
+#include <QGridLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
@@ -22,7 +25,9 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPainter>
+#include <QProcess>
 #include <QPushButton>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSize>
@@ -78,8 +83,41 @@ void setStatus(QLabel* label, const QString& text, bool ok) {
     label->show();
 }
 
-void applyReadOnlyTable(QTableWidget* table, const QStringList& headers) {
-    table->setColumnCount(headers.size());
+// 主窗口的最小尺寸（UnifiedAppWindow::setMinimumSize(1180, 740)）。
+// 缩放后若连这个都放不下，窗口会被屏幕裁掉一截 —— 但仍然允许选，
+// 只提示：1080p + 150% 缩放的机器逻辑空间本来就只有 1280×720，
+// 一刀切置灰会把用户当前正在用的那一档也判死，反而没法改回来。
+constexpr int kMinWinWidth = 1180;
+constexpr int kMinWinHeight = 740;
+
+// 返回空串 = 这一档在当前屏幕放得下；否则返回给用户看的理由
+QString scaleFitsReason(double factor) {
+    const QScreen* screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr) return QString();
+    // availableGeometry 是逻辑像素（Qt 已经折过系统 DPI），除以倍率就是缩放后的可用空间
+    const QRect avail = screen->availableGeometry();
+    const int logicalW = static_cast<int>(avail.width() / factor);
+    const int logicalH = static_cast<int>(avail.height() / factor);
+    if (logicalW >= kMinWinWidth && logicalH >= kMinWinHeight) return QString();
+    return QStringLiteral("当前屏幕可用 %1×%2，选 %3% 后只剩 %4×%5，窗口可能超出屏幕。")
+        .arg(avail.width())
+        .arg(avail.height())
+        .arg(static_cast<int>(factor * 100.0 + 0.5))
+        .arg(logicalW)
+        .arg(logicalH);
+}
+
+// 当前真正生效的倍率：启动时由 AppSettings 注进环境变量，没注就是 100%。
+// 用来区分「已保存」与「重启后生效」，避免用户以为下拉框没反应。
+double runningUiScale() {
+    const QString env = qEnvironmentVariable("QT_SCALE_FACTOR").trimmed();
+    if (env.isEmpty()) return 1.0;
+    bool ok = false;
+    const double value = env.toDouble(&ok);
+    return ok && value > 0.0 ? value : 1.0;
+}
+
+void applyReadOnlyTable(QTableWidget* table, const QStringList& headers) {    table->setColumnCount(headers.size());
     table->setHorizontalHeaderLabels(headers);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -539,6 +577,13 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
     headText->addWidget(title);
     headText->addWidget(makeHint(QStringLiteral("本机偏好：跟着这台设备走，换账号登录不会被改掉。")));
     head->addLayout(headText, 1);
+
+    // 当前数据源徽标：这次的账号/收藏/日记到底读的是服务器还是本地 CSV。
+    // 服务器配错了（或断网兜底）时，这一枚徽标是最直接的线索。
+    modeBadge_ = new QLabel(container);
+    modeBadge_->setAlignment(Qt::AlignCenter);
+    head->addWidget(modeBadge_, 0, Qt::AlignTop);
+
     root->addLayout(head);
 
     // ---- 启动体验 ----
@@ -583,6 +628,91 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
     startupLayout->addWidget(splashStatus_);
     root->addWidget(startupCard);
 
+    // ---- 界面（缩放 + 快捷键） ----
+    // 快捷键不做独立卡片：并进这一张，「界面」刚好能一屏看到，也少一层边框。
+    auto* uiCard = new QGroupBox(QStringLiteral("界面与操作"), container);
+    auto* uiLayout = new QVBoxLayout(uiCard);
+    uiLayout->setSpacing(9);
+
+    auto* scaleRow = new QHBoxLayout();
+    scaleRow->setSpacing(10);
+    auto* scaleLabel = new QLabel(QStringLiteral("界面缩放"), uiCard);
+    scaleLabel->setStyleSheet(QStringLiteral("font-size:12.5px; font-weight:700; color:#334155;"));
+    uiScaleBox_ = new QComboBox(uiCard);
+    uiScaleBox_->setCursor(Qt::PointingHandCursor);
+    uiScaleBox_->setMinimumWidth(240);
+    for (const auto scale : {AppSettings::UiScale::kCompact, AppSettings::UiScale::kNormal,
+                             AppSettings::UiScale::kComfort}) {
+        // data 存枚举值：顺序调整也不会写错档位
+        uiScaleBox_->addItem(AppSettings::uiScaleName(scale), static_cast<int>(scale));
+        // 放不下的档位只加提示、不置灰：见 scaleFitsReason 上的注释
+        uiScaleBox_->setItemData(uiScaleBox_->count() - 1,
+                                 scaleFitsReason(AppSettings::uiScaleFactor(scale)),
+                                 Qt::ToolTipRole);
+    }
+    scaleRow->addWidget(scaleLabel);
+    scaleRow->addWidget(uiScaleBox_);
+    scaleRow->addStretch(1);
+    uiLayout->addLayout(scaleRow);
+
+    uiScaleHint_ = makeHint(QString());
+    uiLayout->addWidget(uiScaleHint_);
+
+    auto* scaleBtns = new QHBoxLayout();
+    scaleBtns->setSpacing(8);
+    auto* restartBtn = new QPushButton(QStringLiteral("立即重启应用"), uiCard);
+    restartBtn->setProperty("role", QStringLiteral("secondary"));
+    restartBtn->setCursor(Qt::PointingHandCursor);
+    connect(restartBtn, &QPushButton::clicked, this, &PersonalCenterPage::onRestartApp);
+    uiScaleStatus_ = makeStatus();
+    scaleBtns->addWidget(restartBtn, 0);
+    scaleBtns->addStretch(1);
+    scaleBtns->addWidget(uiScaleStatus_, 1);
+    uiLayout->addLayout(scaleBtns);
+
+    // 细分隔线：缩放是「可改的设置」，快捷键是「只读速查」，视觉上分一下
+    auto* divider = new QFrame(uiCard);
+    divider->setFrameShape(QFrame::HLine);
+    divider->setStyleSheet(QStringLiteral("color:#e2e8f0;"));
+    uiLayout->addWidget(divider);
+
+    // 这里的每一条都对应代码里真实存在的按键：不写「计划中」的快捷键，
+    // 否则用户按了没反应，比没有这张表更糟。
+    auto* keyGrid = new QGridLayout();
+    keyGrid->setHorizontalSpacing(16);
+    keyGrid->setVerticalSpacing(7);
+    struct KeyHint {
+        const char* keys;
+        const char* what;
+    };
+    const KeyHint kHints[] = {
+        {"Ctrl + 1 … 6", "切换主页面（首页 / 推荐 / 导航 / 日记 / AI / 个人中心）"},
+        {"Ctrl + P", "打开设置（Ctrl + , 亦可；被输入法占用时用这个）"},
+        {"Enter", "登录、注册、AI 输入框里直接提交"},
+        {"Esc", "跳过开屏动画；关闭当前弹窗"},
+        {"单击开屏", "立即跳过开屏动画"},
+    };
+    // 两列排：5 条压成 3 行，尽量让整张卡片留在首屏
+    int keyIndex = 0;
+    for (const auto& hint : kHints) {
+        const int row = keyIndex / 2;
+        const int col = (keyIndex % 2) * 2;
+        auto* keyLabel = new QLabel(QString::fromUtf8(hint.keys), uiCard);
+        keyLabel->setStyleSheet(QStringLiteral(
+            "background:#f1f5f9; border:1px solid #e2e8f0; border-radius:6px;"
+            "padding:3px 9px; color:#334155; font-size:11.5px; font-weight:700;"));
+        keyLabel->setAlignment(Qt::AlignCenter);
+        keyGrid->addWidget(keyLabel, row, col);
+        auto* what = makeHint(QString::fromUtf8(hint.what));
+        what->setWordWrap(false);
+        keyGrid->addWidget(what, row, col + 1);
+        ++keyIndex;
+    }
+    keyGrid->setColumnStretch(1, 1);
+    keyGrid->setColumnStretch(3, 1);
+    uiLayout->addLayout(keyGrid);
+    root->addWidget(uiCard);
+
     // ---- 登录与本机 ----
     auto* loginCard = new QGroupBox(QStringLiteral("登录与本机"), container);
     auto* loginLayout = new QVBoxLayout(loginCard);
@@ -612,6 +742,13 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
     auto* dataCard = new QGroupBox(QStringLiteral("账户数据位置"), container);
     auto* dataLayout = new QVBoxLayout(dataCard);
     dataLayout->setSpacing(9);
+
+    dataSourceLabel_ = new QLabel(dataCard);
+    dataSourceLabel_->setWordWrap(true);
+    dataSourceLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    dataSourceLabel_->setStyleSheet(QStringLiteral("color:#334155; font-size:12.5px; font-weight:600;"));
+    dataLayout->addWidget(dataSourceLabel_);
+
     dataPathLabel_ = new QLabel(dataCard);
     dataPathLabel_->setWordWrap(true);
     dataPathLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -653,6 +790,8 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
 
     connect(splashModeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &PersonalCenterPage::onSplashModeChanged);
+    connect(uiScaleBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &PersonalCenterPage::onUiScaleChanged);
     connect(previewSplashBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onPreviewSplash);
     connect(resetFirstBtn, &QPushButton::clicked, this,
             &PersonalCenterPage::onResetSplashFirstRun);
@@ -692,6 +831,51 @@ void PersonalCenterPage::refreshSettings() {
         const QSignalBlocker blocker(splashModeBox_);
         const int index = splashModeBox_->findData(static_cast<int>(AppSettings::splashMode()));
         if (index >= 0) splashModeBox_->setCurrentIndex(index);
+    }
+
+    // ---- 界面缩放 ----
+    if (uiScaleBox_ != nullptr) {
+        const QSignalBlocker blocker(uiScaleBox_);
+        const int index = uiScaleBox_->findData(static_cast<int>(AppSettings::uiScale()));
+        if (index >= 0) uiScaleBox_->setCurrentIndex(index);
+    }
+    if (uiScaleHint_ != nullptr) {
+        const double wanted = AppSettings::uiScaleFactor();
+        const double running = runningUiScale();
+        const bool pending = !qFuzzyCompare(wanted, running);
+        const QString reason = scaleFitsReason(wanted);
+        QString text = QStringLiteral("整窗等比缩放（字号、间距、图标一起变），重启后生效。");
+        if (pending) {
+            text = QStringLiteral("已保存为 %1%，当前仍按 %2% 显示：点「立即重启应用」后生效。")
+                       .arg(static_cast<int>(wanted * 100.0 + 0.5))
+                       .arg(static_cast<int>(running * 100.0 + 0.5));
+        }
+        if (!reason.isEmpty()) {
+            text += QStringLiteral(" ") + reason;
+        }
+        uiScaleHint_->setText(text);
+        uiScaleHint_->setStyleSheet(pending || !reason.isEmpty()
+                                        ? QStringLiteral("color:#b45309; font-size:12px;")
+                                        : QStringLiteral("color:#64748b; font-size:12px;"));
+    }
+
+    // ---- 数据源：这次到底在用服务器还是本地 CSV ----
+    const bool remote = session_ != nullptr && session_->isRemoteBacked();
+    if (modeBadge_ != nullptr) {
+        modeBadge_->setText(remote ? QStringLiteral("● 服务器数据") : QStringLiteral("● 本机数据"));
+        modeBadge_->setStyleSheet(
+            remote ? QStringLiteral("background:#ecfdf5; color:#047857; border:1px solid #a7f3d0;"
+                                    "border-radius:11px; padding:4px 12px; font-size:11.5px;"
+                                    "font-weight:700;")
+                   : QStringLiteral("background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;"
+                                    "border-radius:11px; padding:4px 12px; font-size:11.5px;"
+                                    "font-weight:700;"));
+    }
+    if (dataSourceLabel_ != nullptr) {
+        dataSourceLabel_->setText(
+            remote ? QStringLiteral("数据源：服务器（账号、画像、收藏、足迹、日记以服务端为准）")
+                   : QStringLiteral("数据源：本机 CSV（离线可用）。若已配置服务器却显示本机，"
+                                    "说明本次启动没连上，检查 config/server.json 与网络。"));
     }
 
     const QString lastPlayed = AppSettings::lastSplashText();
@@ -1000,6 +1184,47 @@ void PersonalCenterPage::onResetSplashFirstRun() {
     AppSettings::resetSplashFirstRun();
     refreshSettings();
     setStatus(splashStatus_, QStringLiteral("已重置 · 下次启动会重新播放一次"), true);
+}
+
+void PersonalCenterPage::onUiScaleChanged(int index) {
+    if (index < 0 || uiScaleBox_ == nullptr) return;
+    bool ok = false;
+    const int raw = uiScaleBox_->itemData(index).toInt(&ok);
+    if (!ok) return;
+    const auto scale = static_cast<AppSettings::UiScale>(raw);
+    const double factor = AppSettings::uiScaleFactor(scale);
+
+    AppSettings::setUiScale(scale);
+    refreshSettings();
+    const double running = runningUiScale();
+    if (qFuzzyCompare(running, factor)) {
+        setStatus(uiScaleStatus_,
+                  QStringLiteral("当前就是 %1% · 无需重启")
+                      .arg(static_cast<int>(factor * 100.0 + 0.5)),
+                  true);
+    } else {
+        setStatus(uiScaleStatus_,
+                  QStringLiteral("已保存 · 重启应用后按 %1% 显示")
+                      .arg(static_cast<int>(factor * 100.0 + 0.5)),
+                  true);
+    }
+    // 屏幕放不下的档位不拦着（可能只是这台机器是临时用的），但要当场说清楚后果
+    const QString reason = scaleFitsReason(factor);
+    if (!reason.isEmpty()) {
+        setStatus(uiScaleStatus_, reason, false);
+    }
+}
+
+void PersonalCenterPage::onRestartApp() {
+    const QString exe = QCoreApplication::applicationFilePath();
+    // 不带原命令行参数：重启走常规启动流程，记住的令牌仍在，会自动登录
+    if (!QProcess::startDetached(exe, QStringList())) {
+        setStatus(uiScaleStatus_,
+                  QStringLiteral("重启失败 · 无法拉起 %1").arg(QDir::toNativeSeparators(exe)),
+                  false);
+        return;
+    }
+    QCoreApplication::quit();
 }
 
 void PersonalCenterPage::onToggleRemember(bool on) {

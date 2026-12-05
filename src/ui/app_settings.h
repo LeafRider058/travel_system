@@ -1,5 +1,5 @@
 // src/ui/app_settings.h
-// 本机界面偏好：目前只管「启动体验」，后续的界面开关都加在这里。
+// 本机界面偏好：启动体验（开屏）与界面缩放。后续的界面开关都加在这里。
 //
 // 为什么独立成一个模块而不是塞进 UserSession：
 //   ① 开屏动画发生在登录页之前，那时还没有「当前用户」，偏好必须能脱离账号读取；
@@ -42,7 +42,30 @@ public:
     // 只按用户偏好判定；命令行 --splash / --no-splash 的优先级在 main.cpp 处理
     static bool shouldPlaySplash();
 
-    // 恢复本页默认（开屏 = 仅首次启动 + 清掉已播标记）；不动账号与登录令牌
+    // ---- 界面缩放 ----
+    // 为什么用环境变量 QT_SCALE_FACTOR 而不是 QApplication::setFont：
+    //   界面的字号绝大多数写在 QSS 里（font-size:12.5px），改全局 QFont 只影响
+    //   没显式设字号的那部分控件，缩放会「一半生效一半不生效」。QT_SCALE_FACTOR
+    //   是整窗等比缩放，px 与图标、间距一起变，视觉上才是一致的大小。
+    //   代价是它只能由 Qt 在 QApplication 构造时读取 → 改完必须重启才生效，
+    //   所以设置页配了「立即重启」按钮，并在提示里写明。
+    enum class UiScale {
+        kCompact = 0,  // 90%
+        kNormal = 1,   // 100%（默认）
+        kComfort = 2,  // 110%
+    };
+
+    static UiScale uiScale();
+    static void setUiScale(UiScale scale);
+    static QString uiScaleName(UiScale scale);  // 下拉框文案
+    static double uiScaleFactor(UiScale scale);
+    static double uiScaleFactor();  // 当前偏好对应的倍率
+
+    // 必须在构造 QApplication 之前调用一次：把倍率写进 QT_SCALE_FACTOR。
+    // 外部已经显式设了 QT_SCALE_FACTOR（CI / 调试脚本）时不覆盖。
+    static void applyUiScaleEnvironment();
+
+    // 恢复本页默认（开屏 = 仅首次启动 + 清掉已播标记，界面缩放 = 100%）；不动账号与登录令牌
     static void resetStartupPreferences();
 };
 

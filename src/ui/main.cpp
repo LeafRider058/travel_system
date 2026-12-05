@@ -52,6 +52,11 @@ void scheduleScreenshot(QWidget* widget, const QString& path, int delayMs) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // 界面缩放只能靠 QT_SCALE_FACTOR，而 Qt 只在 QApplication 构造时读一次，
+    // 所以必须抢在 app 之前注入。QSettings 在这里读也是安全的：显式给了 org/app，
+    // 不依赖 QCoreApplication 实例。
+    travel::ui::AppSettings::applyUiScaleEnvironment();
+
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("travel_system"));
     app.setOrganizationName(QStringLiteral("BUPT-DataStructure"));

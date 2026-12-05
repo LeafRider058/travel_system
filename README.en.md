@@ -274,11 +274,17 @@ users, going offline or losing the server changes nothing.
 | Setting | Options | Notes |
 | :--- | :--- | :--- |
 | Splash animation | First launch only (default) / Every launch / Never | "Preview once" replays it without consuming the first-run chance; "Reset to first launch" clears the played flag |
+| UI scale | 90% / 100% (default) / 110% | Whole-window scaling — fonts, spacing and icons together; takes effect after a restart, and "Restart now" does it in one click |
+| Keyboard shortcuts | read-only | `Ctrl+1…6` switches pages, `Ctrl+P` opens Settings (`Ctrl+,` also works but is often grabbed by the IME), `Esc` skips the splash |
 | Remember sign-in | on / off | Shares the preference and token with the login page's "Remember me"; "Clear local token" only clears the token, the current session stays |
 | Account data location | read-only | Absolute paths of `users.csv` and `avatars/`, plus a button to open the folder |
 
-Preferences live in `QSettings` (`TravelAI` / `ZhiYou`, keys `app/splash/*`), next to — but independent from —
-the auto-login token; "Restore defaults" only resets the splash options.
+The badge in the top-right corner shows **which data source was actually used** this run
+(green "Server data" / blue "Local data"). If the server is configured but unreachable the client falls back
+to the local CSV, the badge turns blue and the card says so.
+
+Preferences live in `QSettings` (`TravelAI` / `ZhiYou`, keys `app/splash/*` and `app/ui/scale`), next to — but
+independent from — the auto-login token; "Restore defaults" resets only these three keys.
 
 #### Server storage (accounts / profiles / favourites / history / diaries)
 
@@ -397,7 +403,7 @@ test(facility): add correctness test for nearby lookup on a 200-edge network
 | [10 Server storage and deployment](docs/10_server_storage.md) | Current state, schema, API list, deployment commands, verification, rollback | ✅ |
 | [11 Vector tiles and map rendering](docs/11_vector_tiles.md) | Tile format, parse/render pipeline, precision and performance trade-offs | ✅ |
 | [12 Splash animation "AI-computed route network"](docs/12_splash_animation.md) | Layered artwork, 2.84 s timeline, integration, startup policy, pitfalls | ✅ |
-| [13 Personal-centre settings and local preferences](docs/13_app_settings.md) | Settings page layout, three splash policies, remember-me semantics, storage keys, verification, pitfalls | ✅ |
+| [13 Personal-centre settings and local preferences](docs/13_app_settings.md) | Settings layout, three splash policies, UI scaling, shortcuts, remember-me semantics, storage keys, verification, 11 pitfalls | ✅ |
 | [data/README.md](data/README.md) | Provenance and licensing, field dictionary, coverage, known gaps, reproduction | ✅ |
 
 The course requires the final delivery folder to be named `name1-name2-name3` and to contain `report.doc`, `run.exe`, `source_code/` and `document/`.

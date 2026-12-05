@@ -56,7 +56,7 @@ private:
     void refreshLists();
     void refreshAdminTable();
     void refreshAdminAvailability();
-    // 设置页：本机偏好（开屏 / 记住账号 / 数据位置），未登录也可读
+    // 设置页：本机偏好（开屏 / 界面缩放 / 记住账号 / 数据位置），未登录也可读
     void refreshSettings();
 
     void onSavePassword();
@@ -76,6 +76,8 @@ private:
     void onSplashModeChanged(int index);
     void onPreviewSplash();
     void onResetSplashFirstRun();
+    void onUiScaleChanged(int index);
+    void onRestartApp();
     void onToggleRemember(bool on);
     void onClearRemembered();
     void onOpenDataDir();
@@ -134,14 +136,19 @@ private:
     QLabel* adminGuardLabel_ = nullptr;
 
     // 设置（本机偏好，与账号解耦）
+    QLabel* modeBadge_ = nullptr;       // 页头右侧：当前数据源（服务器 / 本机）
     QComboBox* splashModeBox_ = nullptr;
     QLabel* splashHint_ = nullptr;
     QLabel* splashStatus_ = nullptr;
     QPushButton* previewSplashBtn_ = nullptr;
+    QComboBox* uiScaleBox_ = nullptr;
+    QLabel* uiScaleHint_ = nullptr;
+    QLabel* uiScaleStatus_ = nullptr;
     QCheckBox* rememberCheck_ = nullptr;
     QLabel* rememberHint_ = nullptr;
     QLabel* rememberStatus_ = nullptr;
     QPushButton* clearRememberBtn_ = nullptr;
+    QLabel* dataSourceLabel_ = nullptr;  // 服务器模式下的地址 / 本机模式说明
     QLabel* dataPathLabel_ = nullptr;
     QLabel* settingsStatus_ = nullptr;
 };

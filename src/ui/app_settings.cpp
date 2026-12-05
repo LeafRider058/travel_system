@@ -1,8 +1,10 @@
 // src/ui/app_settings.cpp
 #include "app_settings.h"
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QSettings>
+#include <QtGlobal>
 
 namespace travel::ui {
 
@@ -15,6 +17,7 @@ constexpr const char* kSettingsApp = "ZhiYou";
 
 constexpr const char* kSplashModeKey = "app/splash/mode";
 constexpr const char* kSplashShownAtKey = "app/splash/shownAt";
+constexpr const char* kUiScaleKey = "app/ui/scale";
 
 QString modeKey(AppSettings::SplashMode mode) {
     switch (mode) {
@@ -99,7 +102,64 @@ void AppSettings::resetStartupPreferences() {
     QSettings store(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
     store.remove(QString::fromUtf8(kSplashModeKey));
     store.remove(QString::fromUtf8(kSplashShownAtKey));
+    store.remove(QString::fromUtf8(kUiScaleKey));
     store.sync();
+}
+
+// ---------------------------------------------------------------------------
+// 界面缩放
+// ---------------------------------------------------------------------------
+AppSettings::UiScale AppSettings::uiScale() {
+    QSettings store(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    // 存的是 "90" / "100" / "110"，不是枚举序号：以后加 125% 也不会挤掉已经存下的值
+    const QString raw = store.value(QString::fromUtf8(kUiScaleKey)).toString().trimmed();
+    if (raw == QStringLiteral("90")) return UiScale::kCompact;
+    if (raw == QStringLiteral("110")) return UiScale::kComfort;
+    return UiScale::kNormal;  // 未设置 / 写坏都回到 100%
+}
+
+void AppSettings::setUiScale(UiScale scale) {
+    QSettings store(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    store.setValue(QString::fromUtf8(kUiScaleKey),
+                   QString::number(static_cast<int>(uiScaleFactor(scale) * 100.0)));
+    store.sync();
+}
+
+double AppSettings::uiScaleFactor(UiScale scale) {
+    switch (scale) {
+        case UiScale::kCompact:
+            return 0.9;
+        case UiScale::kComfort:
+            return 1.1;
+        case UiScale::kNormal:
+        default:
+            return 1.0;
+    }
+}
+
+double AppSettings::uiScaleFactor() {
+    return uiScaleFactor(uiScale());
+}
+
+QString AppSettings::uiScaleName(UiScale scale) {
+    switch (scale) {
+        case UiScale::kCompact:
+            return QStringLiteral("90% · 紧凑");
+        case UiScale::kComfort:
+            return QStringLiteral("110% · 更大");
+        case UiScale::kNormal:
+        default:
+            return QStringLiteral("100% · 默认");
+    }
+}
+
+void AppSettings::applyUiScaleEnvironment() {
+    const double factor = uiScaleFactor();
+    if (qFuzzyCompare(factor, 1.0)) return;
+    // 外部显式指定时让外部赢：验收脚本可能用 QT_SCALE_FACTOR 固定画面尺寸
+    if (!qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR")) return;
+    // '%' 数字格式：1.1 → "1.10"，避免本地化小数点
+    qputenv("QT_SCALE_FACTOR", QByteArray::number(factor, 'f', 2));
 }
 
 }  // namespace travel::ui

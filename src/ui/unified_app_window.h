@@ -42,6 +42,8 @@ public:
 
 private:
     void setupUi();
+    // Ctrl+1…6 切页、Ctrl+, 直达设置。挂在构造函数末尾，设置页的「快捷键」卡片据此写文案
+    void setupNavigationShortcuts();
     QWidget* createSidebar();
     QWidget* createAccountCard();
     QWidget* createHomePage();
