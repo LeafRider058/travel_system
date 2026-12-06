@@ -359,7 +359,11 @@ void NearbyMapWidget::requestTile(const QString& layer, const QString& url, int 
             const QByteArray data = reply->readAll();
             if (pm.loadFromData(data)) {
                 QFile out(cacheFile);
-                if (out.open(QIODevice::WriteOnly)) out.write(data);
+                if (out.open(QIODevice::WriteOnly)) {
+                    out.write(data);
+                    out.close();
+                    pruneTileCacheIfNeeded();
+                }
                 onTileReady(key, pm);
                 return;
             }

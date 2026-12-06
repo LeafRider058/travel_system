@@ -4,6 +4,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "aigc/llm_client.h"
+#include "aigc/llm_stream.h"
 
 namespace travel::ui {
 
@@ -47,6 +49,12 @@ private slots:
     void onSessionSelected(int row);
     void onToggleSettingsDrawer();
 
+    // 流式对话回调（全部在主线程，可以直接碰控件）
+    void onStreamDelta(const QString& text);
+    void onStreamCompleted(const travel::aigc::ChatReply& reply);
+    void onStreamFailed(const QString& message, int httpStatus, int elapsedMs);
+    void onStreamRetrying(int attempt, int maxAttempts, const QString& reason);
+
 private:
     struct ChatBubbleRecord {
         QString role;       // "user" / "assistant" / "error"
@@ -63,6 +71,13 @@ private:
         std::vector<ChatBubbleRecord> bubbles;
     };
 
+    // appendBubbleWidget 的产出句柄：流式期间要持续更新正文和徽标
+    struct BubbleHandles {
+        QWidget* row = nullptr;
+        QLabel* badge = nullptr;
+        QLabel* body = nullptr;
+    };
+
     void setupUi();
     QWidget* createLeftSidebar();
     QWidget* createWelcomeStage();
@@ -70,12 +85,20 @@ private:
     aigc::ChatEndpointConfig currentConfig() const;
     void updateSideStatusCard();
     void renderActiveSession();
-    void appendBubbleWidget(const ChatBubbleRecord& rec);
+    BubbleHandles appendBubbleWidget(const ChatBubbleRecord& rec);
     void scrollToBottom();
     QString buildLocalGroundedReply(const QString& userPrompt) const;
     QString buildSystemPromptWithContext(const QString& userPrompt) const;
     void selectPersona(int idx);
     void refreshSessionListUi();
+
+    // 流式状态管理
+    void beginStreamingBubble();
+    void flushStreamBody();
+    void discardStreamingBubble();
+    void setBusyState(bool busy);
+    ChatBubbleRecord makeErrorRecord(const travel::aigc::ChatReply& reply,
+                                     const aigc::ChatEndpointConfig& cfg) const;
 
     // 左侧会话与角色栏
     QListWidget* sessionList_ = nullptr;
@@ -110,6 +133,14 @@ private:
 
     std::vector<ChatSession> sessions_;
     int activeSessionIdx_ = 0;
+
+    // ---- 流式对话状态 ----
+    aigc::LlmStreamSession* stream_ = nullptr;
+    BubbleHandles streamBubble_;
+    QString streamingText_;
+    QElapsedTimer lastFlush_;
+    bool flushScheduled_ = false;
+    bool streaming_ = false;
 };
 
 }  // namespace travel::ui

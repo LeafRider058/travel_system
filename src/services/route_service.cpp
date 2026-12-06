@@ -1,11 +1,18 @@
 // src/services/route_service.cpp
 #include "services/route_service.h"
 
+#include "common/startup_trace.h"
+
 #include <chrono>
 
 namespace ts {
 
-RouteService::RouteService() { selectSite(0); }
+RouteService::RouteService() {
+    // 构造即建 0 号站点的图：220 个站点里只建当前这一个，
+    // 其余等用户切换时再建（selectSite）。这里记一笔，看它占启动多少。
+    selectSite(0);
+    ts::startupMark("路由服务就绪（建 0 号站点路网）");
+}
 
 bool RouteService::selectSite(int index) {
     if (!Dataset::buildSite(index, &graph_, &pois_)) return false;

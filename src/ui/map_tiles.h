@@ -38,4 +38,14 @@ QString amapLabelTileUrl(int x, int y, int z, int serverIdx);
 // 磁盘缓存路径（相对工作目录，与导航页共用）
 QString tileCachePath(const QString& layerKey, int z, int x, int y);
 
+// 瓦片缓存治理：超过上限就按「最久未使用」删到 70%。
+//
+// 瓦片缓存此前只写不清——用户每切一个站点就会拉一批新瓦片，来回浏览几十个
+// 站点后磁盘上能攒出几十万张键值永远不再访问的图（单张约 25 KB）。
+// 这里设一个上限兜住，超出后按文件修改时间淘汰最旧的那批。
+//
+// 扫目录是 O(n) 操作，所以内部做了调用计数：每 64 次调用才真正执行一次，
+// 单张瓦片写入的开销不受影响。
+void pruneTileCacheIfNeeded(int maxFiles = 8000);
+
 }  // namespace travel::ui

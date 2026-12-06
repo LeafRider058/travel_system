@@ -215,7 +215,9 @@ if(TS_BUILD_GUI)
             src/ui/ai_chat_widget.h
             src/aigc/aigc_animator.cpp
             src/aigc/llm_client.cpp
+            src/aigc/llm_stream.cpp
             include/aigc/llm_client.h
+            include/aigc/llm_stream.h
             ${_TS_WIN_RES}
         )
 
@@ -334,6 +336,43 @@ if(TS_BUILD_GUI)
         set_target_properties(test_llm_api PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
         add_test(NAME llm_protocol_tests COMMAND test_llm_api)
+
+        # 瓦片磁盘缓存淘汰逻辑（LRU 语义、上限、不误删）
+        add_executable(test_tile_cache
+            tests/test_tile_cache.cpp
+            src/ui/map_tiles.cpp
+            src/ui/map_tiles.h
+        )
+        target_include_directories(test_tile_cache PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
+        )
+        target_link_libraries(test_tile_cache PRIVATE
+            Qt6::Core
+        )
+        set_target_properties(test_tile_cache PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+        add_test(NAME tile_cache_prune COMMAND test_tile_cache)
+
+        # 流式链路手动验收工具：跑之前先起 tools/fake_llm_server.py。
+        # 不进 ctest——它依赖本地假服务，CI 上没有。
+        add_executable(stream_probe
+            tests/stream_probe.cpp
+            src/aigc/llm_client.cpp
+            src/aigc/llm_stream.cpp
+            include/aigc/llm_client.h
+            include/aigc/llm_stream.h
+        )
+        target_include_directories(stream_probe PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+        )
+        target_link_libraries(stream_probe PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Network
+        )
+        set_target_properties(stream_probe PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
         # 服务器存储端到端自检：用与 GUI 完全相同的 RemoteStore 代码路径
         # 对一个运行中的服务器做「注册 -> 画像 -> 日记」往返验证。

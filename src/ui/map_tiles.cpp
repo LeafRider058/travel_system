@@ -2,6 +2,9 @@
 #include "map_tiles.h"
 
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFileInfoList>
 #include <QString>
 #include <cmath>
 
@@ -94,6 +97,28 @@ QString amapLabelTileUrl(int x, int y, int z, int serverIdx) {
 QString tileCachePath(const QString& layerKey, int z, int x, int y) {
     QDir().mkpath(QStringLiteral("cache/tiles"));
     return QStringLiteral("cache/tiles/%1_%2_%3_%4.png").arg(layerKey).arg(z).arg(x).arg(y);
+}
+
+void pruneTileCacheIfNeeded(int maxFiles) {
+    // 每 64 次写入才真正扫一次目录：单张瓦片落盘不能被 O(n) 的 stat 拖慢
+    static int callCounter = 0;
+    if ((++callCounter % 64) != 0) return;
+
+    QDir dir(QStringLiteral("cache/tiles"));
+    if (!dir.exists()) return;
+
+    const QFileInfoList files = dir.entryInfoList(QStringList{QStringLiteral("*.png")},
+                                                  QDir::Files,
+                                                  QDir::Time | QDir::Reversed);
+    if (files.size() <= maxFiles) return;
+
+    // QDir::Time 默认新→旧，叠加 Reversed 后变成 旧→新，从头部删即可
+    const int target = maxFiles * 7 / 10;
+    int remaining = files.size();
+    for (const QFileInfo& fi : files) {
+        if (remaining <= target) break;
+        if (QFile::remove(fi.absoluteFilePath())) --remaining;
+    }
 }
 
 SiteGeo siteGeoFor(const ts::SiteInfo& info) {

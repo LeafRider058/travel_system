@@ -72,12 +72,23 @@ private:
                                  bool isCampus = false);
     void updateNavSelection(int index);
 
+    // ---- 页面按需创建 ----
+    // 启动时只建用户一定能看到的页面（首页 + 提供 UserSession 的推荐页），
+    // 其余四个等真正切过去再建。实测这四页占启动路径约 500 ms，
+    // 而用户在第一屏完全看不到它们。
+    QWidget* ensurePage(int index);
+    void createPage(int index);
+    // 首帧稳定后按顺序把其余页预热出来：既不让它们拖慢启动，
+    // 也避免用户第一次点「日记 / 对话」时撞上一整段构造停顿。
+    void warmUpLazyPages(int next);
+
     QStackedWidget* stack_ = nullptr;
     // 顶层堆栈：0 = 独立登录页（启动门），1 = 主界面（侧栏 + 内容堆栈）
     QStackedWidget* rootStack_ = nullptr;
     AuthPage* authPage_ = nullptr;
     QList<QPushButton*> navButtons_;
 
+    QWidget* homePage_ = nullptr;
     MemberBMainWindow* recommendPage_ = nullptr;
     PersonalCenterPage* personalPage_ = nullptr;
     UserSession* session_ = nullptr;
@@ -87,6 +98,10 @@ private:
     MainWindow* routePage_ = nullptr;
     DiaryMainWindow* diaryPage_ = nullptr;
     AiChatWidget* aiChatPage_ = nullptr;
+
+    // 页面总数固定为 6（0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 对话 / 5 个人中心），
+    // 索引就是 QStackedWidget 的插入顺序。
+    static constexpr int kPageCount = 6;
 };
 
 }  // namespace travel::ui

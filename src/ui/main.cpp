@@ -31,6 +31,7 @@
 #include "main_window.h"              // 路网导航与地图
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
 #include "remote_store.h"             // 服务器存储配置（--server / 配置文件）
+#include "common/startup_trace.h"  // 启动链路分段计时（TRAVEL_TRACE_STARTUP=1 开启）
 #include "splash_screen.h"            // 开屏动画：AI 智算路网
 #include "theme.h"                    // 主题（浅色 / 深色）换算与管理
 #include "user_session.h"             // 记住账号（--remember / --forget-login）
@@ -160,6 +161,7 @@ int main(int argc, char** argv) {
     // 必须在任何窗口构造之前完成——窗口一建出来，控件的样式就会被
     // 主题管理器按当前模式登记并换算（见 theme.h）。
     travel::ui::ThemeManager::instance().bootstrap();
+    ts::startupMark("主题就绪（全局样式表折算完成）");
 
     // 命令行 --theme 覆盖本机偏好：只影响本次运行，不写回设置
     // （否则验收脚本截一次图就把用户的偏好改了）。
@@ -327,6 +329,7 @@ int main(int argc, char** argv) {
     // 开屏先上屏，再构造主窗口：构造过程（载入景点、建索引）会阻塞主线程几十毫秒，
     // 这段时间屏幕上是开屏的深色底，而不是一片桌面。
     travel::ui::UnifiedAppWindow unifiedWindow;
+    ts::startupMark("主窗口构造完成（含各页面首次载入）");
     if (parser.isSet(pageOption)) {
         bool ok = false;
         const int page = parser.value(pageOption).toInt(&ok);
@@ -366,7 +369,11 @@ int main(int argc, char** argv) {
 
     if (splash != nullptr) {
         // 主窗口在开屏开始淡出的那一刻 show，两层无缝衔接，中间不漏桌面
-        splash->run([&unifiedWindow]() { unifiedWindow.show(); });
+        splash->run([&unifiedWindow]() {
+            unifiedWindow.show();
+            ts::startupMark("首次上屏（开屏淡出时）");
+            QTimer::singleShot(0, qApp, []() { ts::StartupTrace::instance().dump(); });
+        });
         // 只有「按用户偏好播放」才记账；--splash 是强制预览，不该消耗首次启动的机会
         if (!splashForced) travel::ui::AppSettings::noteSplashCompleted();
         splash.reset();
@@ -374,6 +381,9 @@ int main(int argc, char** argv) {
     }
 
     unifiedWindow.show();
+    ts::startupMark("首次上屏");
+    // 事件循环一起来就把分段耗时打出来（两条启动路径都能覆盖）
+    QTimer::singleShot(0, qApp, []() { ts::StartupTrace::instance().dump(); });
     if (parser.isSet(shotOption)) {
         scheduleScreenshot(&unifiedWindow, parser.value(shotOption), 900);
     }

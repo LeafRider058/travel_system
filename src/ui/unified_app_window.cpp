@@ -1,6 +1,8 @@
 // src/ui/unified_app_window.cpp
 #include "unified_app_window.h"
 
+#include "common/startup_trace.h"
+
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -92,54 +94,30 @@ void UnifiedAppWindow::setupUi() {
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
+    ts::startupMark("setupUi: 骨架布局就绪");
     layout->addWidget(createSidebar());
+    ts::startupMark("setupUi: 侧栏就绪");
 
     stack_ = new QStackedWidget(body);
     stack_->setStyleSheet(QStringLiteral("QStackedWidget { background-color: %1; }")
                               .arg(QString::fromUtf8(bg::kCanvas)));
 
-    // 0: 首页概览
-    stack_->addWidget(createHomePage());
+    // 页面按需创建：启动只建用户一定能看到的两页
+    // （首页概览 + 提供 UserSession 的推荐页），其余四页等切过去再补建。
+    // 实测后四页合计占启动路径约 500 ms，而第一屏完全看不到它们。
+    createPage(0);
+    createPage(1);
+    ts::startupMark("setupUi: 首屏页面就绪");
 
-    // 1: 旅游前 · 景点推荐 / 查询 / 周边 / 多用户（嵌入成员 B）
-    recommendPage_ = new MemberBMainWindow(stack_);
-    recommendPage_->setWindowFlags(Qt::Widget);
-    stack_->addWidget(recommendPage_);
+    // 身份中枢来自推荐页：启动门、侧栏账号卡、个人中心都向它取状态，先拿到手
+    session_ = (recommendPage_ != nullptr) ? recommendPage_->userSession() : nullptr;
 
-    // 2: 旅游中 · 高德实景地图与智能路网导航（嵌入成员 A）
-    routePage_ = new MainWindow(stack_);
-    routePage_->setWindowFlags(Qt::Widget);
-    stack_->addWidget(routePage_);
-
-    // 3: 旅游后 · 真实旅游日记社区与 AIGC 动画（嵌入成员 C）
-    diaryPage_ = new DiaryMainWindow(stack_);
-    diaryPage_->setWindowFlags(Qt::Widget);
-    stack_->addWidget(diaryPage_);
-
-    // 4: AI 智游对话助手（Google Gemini 原生 API + DeepSeek / 通义千问 / 智谱 / OpenAI）
-    aiChatPage_ = new AiChatWidget(stack_);
-    stack_->addWidget(aiChatPage_);
-
-    // 5: 个人中心（账号资料 / 画像 / 收藏足迹 / 管理员用户管理）
-    // 身份来自成员 B 创建的 UserSession，全局唯一，侧栏账号卡与个人中心都从它取
-    session_ = recommendPage_->userSession();
-    personalPage_ = new PersonalCenterPage(session_, stack_);
-    personalPage_->setCatalog(recommendPage_->catalogPtr());
-    stack_->addWidget(personalPage_);
-
-    connect(personalPage_, &PersonalCenterPage::loginRequested, this,
-            [this]() { showAuthPage(); });
-    connect(personalPage_, &PersonalCenterPage::openSpotRequested, this,
-            [this](const QString& name) {
-                switchToPage(1);
-                if (recommendPage_ != nullptr) recommendPage_->focusSpotByName(name);
-            });
     if (session_ != nullptr) {
+        // 账号变化刷新侧栏账号卡；改头像走 profileChanged（不动账号表）
         connect(session_, &UserSession::currentUserChanged, this,
                 [this](int) { refreshAccountCard(); });
         connect(session_, &UserSession::usersChanged, this, [this]() { refreshAccountCard(); });
-        // 改头像不发 usersChanged（不动账号表），单独跟着 profileChanged 刷新侧栏
-        connect(session_, &UserSession::profileChanged, this, [this](int) { refreshAccountCard(); });
+        connect(session_, &UserSession::profileChanged, this, [this]() { refreshAccountCard(); });
     }
 
     // 独立登录页：账号页的「去登录」、个人中心的未登录引导都切到这里
@@ -150,34 +128,9 @@ void UnifiedAppWindow::setupUi() {
         enterApp();
     });
     connect(authPage_, &AuthPage::skipRequested, this, [this]() { enterApp(); });
-    if (recommendPage_ != nullptr) {
-        recommendPage_->setAuthLauncher([this]() { showAuthPage(); });
-    }
-
-    // 跨模块丝滑联动：在「景点推荐与查询」点击「去地图导航」精准纠偏定位全部 459 个真实景点
-    connect(recommendPage_, &MemberBMainWindow::navigateToSiteRequested, this,
-            [this](const QString& siteName, const QString& region, double wgsLat, double wgsLon, bool isCampus) {
-                switchToPage(2);
-                if (routePage_) {
-                    routePage_->focusAttraction(siteName, region, wgsLat, wgsLon, isCampus);
-                }
-            });
-
-    // AI 对话识别出的景点一键跳转至高德实景精准定位
-    connect(aiChatPage_, &AiChatWidget::navigateToSpotRequested, this,
-            [this](const QString& name, const QString& city, double wgsLat, double wgsLon, bool isCampus) {
-                switchToPage(2);
-                if (routePage_) {
-                    routePage_->focusAttraction(name, city, wgsLat, wgsLon, isCampus);
-                }
-            });
-
-    // AI 对话保存 API 配置后，自动同步并智能识别至 AIGC 动画模块
-    connect(aiChatPage_, &AiChatWidget::apiConfigSaved, this, [this]() {
-        if (diaryPage_) {
-            diaryPage_->syncAigcConfigFromSaved();
-        }
-    });
+    // 推荐页 / AI 对话页之间的跨模块联动 connect 已随页面创建一并接好，
+    // 见 createPage()——这两页是懒创建的，信号连接不能留在 setupUi 里，
+    // 否则会对着空指针 connect（Qt 会静默失败，表现为「点了没反应」）。
 
     layout->addWidget(stack_, 1);
 
@@ -190,6 +143,141 @@ void UnifiedAppWindow::setupUi() {
 
     // 启动门：真正未登录时先看到登录页（--login 会在 main 里把界面切进主区）
     rootStack_->setCurrentIndex(session_ != nullptr && session_->isLoggedIn() ? 1 : 0);
+
+    // 首屏稳一下再预热剩下四页（导航 / 日记 / 对话 / 个人中心）。
+    // 600ms 是留给首帧绘制与用户首次交互的窗口，之后逐页补建、
+    // 每页之间让出事件循环，最终用户的感受是「点哪页都是秒开」。
+    QTimer::singleShot(600, this, [this]() {
+        // 预热不在启动路径上（首屏早就画完了），所以单独记一段，
+        // 否则它的耗时会混进启动报告里，让「启动 800ms」这个数字失真。
+        ts::startupMark("预热开始（首屏已稳定）");
+        warmUpLazyPages(2);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 页面按需创建
+// ---------------------------------------------------------------------------
+void UnifiedAppWindow::createPage(int index) {
+    if (stack_ == nullptr || index < 0 || index >= kPageCount) return;
+
+    switch (index) {
+        case 0:
+            if (homePage_ == nullptr) {
+                homePage_ = createHomePage();
+                stack_->addWidget(homePage_);
+            }
+            break;
+
+        case 1:
+            if (recommendPage_ == nullptr) {
+                recommendPage_ = new MemberBMainWindow(stack_);
+                recommendPage_->setWindowFlags(Qt::Widget);
+                stack_->addWidget(recommendPage_);
+                recommendPage_->setAuthLauncher([this]() { showAuthPage(); });
+                // 「去地图导航」→ 精准定位（switchToPage(2) 会先把导航页建出来）
+                connect(recommendPage_, &MemberBMainWindow::navigateToSiteRequested, this,
+                        [this](const QString& siteName, const QString& region, double wgsLat,
+                               double wgsLon, bool isCampus) {
+                            switchToPage(2);
+                            if (routePage_ != nullptr) {
+                                routePage_->focusAttraction(siteName, region, wgsLat, wgsLon,
+                                                            isCampus);
+                            }
+                        });
+            }
+            break;
+
+        case 2:
+            if (routePage_ == nullptr) {
+                routePage_ = new MainWindow(stack_);
+                routePage_->setWindowFlags(Qt::Widget);
+                stack_->addWidget(routePage_);
+            }
+            break;
+
+        case 3:
+            if (diaryPage_ == nullptr) {
+                diaryPage_ = new DiaryMainWindow(stack_);
+                diaryPage_->setWindowFlags(Qt::Widget);
+                stack_->addWidget(diaryPage_);
+            }
+            break;
+
+        case 4:
+            if (aiChatPage_ == nullptr) {
+                aiChatPage_ = new AiChatWidget(stack_);
+                stack_->addWidget(aiChatPage_);
+                // AI 回复里的景点胶囊 → 高德实景精准定位
+                connect(aiChatPage_, &AiChatWidget::navigateToSpotRequested, this,
+                        [this](const QString& name, const QString& city, double wgsLat,
+                               double wgsLon, bool isCampus) {
+                            switchToPage(2);
+                            if (routePage_ != nullptr) {
+                                routePage_->focusAttraction(name, city, wgsLat, wgsLon, isCampus);
+                            }
+                        });
+                // 保存 API 配置后同步给 AIGC 动画模块
+                connect(aiChatPage_, &AiChatWidget::apiConfigSaved, this, [this]() {
+                    if (diaryPage_ != nullptr) {
+                        diaryPage_->syncAigcConfigFromSaved();
+                    }
+                });
+            }
+            break;
+
+        case 5:
+            if (personalPage_ == nullptr) {
+                personalPage_ = new PersonalCenterPage(session_, stack_);
+                if (recommendPage_ != nullptr) {
+                    personalPage_->setCatalog(recommendPage_->catalogPtr());
+                }
+                stack_->addWidget(personalPage_);
+                connect(personalPage_, &PersonalCenterPage::loginRequested, this,
+                        [this]() { showAuthPage(); });
+                connect(personalPage_, &PersonalCenterPage::openSpotRequested, this,
+                        [this](const QString& name) {
+                            switchToPage(1);
+                            if (recommendPage_ != nullptr) recommendPage_->focusSpotByName(name);
+                        });
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+void UnifiedAppWindow::warmUpLazyPages(int next) {
+    // 与 createPage() 的索引严格对应，计时报告里不用再回头查表
+    static const char* const kPageNames[] = {"首页概览", "景点推荐", "地图导航",
+                                             "旅游日记", "AI 对话", "个人中心"};
+    static_assert(sizeof(kPageNames) / sizeof(kPageNames[0]) == 6,
+                  "页面名表必须和 kPageCount 保持一致");
+
+    if (next >= kPageCount) {
+        ts::startupMark("预热完成（六页全部就绪）");
+        // 预热期间若用户没动过界面，这段报告就能确认「每页各花多少毫秒」；
+        // 设 TRAVEL_TRACE_STARTUP=1 时才会打印，正常运行零开销。
+        ts::StartupTrace::instance().dumpStage("warm-up");
+        return;
+    }
+    ensurePage(next);
+    // next 页及其之前若已存在，ensurePage 是幂等的（各分支都有空指针守卫）
+    ts::startupMark(std::string("预热：") + kPageNames[next] + " 就绪");
+
+    // 每建完一页让出一次事件循环，界面在预热期间保持可响应
+    QTimer::singleShot(0, this, [this, next]() { warmUpLazyPages(next + 1); });
+}
+
+QWidget* UnifiedAppWindow::ensurePage(int index) {
+    if (stack_ == nullptr || index < 0 || index >= kPageCount) return nullptr;
+    // 必须从 0 补到 index：QStackedWidget 的索引就是插入顺序，
+    // 跳过中间某一页会让后面的页面整体前移，切页就切错了。
+    for (int i = 0; i <= index; ++i) {
+        createPage(i);
+    }
+    return index < stack_->count() ? stack_->widget(index) : nullptr;
 }
 
 QWidget* UnifiedAppWindow::createSidebar() {
@@ -410,6 +498,7 @@ bool UnifiedAppWindow::selectRegion(const QString& province, const QString& city
     if (recommendPage_ != nullptr) {
         ok = recommendPage_->selectRegion(province, city) || ok;
     }
+    ensurePage(2);  // 导航页是懒创建的，筛地区前先把它建出来
     if (routePage_ != nullptr) {
         // 园区目录用的是城市名（如「杭州」），有市名按市筛，否则按省名做前缀匹配
         const QString target = city.isEmpty() ? province : city;
@@ -818,7 +907,9 @@ QWidget* UnifiedAppWindow::createHomePage() {
 }
 
 void UnifiedAppWindow::switchToPage(int index) {
-    if (!stack_ || index < 0 || index >= stack_->count()) return;
+    if (!stack_ || index < 0 || index >= kPageCount) return;
+    // 页面是懒创建的：切过去之前先把它（以及排在它前面、还没建出来的页）补上
+    ensurePage(index);
     // 任何页面切换都意味着「在主界面里」，顺手把启动门收起来
     if (rootStack_ != nullptr) rootStack_->setCurrentIndex(1);
     stack_->setCurrentIndex(index);

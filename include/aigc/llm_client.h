@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QNetworkRequest>
 #include <QString>
 #include <QStringList>
 #include <string>
@@ -26,6 +27,10 @@ struct ChatReply {
     int httpStatus = 0;
     int elapsedMs = 0;
     QString usedModel;
+    // 命中本地缓存（同样的 provider / 模型 / 温度 / 系统提示 / 对话历史）
+    bool cacheHit = false;
+    // 实际重试了几次才拿到结果（0 表示一次成功）
+    int retryCount = 0;
 };
 
 struct ModelListResult {
@@ -95,6 +100,54 @@ public:
 
     // 测试 API Key 连通性并拉取真实可用模型列表
     static ModelListResult testConnectionAndListModels(const ChatEndpointConfig& cfg);
+
+    // -----------------------------------------------------------------------
+    // 对话请求构造（纯函数，供普通调用与流式调用共用）
+    //
+    // 抽出来的理由：chat() 与 LlmStreamSession 必须对三家协议生成完全一致的
+    // 请求，否则「流式和非流式结果不一样」会变成长期排查负担。
+    // streaming=true 时额外带 stream 参数（OpenAI 还带 stream_options）。
+    // -----------------------------------------------------------------------
+    struct ChatHttpRequest {
+        QNetworkRequest request;
+        QByteArray payload;
+        QString model;
+        QString apiKey;
+        QString error;  // 非空表示配置不合法，request / payload 不可用
+    };
+
+    static ChatHttpRequest buildChatHttpRequest(const ChatEndpointConfig& cfg,
+                                                const QString& systemPrompt,
+                                                const std::vector<ChatMessage>& history,
+                                                bool streaming);
+
+    // 解析一条 SSE 负载里的增量文本，三家协议各有各的形状。
+    // 返回 false 表示这行可忽略（空行、心跳、没有文本增量的元事件）。
+    // doneOut 非空时写入「流已结束」标志（OpenAI 的 [DONE]、Anthropic 的 message_stop）。
+    static bool parseStreamDelta(ChatProvider provider,
+                                 const QByteArray& jsonBytes,
+                                 QString* textOut,
+                                 bool* doneOut = nullptr);
+
+    // 是否值得重试：限流 / 服务端 5xx / 网络层错误值得；
+    // 鉴权失败、参数错误、余额不足重试多少次都一样，不浪费用户时间。
+    static bool isRetryableStatus(int httpStatus);
+
+    // 回复缓存：按 provider + model + 温度 + 系统提示 + 对话历史 计算键。
+    // 命中时直接返回上次结果——不计费、不等待、断网也能重看。
+    static void clearReplyCache();
+    static int replyCacheSize();
+
+    // 缓存直读 / 直写。流式路径与普通路径共用同一份缓存：
+    // 流式成功后写回，所以「先流式问过，再普通调用」也能命中。
+    static bool peekReplyCache(const ChatEndpointConfig& cfg,
+                               const QString& systemPrompt,
+                               const std::vector<ChatMessage>& history,
+                               ChatReply* out);
+    static void putReplyCache(const ChatEndpointConfig& cfg,
+                              const QString& systemPrompt,
+                              const std::vector<ChatMessage>& history,
+                              const ChatReply& reply);
 
     // 调用 Google Gemini 原生图像生成（:generateContent + responseModalities: ["TEXT","IMAGE"]）
     static bool generateGeminiImage(const QString& baseUrl,

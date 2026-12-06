@@ -187,6 +187,152 @@ static void testSmartProviderDetection() {
     std::cout << "[PASS] Smart Chat & AIGC provider auto-detection & Zhipu auth regression tests\n";
 }
 
+namespace {
+
+int gStreamFailures = 0;
+
+// 这里不用 assert：Release 构建会把 assert 整个裁掉，测试静默通过，等于没测。
+void check(bool ok, const char* what) {
+    if (ok) {
+        std::cout << "[PASS] " << what << "\n";
+    } else {
+        ++gStreamFailures;
+        std::cout << "[FAIL] " << what << "\n";
+    }
+}
+
+}  // namespace
+
+// SSE 增量解析 + 流式请求构造 + 回复缓存
+static void testStreamDeltaAndCache() {
+    QString t;
+    bool done = false;
+
+    // 1. OpenAI 兼容协议：choices[0].delta.content
+    check(LlmClient::parseStreamDelta(ChatProvider::OpenAI,
+                                      R"({"choices":[{"delta":{"content":"你好"}}]})", &t, &done) &&
+              t == QStringLiteral("你好") && !done,
+          "OpenAI delta extraction");
+
+    // 2. Gemini：一条事件可能带多个 part，必须拼起来（漏掉会丢字）
+    t.clear();
+    check(LlmClient::parseStreamDelta(
+              ChatProvider::GoogleGemini,
+              R"({"candidates":[{"content":{"parts":[{"text":"故宫"},{"text":"很好"}]}}]})",
+              &t, &done) &&
+              t == QStringLiteral("故宫很好"),
+          "Gemini delta merges multiple parts");
+
+    // 3. Anthropic：只有 content_block_delta 才带正文
+    t.clear();
+    check(LlmClient::parseStreamDelta(
+              ChatProvider::AnthropicClaude,
+              R"({"type":"content_block_delta","delta":{"type":"text_delta","text":"天坛"}})",
+              &t, &done) &&
+              t == QStringLiteral("天坛"),
+          "Anthropic text_delta extraction");
+
+    // 4. 结束标记
+    done = false;
+    check(!LlmClient::parseStreamDelta(ChatProvider::OpenAI, "[DONE]", &t, &done) && done,
+          "OpenAI [DONE] recognized");
+    done = false;
+    check(!LlmClient::parseStreamDelta(ChatProvider::AnthropicClaude,
+                                       R"({"type":"message_stop"})", &t, &done) &&
+              done,
+          "Anthropic message_stop recognized");
+
+    // 5. 元事件不产出文本
+    t.clear();
+    done = false;
+    check(!LlmClient::parseStreamDelta(ChatProvider::AnthropicClaude,
+                                       R"({"type":"message_start","message":{}})", &t, &done) &&
+              t.isEmpty(),
+          "Anthropic message_start yields no text");
+
+    // 6. 非 JSON 垃圾行不能崩
+    check(!LlmClient::parseStreamDelta(ChatProvider::OpenAI, "ping", &t, &done),
+          "garbage line ignored without crash");
+
+    // ---- 流式请求构造 ----
+    ChatEndpointConfig cfg;
+    cfg.provider = ChatProvider::OpenAI;
+    cfg.apiBaseUrl = "https://api.deepseek.com/v1";
+    cfg.modelName = "deepseek-chat";
+    cfg.apiKey = "sk-test";
+    std::vector<ChatMessage> hist{{"user", "北京两日游"}};
+
+    const auto plain = LlmClient::buildChatHttpRequest(cfg, "sys", hist, false);
+    const auto streaming = LlmClient::buildChatHttpRequest(cfg, "sys", hist, true);
+    check(plain.error.isEmpty() && !plain.payload.contains("\"stream\""),
+          "non-streaming payload omits stream flag");
+    check(streaming.payload.contains("\"stream\":true"),
+          "streaming OpenAI-compatible payload sets stream=true");
+
+    cfg.provider = ChatProvider::GoogleGemini;
+    cfg.apiBaseUrl = "https://generativelanguage.googleapis.com";
+    cfg.modelName = "gemini-2.5-flash";
+    const auto gstream = LlmClient::buildChatHttpRequest(cfg, "sys", hist, true);
+    check(gstream.request.url().toString().contains(":streamGenerateContent"),
+          "Gemini streaming URL uses :streamGenerateContent");
+    check(gstream.request.url().toString().contains("alt=sse"),
+          "Gemini streaming URL requests SSE");
+
+    cfg.provider = ChatProvider::AnthropicClaude;
+    cfg.apiBaseUrl = "https://api.anthropic.com";
+    cfg.modelName = "claude-sonnet-4";
+    const auto astream = LlmClient::buildChatHttpRequest(cfg, "sys", hist, true);
+    check(astream.payload.contains("\"stream\":true"),
+          "Anthropic payload sets stream=true");
+
+    // 缺 Key 必须在本地拦住，不能把空 Key 发出去
+    cfg.provider = ChatProvider::GoogleGemini;
+    cfg.apiKey.clear();
+    check(!LlmClient::buildChatHttpRequest(cfg, "sys", hist, true).error.isEmpty(),
+          "missing API key rejected before any network call");
+    cfg.apiKey = "sk-test";
+
+    // ---- 回复缓存 ----
+    LlmClient::clearReplyCache();
+    ChatReply cached;
+    cached.ok = true;
+    cached.replyText = QStringLiteral("缓存命中测试");
+    cached.usedModel = QStringLiteral("gemini-2.5-flash");
+    LlmClient::putReplyCache(cfg, "sys", hist, cached);
+
+    ChatReply hit;
+    check(LlmClient::peekReplyCache(cfg, "sys", hist, &hit) &&
+              hit.replyText == cached.replyText,
+          "cache hit on identical request");
+
+    std::vector<ChatMessage> other{{"user", "上海三日游"}};
+    ChatReply miss;
+    check(!LlmClient::peekReplyCache(cfg, "sys", other, &miss),
+          "cache miss when history differs");
+    check(!LlmClient::peekReplyCache(cfg, "sys-other", hist, &miss),
+          "cache miss when system prompt differs");
+
+    // 失败结果绝不能进缓存，否则偶发错误会被永久钉死
+    ChatReply bad;
+    bad.ok = false;
+    bad.errorMessage = QStringLiteral("HTTP 500");
+    LlmClient::putReplyCache(cfg, "sys", other, bad);
+    check(!LlmClient::peekReplyCache(cfg, "sys", other, &miss),
+          "failed replies are never cached");
+
+    LlmClient::clearReplyCache();
+    check(LlmClient::replyCacheSize() == 0, "cache cleared");
+
+    // 重试判定：限流/5xx 值得重试，鉴权失败不值得
+    check(LlmClient::isRetryableStatus(429) && LlmClient::isRetryableStatus(503) &&
+              LlmClient::isRetryableStatus(0),
+          "retryable: 429 / 5xx / network");
+    check(!LlmClient::isRetryableStatus(401) && !LlmClient::isRetryableStatus(400),
+          "not retryable: 401 / 400");
+
+    std::cout << "[PASS] streaming delta parsing, stream request building and reply cache\n";
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     testAllProviderPresetsAndUrls();
@@ -194,6 +340,11 @@ int main(int argc, char** argv) {
     testAnthropicClaudeParsing();
     testOpenAiAndReasoningParsing();
     testSmartProviderDetection();
+    testStreamDeltaAndCache();
+    if (gStreamFailures > 0) {
+        std::cout << "STREAM/CACHE TESTS FAILED: " << gStreamFailures << "\n";
+        return 1;
+    }
     std::cout << "ALL 17-PROVIDER LLM PROTOCOL UNIT TESTS PASSED!\n";
     return 0;
 }

@@ -15,6 +15,9 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QHash>
+#include <QStringList>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
@@ -1096,10 +1099,115 @@ bool LlmClient::parseOpenAiTextResponse(const QByteArray& jsonBytes, QString* te
     return true;
 }
 
-ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
-                          const QString& systemPrompt,
-                          const std::vector<ChatMessage>& history) {
-    ChatReply out;
+namespace {
+
+// ---------------------------------------------------------------------------
+// 回复缓存
+//
+// 对话场景里重复提问很常见：追问同一个问题、切走再切回来、网络失败后手动重试。
+// 每次都打一次真实 API 既费钱又费时，所以按「配置 + 系统提示 + 对话历史」
+// 算一个键做 LRU。只缓存成功的回复——失败结果一律不存，避免把偶发错误钉死。
+// ---------------------------------------------------------------------------
+constexpr int kReplyCacheMax = 32;
+
+struct ReplyCacheStore {
+    QHash<QString, ChatReply> map;
+    QStringList order;  // 最近使用排在末尾
+};
+
+ReplyCacheStore& replyCacheStore() {
+    static ReplyCacheStore store;
+    return store;
+}
+
+QString replyCacheKey(const ChatEndpointConfig& cfg,
+                      const QString& systemPrompt,
+                      const std::vector<ChatMessage>& history) {
+    QCryptographicHash h(QCryptographicHash::Sha1);
+    h.addData(providerKeyName(cfg.provider).toUtf8());
+    h.addData("|");
+    h.addData(QByteArray::fromStdString(cfg.modelName));
+    h.addData("|");
+    h.addData(QByteArray::number(cfg.temperature, 'f', 3));
+    h.addData("|");
+    h.addData(systemPrompt.toUtf8());
+    for (const auto& m : history) {
+        h.addData("|");
+        h.addData(QByteArray::fromStdString(m.role));
+        h.addData(":");
+        h.addData(QByteArray::fromStdString(m.content));
+    }
+    return QString::fromLatin1(h.result().toHex());
+}
+
+bool lookupReplyCache(const QString& key, ChatReply* out) {
+    ReplyCacheStore& store = replyCacheStore();
+    auto it = store.map.find(key);
+    if (it == store.map.end()) return false;
+    // 命中即刷新 LRU 顺序
+    store.order.removeAll(key);
+    store.order.append(key);
+    if (out != nullptr) *out = it.value();
+    return true;
+}
+
+void storeReplyCache(const QString& key, const ChatReply& reply) {
+    if (!reply.ok || reply.replyText.trimmed().isEmpty()) return;
+    ReplyCacheStore& store = replyCacheStore();
+    store.map.insert(key, reply);
+    store.order.removeAll(key);
+    store.order.append(key);
+    while (store.order.size() > kReplyCacheMax) {
+        const QString victim = store.order.takeFirst();
+        store.map.remove(victim);
+    }
+}
+
+// 单次请求超时。首轮给足（长回复要时间），重试时缩短——
+// 需要重试的多半是 429 / 5xx，这类响应通常很快就返回，没必要再等 45 秒。
+int chatTimeoutFor(int attempt) {
+    return attempt == 0 ? 45000 : 20000;
+}
+
+}  // namespace
+
+void LlmClient::clearReplyCache() {
+    ReplyCacheStore& store = replyCacheStore();
+    store.map.clear();
+    store.order.clear();
+}
+
+int LlmClient::replyCacheSize() {
+    return replyCacheStore().map.size();
+}
+
+bool LlmClient::peekReplyCache(const ChatEndpointConfig& cfg,
+                               const QString& systemPrompt,
+                               const std::vector<ChatMessage>& history,
+                               ChatReply* out) {
+    return lookupReplyCache(replyCacheKey(cfg, systemPrompt, history), out);
+}
+
+void LlmClient::putReplyCache(const ChatEndpointConfig& cfg,
+                              const QString& systemPrompt,
+                              const std::vector<ChatMessage>& history,
+                              const ChatReply& reply) {
+    storeReplyCache(replyCacheKey(cfg, systemPrompt, history), reply);
+}
+
+bool LlmClient::isRetryableStatus(int httpStatus) {
+    if (httpStatus == 0) return true;  // 网络层错误：超时、断连、DNS 失败
+    if (httpStatus == 408 || httpStatus == 429) return true;
+    if (httpStatus >= 500 && httpStatus < 600) return true;
+    return false;
+}
+
+LlmClient::ChatHttpRequest LlmClient::buildChatHttpRequest(
+    const ChatEndpointConfig& cfg,
+    const QString& systemPrompt,
+    const std::vector<ChatMessage>& history,
+    bool streaming) {
+    ChatHttpRequest out;
     const QString apiKey = sanitizeApiKey(QString::fromStdString(cfg.apiKey));
     const QString model = cfg.modelName.empty() ? defaultModel(cfg.provider)
                                                 : QString::fromStdString(cfg.modelName).trimmed();
@@ -1114,16 +1222,22 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
             baseUrl = defBase;
         }
     }
-    out.usedModel = model;
+    out.model = model;
+    out.apiKey = apiKey;
 
     if (providerRequiresApiKey(cfg.provider) && apiKey.isEmpty()) {
-        out.errorMessage = QStringLiteral("未配置 API Key");
+        out.error = QStringLiteral("未配置 API Key");
         return out;
     }
 
-    // 协议 1：Google Gemini 原生 REST API (:generateContent)
+    // 协议 1：Google Gemini 原生 REST API
     if (cfg.provider == ChatProvider::GoogleGemini) {
-        const QString url = buildGeminiGenerateUrl(baseUrl, model);
+        QString url = buildGeminiGenerateUrl(baseUrl, model);
+        if (streaming) {
+            // 流式端点：:generateContent → :streamGenerateContent?alt=sse
+            url.replace(QStringLiteral(":generateContent"),
+                        QStringLiteral(":streamGenerateContent?alt=sse"));
+        }
         QNetworkRequest req{QUrl(url)};
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setRawHeader("x-goog-api-key", apiKey.toUtf8());
@@ -1152,22 +1266,14 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
         genCfg["temperature"] = cfg.temperature;
         body["generationConfig"] = genCfg;
 
-        QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
-        HttpResult hr = runHttpSync(req, &payload, 35000);
-        out.httpStatus = hr.httpStatus;
-        out.elapsedMs = hr.elapsedMs;
-        if (!hr.ok) {
-            out.errorMessage = hr.errorText;
-            return out;
-        }
-        out.ok = parseGeminiTextResponse(hr.body, &out.replyText, &out.errorMessage);
+        out.request = req;
+        out.payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
         return out;
     }
 
-    // 协议 2：Anthropic Claude 原生 Messages API (/v1/messages)
+    // 协议 2：Anthropic Claude 原生 Messages API
     if (cfg.provider == ChatProvider::AnthropicClaude) {
-        const QString url = buildAnthropicMessagesUrl(baseUrl);
-        QNetworkRequest req{QUrl(url)};
+        QNetworkRequest req{QUrl(buildAnthropicMessagesUrl(baseUrl))};
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setRawHeader("x-api-key", apiKey.toUtf8());
         req.setRawHeader("anthropic-version", "2023-06-01");
@@ -1188,22 +1294,15 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
             body["system"] = systemPrompt;
         }
         body["messages"] = msgs;
+        if (streaming) body["stream"] = true;
 
-        QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
-        HttpResult hr = runHttpSync(req, &payload, 40000);
-        out.httpStatus = hr.httpStatus;
-        out.elapsedMs = hr.elapsedMs;
-        if (!hr.ok) {
-            out.errorMessage = hr.errorText;
-            return out;
-        }
-        out.ok = parseAnthropicTextResponse(hr.body, &out.replyText, &out.errorMessage);
+        out.request = req;
+        out.payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
         return out;
     }
 
-    // 协议 3：OpenAI 兼容协议（OpenAI / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 千帆 / MiniMax / Yi / 硅基流动 / Grok / OpenRouter / Ollama / 自定义）
-    const QString url = buildOpenAiChatUrl(baseUrl);
-    QNetworkRequest req{QUrl(url)};
+    // 协议 3：OpenAI 兼容协议
+    QNetworkRequest req{QUrl(buildOpenAiChatUrl(baseUrl))};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     const QString bearer = apiKey.isEmpty() ? QStringLiteral("ollama") : apiKey;
     req.setRawHeader("Authorization", QByteArray("Bearer ") + bearer.toUtf8());
@@ -1231,24 +1330,165 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
     body["model"] = model;
     body["messages"] = msgs;
     body["temperature"] = cfg.temperature;
-
-    QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    HttpResult hr = runHttpSync(req, &payload, 45000);
-    // 智谱 BigModel 兼容自动重试：若直传 Key 遇 401，自动使用标准 HS256 JWT (sign_type=SIGN) 重试一次
-    if (!hr.ok && hr.httpStatus == 401 && cfg.provider == ChatProvider::ZhipuGlm) {
-        const QString jwt = buildZhipuJwtToken(apiKey);
-        if (!jwt.isEmpty()) {
-            req.setRawHeader("Authorization", QByteArray("Bearer ") + jwt.toUtf8());
-            hr = runHttpSync(req, &payload, 45000);
+    if (streaming) {
+        body["stream"] = true;
+        // 只有 OpenAI 官方支持 stream_options；别家带上可能报 400
+        if (cfg.provider == ChatProvider::OpenAI) {
+            QJsonObject so;
+            so["include_usage"] = true;
+            body["stream_options"] = so;
         }
     }
-    out.httpStatus = hr.httpStatus;
-    out.elapsedMs = hr.elapsedMs;
-    if (!hr.ok) {
-        out.errorMessage = hr.errorText;
+
+    out.request = req;
+    out.payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    return out;
+}
+
+bool LlmClient::parseStreamDelta(ChatProvider provider,
+                                 const QByteArray& jsonBytes,
+                                 QString* textOut,
+                                 bool* doneOut) {
+    if (doneOut != nullptr) *doneOut = false;
+    const QByteArray trimmed = jsonBytes.trimmed();
+    if (trimmed.isEmpty()) return false;
+
+    // OpenAI 系的结束标记不是 JSON
+    if (trimmed == "[DONE]") {
+        if (doneOut != nullptr) *doneOut = true;
+        return false;
+    }
+
+    QJsonParseError perr{};
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject()) return false;
+    const QJsonObject obj = doc.object();
+
+    if (provider == ChatProvider::GoogleGemini) {
+        // {"candidates":[{"content":{"parts":[{"text":"…"}]}}]}
+        const QJsonArray cands = obj.value("candidates").toArray();
+        QString text;
+        for (const auto& c : cands) {
+            const QJsonArray parts =
+                c.toObject().value("content").toObject().value("parts").toArray();
+            for (const auto& p : parts) {
+                text += p.toObject().value("text").toString();
+            }
+        }
+        if (text.isEmpty()) return false;
+        if (textOut != nullptr) *textOut = text;
+        return true;
+    }
+
+    if (provider == ChatProvider::AnthropicClaude) {
+        // 事件流：message_start / content_block_start / content_block_delta / message_stop
+        const QString type = obj.value("type").toString();
+        if (type == QLatin1String("message_stop")) {
+            if (doneOut != nullptr) *doneOut = true;
+            return false;
+        }
+        if (type != QLatin1String("content_block_delta")) return false;
+        const QString text = obj.value("delta").toObject().value("text").toString();
+        if (text.isEmpty()) return false;
+        if (textOut != nullptr) *textOut = text;
+        return true;
+    }
+
+    // OpenAI 兼容
+    const QJsonArray choices = obj.value("choices").toArray();
+    if (choices.isEmpty()) return false;
+    const QJsonObject choice = choices.at(0).toObject();
+    QString text = choice.value("delta").toObject().value("content").toString();
+    if (text.isEmpty()) {
+        // 少数中转把增量塞在 message.content 里
+        text = choice.value("message").toObject().value("content").toString();
+    }
+    if (text.isEmpty()) {
+        if (choice.value("finish_reason").isString()) {
+            if (doneOut != nullptr) *doneOut = true;
+        }
+        return false;
+    }
+    if (textOut != nullptr) *textOut = text;
+    return true;
+}
+
+ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
+                          const QString& systemPrompt,
+                          const std::vector<ChatMessage>& history) {
+    ChatReply out;
+    const ChatHttpRequest built = buildChatHttpRequest(cfg, systemPrompt, history, false);
+    out.usedModel = built.model;
+    if (!built.error.isEmpty()) {
+        out.errorMessage = built.error;
         return out;
     }
-    out.ok = parseOpenAiTextResponse(hr.body, &out.replyText, &out.errorMessage);
+
+    const QString cacheKey = replyCacheKey(cfg, systemPrompt, history);
+    if (ChatReply cached; lookupReplyCache(cacheKey, &cached)) {
+        cached.cacheHit = true;
+        cached.elapsedMs = 0;
+        return cached;
+    }
+
+    QElapsedTimer total;
+    total.start();
+
+    HttpResult hr;
+    QString lastError;
+    int httpStatus = 0;
+    int retries = 0;
+
+    // 首次 + 2 次退避重试。限流和服务端抖动靠这个吃掉，
+    // 鉴权/参数错误直接放弃——重试也不会变好。
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (attempt > 0) {
+            // chat() 设计为在工作线程调用；若在主线程直接调，
+            // 这里的退避会短暂卡界面，所以 UI 侧一律走 LlmStreamSession。
+            QThread::msleep(static_cast<unsigned long>(400 << (attempt - 1)));
+            ++retries;
+        }
+        hr = runHttpSync(built.request, &built.payload, chatTimeoutFor(attempt));
+        httpStatus = hr.httpStatus;
+
+        // 智谱 BigModel：直传 Key 遇 401 时用标准 HS256 JWT 重试一次
+        // （保留原有行为，与退避重试分开算）
+        if (!hr.ok && hr.httpStatus == 401 && cfg.provider == ChatProvider::ZhipuGlm) {
+            const QString jwt = buildZhipuJwtToken(built.apiKey);
+            if (!jwt.isEmpty()) {
+                QNetworkRequest req = built.request;
+                req.setRawHeader("Authorization", QByteArray("Bearer ") + jwt.toUtf8());
+                hr = runHttpSync(req, &built.payload, 45000);
+                httpStatus = hr.httpStatus;
+            }
+        }
+
+        if (hr.ok) break;
+        lastError = hr.errorText;
+        if (!isRetryableStatus(hr.httpStatus)) break;
+    }
+
+    out.elapsedMs = static_cast<int>(total.elapsed());
+    out.httpStatus = httpStatus;
+    out.retryCount = retries;
+    if (!hr.ok) {
+        out.errorMessage = lastError;
+        return out;
+    }
+
+    switch (cfg.provider) {
+        case ChatProvider::GoogleGemini:
+            out.ok = parseGeminiTextResponse(hr.body, &out.replyText, &out.errorMessage);
+            break;
+        case ChatProvider::AnthropicClaude:
+            out.ok = parseAnthropicTextResponse(hr.body, &out.replyText, &out.errorMessage);
+            break;
+        default:
+            out.ok = parseOpenAiTextResponse(hr.body, &out.replyText, &out.errorMessage);
+            break;
+    }
+
+    if (out.ok) storeReplyCache(cacheKey, out);
     return out;
 }
 

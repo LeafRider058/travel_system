@@ -96,7 +96,7 @@
 | 层次 | 技术选型 | 实际使用情况 |
 | :--- | :--- | :--- |
 | 语言与标准 | C++17 | 全仓库统一，UTF-8 无 BOM，4 空格缩进，行宽 100 |
-| 构建系统 | CMake ≥ 3.20 + Ninja | 3 个静态库 + 9 个可执行目标（8 个命令行 + 1 个 Qt GUI），`enable_testing()` 接入 CTest |
+| 构建系统 | CMake ≥ 3.20 + Ninja | 3 个静态库 + 12 个可执行目标（11 个命令行 + 1 个 Qt GUI），`enable_testing()` 接入 CTest 的 7 个用例 |
 | 图形界面 | Qt 6（Widgets + QGraphicsView 矢量绘制） | 一体化主窗口六大页面 + 开屏动画 + 设置页；另支持 `--module=route|memberb|diary` 直达单模块 |
 | 网络请求 | Qt Network（`QNetworkAccessManager`） | 自建存储接口（HTTP/JSON）与 AIGC 调用共用，**不依赖 libcurl**；同步等待仅在用户点击后发生，8 秒超时 |
 | JSON 解析 | Qt JSON（`QJsonDocument`） | 请求体与响应解析，**不引入第三方 JSON 库** |
@@ -257,7 +257,7 @@
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 9 个可执行目标 + 6 个 CTest 用例）
+├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 12 个可执行目标 + 7 个 CTest 用例）
 ├── run.bat / run.sh                  # 一键运行（Windows / Git Bash·Linux·macOS）
 ├── 智游·个性化旅游系统.lnk            # Windows 快捷方式（构建时自动生成）
 ├── 启动智游系统.vbs                   # 无黑窗静默启动器
@@ -284,7 +284,8 @@ travel_system/
 │   ├── 12_splash_animation.md        # 开屏动画「AI 智算路网」：分层、时间轴、启动策略
 │   ├── 13_app_settings.md            # 设置页与本机偏好：开屏三档、界面缩放、快捷键
 │   ├── 14_ui_redesign.md             # 界面视觉重设计：深海 → 极光主题与 token 体系
-│   └── 15_dark_mode.md               # 双主题：浅色柔化、深色模式与语义感知颜色换算
+│   ├── 15_dark_mode.md               # 双主题：浅色柔化、深色模式与语义感知颜色换算
+│   └── 16_performance.md             # 响应性优化：流式对话、瓦片治理、启动提速
 ├── data/
 │   ├── README.md                     # 字段字典、来源与许可、复现命令
 │   ├── raw/                          # 景点数据三阶段产物：SPARQL → 富化 → CSV（471 行）
@@ -447,23 +448,45 @@ python scripts/crawler/validate_data.py             # 数据自检（编码/条�
 ./build/bin/seed_users.exe data/users/users.csv     # 重建 12 个演示账号（口令 demo1234）
 ```
 
-AIGC 需要大模型 API Key，**严禁硬编码或提交进仓库**，请通过环境变量注入：
+AIGC 需要大模型 API Key，**严禁硬编码或提交进仓库**，请通过环境变量注入（按提供商区分，
+带基址覆盖的三个可直接指向自建/中转服务，常用于验收）：
 
 ```bash
-export TRAVEL_LLM_API_KEY="your-api-key"
-export TRAVEL_LLM_BASE_URL="https://api.example.com/v1"
+export OPENAI_API_KEY="sk-..."                        # 指向 OpenAI
+export OPENAI_BASE_URL="http://127.0.0.1:18080"        # 可选：覆盖接口基址（本地假服务、中转均可）
+export GEMINI_API_KEY="..." GEMINI_BASE_URL="..."      # 或 Anthropic / DeepSeek / Kimi / 智谱 / 通义 …
 ```
 
-也可使用被 `.gitignore` 忽略的 `config/secrets.local.json`。未配置 Key 时 AIGC 自动降级为**离线分镜模板**，界面与测试仍可完整运行。
+也可使用被 `.gitignore` 忽略的 `config/secrets.json`（键 `provider` / `api_key` / `api_base_url` / `chat_model`），
+它优先于环境变量。未配置 Key 时 AI 对话会在界面内提示「缺少密钥」并引导打开密钥面板，
+日记 AIGC 自动降级为**离线分镜模板**，界面与测试仍可完整运行。
 
 > 演示口令统一为 `demo1234`，CSV 中只保存「FNV-1a 1024 轮 + 每用户独立盐」的摘要，**不存明文**。
+
+### 8.8 响应性：流式对话与启动计时
+
+AI 对话走**流式**（SSE 增量上屏），回复边到边显示；生成中发送按钮变红色「停止 ■」，
+随时可中断且**已生成的内容保留**。同一提问重复发起命中本地 LRU 回复缓存，徽标显示
+「本地缓存（零计费）」；429 / 5xx / 网络层失败自动指数退避重试 2 次，徽标追加「重试 N 次」。
+生成期间界面完全可操作（拖动窗口、切页面都不卡）。
+
+启动链路分段计时默认关闭，需要时设一个环境变量即可拿到每段毫秒数：
+
+```bash
+TRAVEL_TRACE_STARTUP=1 ./build/bin/travel_system.exe --no-splash   # 冷启动分段耗时
+```
+
+实测冷启动（到首屏可操作）由 1654 ms 降到约 985 ms：启动只建首屏必须的两页，
+其余四页在首屏稳定后逐页预热（页间让出事件循环），因此「点哪页都是秒开」。
+瓦片磁盘缓存加了 LRU 淘汰（上限 8000 张，超出删到 70%），不再无限增长。
+设计、五轮对照实验与踩坑见 [docs/16_performance.md](docs/16_performance.md)。
 
 ---
 
 ## 九、测试与验证
 
 ```bash
-ctest --test-dir build --output-on-failure   # 一次跑完 6 个 CTest 目标
+ctest --test-dir build --output-on-failure   # 一次跑完 7 个 CTest 目标
 ```
 
 | 目标 | 覆盖内容 | 结果 |
@@ -473,7 +496,11 @@ ctest --test-dir build --output-on-failure   # 一次跑完 6 个 CTest 目标
 | `test_member_c` | 哈希表、跳表、KMP / BMH / AC、Huffman / LZ77、日记服务端到端 | 5 组 PASS + 10 项基准 |
 | `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效、拼图原点对齐 | **75 项通过，0 失败** |
 | `ts_theme_tests` | 双主题语义颜色换算、幂等守卫、切换往返稳定性 | **all passed** |
-| `test_llm_api` | 17 家大模型提供商的鉴权、请求体与响应解析 | **ALL PASSED** |
+| `test_llm_api` | 17 家大模型提供商的鉴权、请求体与响应解析；三家 SSE 增量解析、流式/非流式请求体一致性、回复缓存与失败不缓存、可重试状态判定 | **17 组 PASS** |
+| `test_tile_cache` | 瓦片缓存 LRU 淘汰：上限内不删、超限删到 70%、不删光、最旧先删、最新保留（`QTemporaryDir` 沙箱，不碰真实缓存） | **8 项通过** |
+
+此外 `stream_probe`（不进 ctest，需先起 `tools/fake_llm_server.py`）验证流式链路：
+增量分批到达、累积文本与最终结果一致、**生成期间主线程未被阻塞**（50 ms 心跳无一次超过 300 ms）。
 
 测试不依赖网络（`test_llm_api` 只测协议构造与解析）、不依赖 GUI、不依赖服务器，可在 CI 或干净机器上直接执行。
 
@@ -557,6 +584,7 @@ test(vector-tile): 补充 graphKey 缓存失效断言
 | [13 个人中心设置与本机偏好](docs/13_app_settings.md) | 设置页结构、开屏三档策略、界面缩放、快捷键、存储键与验证 | ✅ |
 | [14 界面视觉重设计](docs/14_ui_redesign.md) | 深海 → 极光主题、设计 token、自绘底板、控件规范与各页落点 | ✅ |
 | [15 双主题：浅色柔化与深色模式](docs/15_dark_mode.md) | 语义感知颜色换算、幂等守卫、事件拦截、富文本与地图盲区、10 个坑 | ✅ |
+| [16 响应性优化](docs/16_performance.md) | 流式对话与 SSE 三家协议、回复缓存、指数退避重试、瓦片 LRU、启动提速 1654→985 ms | ✅ |
 | [data/README.md](data/README.md) | 数据来源与许可、字段字典、覆盖率与已知缺口 | ✅ |
 
 ---

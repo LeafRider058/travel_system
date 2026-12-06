@@ -712,6 +712,10 @@ void AiChatWidget::refreshSessionListUi() {
 }
 
 void AiChatWidget::onNewSession() {
+    if (streaming_) {
+        if (stream_ != nullptr) stream_->cancel();
+        setBusyState(false);
+    }
     ChatSession s;
     s.title = QStringLiteral("新旅行对话 %1").arg(sessions_.size() + 1);
     s.personaIndex = activePersona_;
@@ -724,6 +728,12 @@ void AiChatWidget::onNewSession() {
 
 void AiChatWidget::onSessionSelected(int row) {
     if (row < 0 || row >= static_cast<int>(sessions_.size()) || row == activeSessionIdx_) return;
+    // 切走就停止生成：流式回调是按当前 activeSessionIdx_ 落盘的，
+    // 不拦会把回复写进用户已经切走的那个会话。
+    if (streaming_) {
+        if (stream_ != nullptr) stream_->cancel();
+        setBusyState(false);
+    }
     activeSessionIdx_ = row;
     selectPersona(sessions_[static_cast<size_t>(row)].personaIndex);
     renderActiveSession();
@@ -741,6 +751,9 @@ void AiChatWidget::renderActiveSession() {
         }
     }
 
+    // 气泡已全部拆掉，句柄必须同时置空——否则流式回调会去改一个已销毁的 QLabel
+    streamBubble_ = BubbleHandles{};
+
     const auto& sess = sessions_[static_cast<size_t>(activeSessionIdx_)];
     welcomeStage_->setVisible(sess.bubbles.empty());
     for (const auto& b : sess.bubbles) {
@@ -749,10 +762,12 @@ void AiChatWidget::renderActiveSession() {
     scrollToBottom();
 }
 
-void AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec) {
+AiChatWidget::BubbleHandles AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec) {
     welcomeStage_->setVisible(false);
 
+    BubbleHandles handles;
     auto* rowWidget = new QWidget(chatStreamContainer_);
+    handles.row = rowWidget;
     rowWidget->setStyleSheet(QStringLiteral("background: transparent;"));
     auto* rowLay = new QHBoxLayout(rowWidget);
     rowLay->setContentsMargins(0, 0, 0, 0);
@@ -823,6 +838,7 @@ void AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec) {
             isErr ? QStringLiteral("color:#b91c1c; font-size:12px; font-weight:700;")
                   : QStringLiteral("background:#eff6ff; color:#1d4ed8; padding:2px 9px; border-radius:8px;"
                                    "font-size:11.5px; font-weight:700;"));
+        handles.badge = badge;
         auto* ts = new QLabel(rec.timeText, card);
         ts->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11px;"));
         metaRow->addWidget(badge);
@@ -832,6 +848,7 @@ void AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec) {
 
         // 富文本正文
         auto* bodyLbl = new QLabel(markdownToRichHtml(rec.content), card);
+        handles.body = bodyLbl;
         bodyLbl->setWordWrap(true);
         bodyLbl->setTextFormat(Qt::RichText);
         bodyLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -911,6 +928,7 @@ void AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec) {
     const int insertPos = std::max(0, chatStreamLayout_->count() - 1);
     chatStreamLayout_->insertWidget(insertPos, rowWidget);
     scrollToBottom();
+    return handles;
 }
 
 void AiChatWidget::scrollToBottom() {
@@ -977,6 +995,31 @@ QString AiChatWidget::buildLocalGroundedReply(const QString& userPrompt) const {
 }
 
 void AiChatWidget::onSendMessage() {
+    // 生成中时这个按钮就是「停止」：点它会断开连接，已经出来的内容留在屏幕上。
+    if (streaming_) {
+        if (stream_ != nullptr) stream_->cancel();
+        setBusyState(false);
+        // 把已经收到的部分当成正式回复收尾，不丢用户已经看到的内容
+        const int idx = activeSessionIdx_;
+        if (idx >= 0 && idx < static_cast<int>(sessions_.size()) &&
+            !streamingText_.trimmed().isEmpty()) {
+            auto& sess = sessions_[static_cast<size_t>(idx)];
+            ChatBubbleRecord partial;
+            partial.role = QStringLiteral("assistant");
+            partial.badgeText = QStringLiteral("已停止生成 · %1 字")
+                                    .arg(streamingText_.size());
+            partial.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+            partial.content = streamingText_ + QStringLiteral("\n\n_（已手动停止）_");
+            sess.history.push_back({"assistant", streamingText_.toStdString()});
+            sess.bubbles.push_back(partial);
+            discardStreamingBubble();
+            appendBubbleWidget(partial);
+        } else {
+            discardStreamingBubble();
+        }
+        return;
+    }
+
     const QString text = promptInput_->text().trimmed();
     if (text.isEmpty()) return;
     promptInput_->clear();
@@ -1014,56 +1057,210 @@ void AiChatWidget::onSendMessage() {
         return;
     }
 
-    sendBtn_->setEnabled(false);
-    sendBtn_->setText(QStringLiteral("思考中…"));
-    QCoreApplication::processEvents();
+    // ---- 发起请求 ----
+    // 从这里开始一行业务都不再阻塞：请求交给 LlmStreamSession（它用
+    // QNetworkReply 的 readyRead 推增量），主线程始终空闲，窗口可以拖动、
+    // 可以滚动、可以点「停止」。
+    beginStreamingBubble();
+    setBusyState(true);
+    streamingText_.clear();
+    lastFlush_.invalidate();
+    flushScheduled_ = false;
+
+    if (stream_ == nullptr) {
+        stream_ = new aigc::LlmStreamSession(this);
+        connect(stream_, &aigc::LlmStreamSession::delta, this, &AiChatWidget::onStreamDelta);
+        connect(stream_, &aigc::LlmStreamSession::completed, this,
+                &AiChatWidget::onStreamCompleted);
+        connect(stream_, &aigc::LlmStreamSession::failed, this, &AiChatWidget::onStreamFailed);
+        connect(stream_, &aigc::LlmStreamSession::retrying, this,
+                &AiChatWidget::onStreamRetrying);
+    }
 
     const QString sysPrompt = buildSystemPromptWithContext(text);
-    const auto reply = aigc::LlmClient::chat(cfg, sysPrompt, sess.history);
-
-    sendBtn_->setEnabled(true);
-    sendBtn_->setText(QStringLiteral("发送  ↑"));
-
-    if (reply.ok) {
-        sess.history.push_back({"assistant", reply.replyText.toStdString()});
-        ChatBubbleRecord aiRec;
-        aiRec.role = QStringLiteral("assistant");
-        aiRec.badgeText = QStringLiteral("%1 · %2 · %3 ms")
-                              .arg(aigc::LlmClient::providerDisplayName(cfg.provider),
-                                   reply.usedModel)
-                              .arg(reply.elapsedMs);
-        aiRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
-        aiRec.content = reply.replyText;
-        sess.bubbles.push_back(aiRec);
-        appendBubbleWidget(aiRec);
-    } else {
+    if (!stream_->start(cfg, sysPrompt, sess.history)) {
+        // 配置本身就走不通（缺 API Key、模型名为空）：不必等网络
+        discardStreamingBubble();
+        setBusyState(false);
         sess.history.pop_back();
-        const bool isQuotaZero = reply.errorMessage.contains(QStringLiteral("limit: 0")) ||
-                                 reply.errorMessage.contains(QStringLiteral("RESOURCE_EXHAUSTED")) ||
-                                 reply.errorMessage.contains(QStringLiteral("HTTP 429"));
-        ChatBubbleRecord errRec;
-        errRec.role = QStringLiteral("error");
-        errRec.badgeText = QStringLiteral("接口调用诊断 · %1").arg(reply.usedModel);
-        errRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
-        errRec.isQuotaZero = isQuotaZero;
-        const bool isAuth401 = (reply.httpStatus == 401) ||
-                               reply.errorMessage.contains(QStringLiteral("HTTP 401"));
-        errRec.content = isQuotaZero
-            ? QStringLiteral("**已成功连通服务器**，但模型 `%1` 在当前账号 Free Tier 免费额度为 0（仅付费可用）或已达频控上限。\n\n"
-                             "原始返回：%2\n\n"
-                             "**建议：** 点击下方绿色按钮一键切换至免费额度友好的 `gemini-3.5-flash-lite` 后重试。")
-                  .arg(reply.usedModel, reply.errorMessage)
-            : (isAuth401 && cfg.provider == ChatProvider::ZhipuGlm
-                   ? QStringLiteral("%1\n\n**智谱 HTTP 401 排查清单：**\n"
-                                    "- ① 请确认使用 **智谱开放平台标准「通用 API Key」**（若购买的是「编程套餐 Coding Plan」专属 Key，需在接口地址填 `https://open.bigmodel.cn/api/coding/paas/v4`）；\n"
-                                    "- ② 请确认账号已完成实名认证且该 Key 未在控制台删除/停用；\n"
-                                    "- ③ 粘贴 Key 时无需手动加 `Bearer `，程序已自动清洗空格与签发鉴权。")
-                         .arg(reply.errorMessage)
-                   : QStringLiteral("%1\n\n建议点右上角 **「⚙ 接口与密钥」** 检查 API Key、模型名或代理 Base URL。")
-                         .arg(reply.errorMessage));
+        aigc::ChatReply bad;
+        bad.errorMessage = stream_->startupError();
+        bad.usedModel = QString::fromStdString(cfg.modelName);
+        ChatBubbleRecord errRec = makeErrorRecord(bad, cfg);
         sess.bubbles.push_back(errRec);
         appendBubbleWidget(errRec);
     }
+}
+
+void AiChatWidget::beginStreamingBubble() {
+    ChatBubbleRecord rec;
+    rec.role = QStringLiteral("assistant");
+    rec.badgeText = QStringLiteral("正在生成…");
+    rec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+    rec.content = QString();
+    streamBubble_ = appendBubbleWidget(rec);
+}
+
+void AiChatWidget::flushStreamBody() {
+    if (streamBubble_.body == nullptr) return;
+    // 增量阶段按「纯文本 + 自动换行」渲染，比每 60ms 跑一次完整 Markdown
+    // 便宜得多；等流结束再一次性换成正式富文本。
+    streamBubble_.body->setTextFormat(Qt::PlainText);
+    streamBubble_.body->setText(streamingText_);
+    lastFlush_.start();
+}
+
+void AiChatWidget::discardStreamingBubble() {
+    QWidget* row = streamBubble_.row;
+    streamBubble_ = BubbleHandles{};
+    if (row == nullptr) return;
+    if (chatStreamLayout_ != nullptr) chatStreamLayout_->removeWidget(row);
+    row->deleteLater();
+}
+
+void AiChatWidget::setBusyState(bool busy) {
+    streaming_ = busy;
+    if (sendBtn_ == nullptr) return;
+    // 忙碌时保持可点——那个位置就是「停止」
+    sendBtn_->setEnabled(true);
+    if (busy) {
+        sendBtn_->setText(QStringLiteral("停止  ■"));
+        // 走 theme 管理器登记，切主题时这段红色也能被正确换算
+        ThemeManager::instance().setSheet(
+            sendBtn_,
+            QStringLiteral("QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+                           " stop:0 #ef4444, stop:1 #dc2626);"
+                           "color:#ffffff; border:none; border-radius:12px; font-size:13.5px;"
+                           "font-weight:700; padding:0 16px; }"
+                           "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+                           " stop:0 #f87171, stop:1 #ef4444); }"));
+    } else {
+        sendBtn_->setText(QStringLiteral("发送  ↑"));
+        ThemeManager::instance().setSheet(
+            sendBtn_,
+            QStringLiteral("QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+                           " stop:0 #2563eb, stop:1 #0284c7);"
+                           "color:#ffffff; border:none; border-radius:12px; font-size:13.5px;"
+                           "font-weight:700; padding:0 16px; }"
+                           "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+                           " stop:0 #3b82f6, stop:1 #0ea5e9); }"));
+    }
+}
+
+void AiChatWidget::onStreamDelta(const QString& text) {
+    streamingText_ += text;
+
+    // 节流：token 可能每几毫秒来一个，逐字重排富文本会白烧 CPU。
+    // 60ms 一刷这个节奏人眼看起来就是连续出字。
+    if (!lastFlush_.isValid() || lastFlush_.elapsed() >= 60) {
+        flushStreamBody();
+        scrollToBottom();
+    } else if (!flushScheduled_) {
+        flushScheduled_ = true;
+        QTimer::singleShot(60, this, [this]() {
+            flushScheduled_ = false;
+            flushStreamBody();
+            scrollToBottom();
+        });
+    }
+}
+
+void AiChatWidget::onStreamRetrying(int attempt, int maxAttempts, const QString& reason) {
+    if (streamBubble_.badge != nullptr) {
+        streamBubble_.badge->setText(
+            QStringLiteral("连接不稳定，重试 %1/%2 · %3").arg(attempt).arg(maxAttempts).arg(reason));
+    }
+}
+
+void AiChatWidget::onStreamCompleted(const travel::aigc::ChatReply& reply) {
+    setBusyState(false);
+
+    const int idx = activeSessionIdx_;
+    if (idx < 0 || idx >= static_cast<int>(sessions_.size())) return;
+    auto& sess = sessions_[static_cast<size_t>(idx)];
+
+    // 骨架气泡只是过渡：正式记录要从完整文本重新渲染一次。
+    // 复制按钮要把整段文本绑进去、景点定位胶囊要扫描全文匹配地名，
+    // 这些在增量阶段都拿不到，所以这里重建而不是原地改。
+    discardStreamingBubble();
+
+    if (!reply.ok) {
+        sess.history.pop_back();  // 去掉本轮用户消息，重试时不会累积
+        ChatBubbleRecord errRec = makeErrorRecord(reply, currentConfig());
+        sess.bubbles.push_back(errRec);
+        appendBubbleWidget(errRec);
+        return;
+    }
+
+    sess.history.push_back({"assistant", reply.replyText.toStdString()});
+
+    ChatBubbleRecord aiRec;
+    aiRec.role = QStringLiteral("assistant");
+    QString badge = QStringLiteral("%1 · %2 · %3 ms")
+                        .arg(aigc::LlmClient::providerDisplayName(currentConfig().provider),
+                             reply.usedModel)
+                        .arg(reply.elapsedMs);
+    if (reply.cacheHit) {
+        badge = QStringLiteral("本地缓存（零计费）· ") + reply.usedModel;
+    } else if (reply.retryCount > 0) {
+        badge += QStringLiteral(" · 重试 %1 次").arg(reply.retryCount);
+    }
+    aiRec.badgeText = badge;
+    aiRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+    aiRec.content = reply.replyText;
+    sess.bubbles.push_back(aiRec);
+    appendBubbleWidget(aiRec);
+}
+
+void AiChatWidget::onStreamFailed(const QString& message, int httpStatus, int elapsedMs) {
+    setBusyState(false);
+    discardStreamingBubble();
+
+    const int idx = activeSessionIdx_;
+    if (idx < 0 || idx >= static_cast<int>(sessions_.size())) return;
+    auto& sess = sessions_[static_cast<size_t>(idx)];
+    sess.history.pop_back();
+
+    aigc::ChatReply bad;
+    bad.ok = false;
+    bad.errorMessage = message;
+    bad.httpStatus = httpStatus;
+    bad.elapsedMs = elapsedMs;
+    const auto cfg = currentConfig();
+    bad.usedModel = cfg.modelName.empty() ? aigc::LlmClient::defaultModel(cfg.provider)
+                                          : QString::fromStdString(cfg.modelName);
+
+    ChatBubbleRecord errRec = makeErrorRecord(bad, cfg);
+    sess.bubbles.push_back(errRec);
+    appendBubbleWidget(errRec);
+}
+
+AiChatWidget::ChatBubbleRecord AiChatWidget::makeErrorRecord(
+    const travel::aigc::ChatReply& reply, const aigc::ChatEndpointConfig& cfg) const {
+    const bool isQuotaZero = reply.errorMessage.contains(QStringLiteral("limit: 0")) ||
+                             reply.errorMessage.contains(QStringLiteral("RESOURCE_EXHAUSTED")) ||
+                             reply.errorMessage.contains(QStringLiteral("HTTP 429"));
+    ChatBubbleRecord errRec;
+    errRec.role = QStringLiteral("error");
+    errRec.badgeText = QStringLiteral("接口调用诊断 · %1").arg(reply.usedModel);
+    errRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+    errRec.isQuotaZero = isQuotaZero;
+    const bool isAuth401 = (reply.httpStatus == 401) ||
+                           reply.errorMessage.contains(QStringLiteral("HTTP 401"));
+    errRec.content = isQuotaZero
+        ? QStringLiteral("**已成功连通服务器**，但模型 `%1` 在当前账号 Free Tier 免费额度为 0（仅付费可用）或已达频控上限。\n\n"
+                         "原始返回：%2\n\n"
+                         "**建议：** 点击下方绿色按钮一键切换至免费额度友好的 `gemini-3.5-flash-lite` 后重试。")
+              .arg(reply.usedModel, reply.errorMessage)
+        : (isAuth401 && cfg.provider == ChatProvider::ZhipuGlm
+               ? QStringLiteral("%1\n\n**智谱 HTTP 401 排查清单：**\n"
+                                "- ① 请确认使用 **智谱开放平台标准「通用 API Key」**（若购买的是「编程套餐 Coding Plan」专属 Key，需在接口地址填 `https://open.bigmodel.cn/api/coding/paas/v4`）；\n"
+                                "- ② 请确认账号已完成实名认证且该 Key 未在控制台删除/停用；\n"
+                                "- ③ 粘贴 Key 时无需手动加 `Bearer `，程序已自动清洗空格与签发鉴权。")
+                     .arg(reply.errorMessage)
+               : QStringLiteral("%1\n\n建议点右上角 **「⚙ 接口与密钥」** 检查 API Key、模型名或代理 Base URL。")
+                     .arg(reply.errorMessage));
+    return errRec;
 }
 
 void AiChatWidget::runDemo() {

@@ -47,6 +47,8 @@ using travel::ui::LocalTileLayer;
 using travel::ui::MapStyle;
 using travel::ui::ThemeManager;
 using travel::ui::mapSkin;
+using travel::ui::pruneTileCacheIfNeeded;
+using travel::ui::tileCachePath;
 using travel::ui::chooseTileZoom;
 using travel::ui::kVectorZoomMin;
 
@@ -562,8 +564,9 @@ void MapView::fetchSatelliteAncestor(int zoom, int tx, int ty, int gx, int gy,
         const int subY = ty - (pty << d);
         const int n = 1 << d;
 
-        const QString cacheFile = QStringLiteral("cache/tiles/amapsat_%1_%2_%3.png")
-                                      .arg(pz).arg(ptx).arg(pty);
+        // 路径统一由 tileCachePath 生成，别再手拼格式——两处拼法一旦不一致，
+        // 就会出现「刚下载的瓦片下次还是找不着」的假缓存未命中。
+        const QString cacheFile = tileCachePath(QStringLiteral("amapsat"), pz, ptx, pty);
         if (!QFile::exists(cacheFile)) continue;
 
         QImage cached(cacheFile);
@@ -703,8 +706,7 @@ void MapView::fetchSingleTile(const QString& layerKey,
                               bool feedExtractor,
                               QGraphicsPixmapItem* targetItem,
                               int gen) {
-    const QString cacheFile = QStringLiteral("cache/tiles/%1_%2_%3_%4.png")
-                                  .arg(layerKey).arg(zoom).arg(tx).arg(ty);
+    const QString cacheFile = tileCachePath(layerKey, zoom, tx, ty);
 
     auto handleImage = [this, gx, gy, feedExtractor, targetItem, gen, zoom, tx, ty, layerKey](const QImage& img) {
         if (gen != tileGen_) return;
@@ -780,6 +782,9 @@ void MapView::fetchSingleTile(const QString& layerKey,
                 QFile out(cacheFile);
                 if (out.open(QIODevice::WriteOnly)) {
                     out.write(data);
+                    out.close();  // 先落盘再统计，否则 mtime 与大小可能还没同步
+                    // 瓦片缓存只增不减会撑爆磁盘，这里按上限淘汰最旧的那批
+                    pruneTileCacheIfNeeded();
                 }
             }
         }

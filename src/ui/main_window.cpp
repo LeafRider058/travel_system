@@ -91,7 +91,8 @@ QString fmtKm(double meters) { return QStringLiteral("%1 米").arg(meters, 0, 'f
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    service_.selectSite(0);
+    // service_ 在成员构造时已经 selectSite(0) 建好路网，这里不再重复调用——
+    // 同一个站点建两次图纯属浪费（将来 buildSite 变重时就是真问题）。
     buildUi();
     onSiteChanged(0);
     refreshStatus();

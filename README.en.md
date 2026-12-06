@@ -96,7 +96,7 @@ The final package (`姓名1-姓名2-姓名3/` containing `report.doc`, `run.exe`
 | Layer | Choice | Actual usage |
 | :--- | :--- | :--- |
 | Language | C++17 | UTF-8 without BOM, 4-space indentation, 100-column limit |
-| Build | CMake ≥ 3.20 + Ninja | 3 static libraries + 9 executables (8 console + 1 Qt GUI), `enable_testing()` wired into CTest |
+| Build | CMake ≥ 3.20 + Ninja | 3 static libraries + 12 executables (11 console + 1 Qt GUI), `enable_testing()` wired into 7 CTest cases |
 | GUI | Qt 6 (Widgets + QGraphicsView) | One integrated window with six pages, plus a splash animation and a settings page; `--module=route|memberb|diary` still jumps to a single module |
 | Networking | Qt Network (`QNetworkAccessManager`) | Shared by the storage API and AIGC calls; **no libcurl**; blocking waits only after a click, 8 s timeout |
 | JSON | Qt JSON (`QJsonDocument`) | **No third-party JSON library** |
@@ -258,7 +258,7 @@ The flat map went through a full rewrite. The early version downloaded one fixed
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # top-level build (3 static libs + 9 executables + 6 CTest cases)
+├── CMakeLists.txt                    # top-level build (3 static libs + 12 executables + 7 CTest cases)
 ├── run.bat / run.sh                  # one-click launch (Windows / Git Bash · Linux · macOS)
 ├── 智游·个性化旅游系统.lnk             # Windows shortcut (generated at build time)
 ├── 启动智游系统.vbs                    # silent launcher
@@ -285,7 +285,8 @@ travel_system/
 │   ├── 12_splash_animation.md        # splash "AI route network": layers, timeline, startup policy
 │   ├── 13_app_settings.md            # settings page and local preferences: splash policy, UI scale, shortcuts
 │   ├── 14_ui_redesign.md             # UI redesign: deep-sea → aurora theme and token system
-│   └── 15_dark_mode.md               # Dual theme: light softening, dark mode, semantic colour rewriting
+│   ├── 15_dark_mode.md               # Dual theme: light softening, dark mode, semantic colour rewriting
+│   └── 16_performance.md             # Responsiveness: streaming chat, tile governance, faster startup
 ├── data/
 │   ├── README.md                     # field dictionary, provenance, reproduction
 │   ├── raw/                          # attraction pipeline: SPARQL → enrich → CSV (471 rows)
@@ -448,23 +449,49 @@ python scripts/crawler/validate_data.py             # data self-check (encoding/
 ./build/bin/seed_users.exe data/users/users.csv     # regenerate the 12 demo accounts (password demo1234)
 ```
 
-AIGC needs an LLM API key. **Never hard-code or commit a key** — inject it through environment variables:
+AIGC needs an LLM API key. **Never hard-code or commit a key** — inject it through provider-specific
+environment variables (the three that also accept a base URL can point at a local stub or a proxy, handy for
+verification):
 
 ```bash
-export TRAVEL_LLM_API_KEY="your-api-key"
-export TRAVEL_LLM_BASE_URL="https://api.example.com/v1"
+export OPENAI_API_KEY="sk-..."                        # OpenAI
+export OPENAI_BASE_URL="http://127.0.0.1:18080"        # optional: override the endpoint base URL
+export GEMINI_API_KEY="..." GEMINI_BASE_URL="..."      # or Anthropic / DeepSeek / Kimi / Zhipu / Qwen …
 ```
 
-A git-ignored `config/secrets.local.json` is also supported. Without a key the AIGC module degrades to an **offline storyboard template**, so the UI and tests still run end to end.
+A git-ignored `config/secrets.json` is also supported (`provider` / `api_key` / `api_base_url` / `chat_model`);
+it takes precedence over the environment. Without a key the AI chat reports "missing key" inline and opens the
+key panel, while diary AIGC degrades to an **offline storyboard template**, so the UI and tests still run end
+to end.
 
 > The demo password is `demo1234` for every account. The CSV stores only a digest ("FNV-1a, 1024 rounds, per-user salt") — **never plaintext**.
+
+### 8.8 Responsiveness: streaming chat and startup tracing
+
+AI chat is **streamed** (SSE deltas rendered as they arrive). While generating, the send button turns into a
+red "停止 ■" so the reply can be stopped at any time with the text received so far kept on screen. Repeating
+the same question hits the local LRU reply cache, shown as "本地缓存（零计费）" on the badge; 429 / 5xx /
+network-level failures retry with exponential backoff (badge appends "重试 N 次"). The window stays fully
+interactive during generation.
+
+Startup tracing is off by default; one environment variable prints per-stage milliseconds:
+
+```bash
+TRAVEL_TRACE_STARTUP=1 ./build/bin/travel_system.exe --no-splash   # cold start breakdown
+```
+
+Measured cold start (to an operable first screen) dropped from 1654 ms to about 985 ms: only the two pages
+needed for the first screen are built at launch, the remaining four are warmed up one by one after the first
+screen settles (yielding the event loop between pages), so every page switch is instant. The tile disk cache
+gained LRU eviction (cap 8000 tiles, pruned to 70% when exceeded) instead of growing without bound.
+Design, the five control experiments and pitfalls: [docs/16_performance.md](docs/16_performance.md).
 
 ---
 
 ## 9. Tests and Verification
 
 ```bash
-ctest --test-dir build --output-on-failure   # run all six CTest targets
+ctest --test-dir build --output-on-failure   # run all seven CTest targets
 ```
 
 | Target | Coverage | Result |
@@ -474,7 +501,12 @@ ctest --test-dir build --output-on-failure   # run all six CTest targets
 | `test_member_c` | hash table, skip list, KMP / BMH / AC, Huffman / LZ77, diary service end to end | 5 groups PASS + 10 benchmarks |
 | `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation, stitch-origin alignment | **75 passed, 0 failed** |
 | `ts_theme_tests` | Semantic colour mapping for both themes, idempotency guard, round-trip stability | **all passed** |
-| `test_llm_api` | request/response protocol for 17 LLM providers | **ALL PASSED** |
+| `test_llm_api` | request/response protocol for 17 LLM providers; SSE delta parsing for all three shapes, stream/non-stream request parity, reply cache with failures never cached, retryable-status rules | **17 groups PASS** |
+| `test_tile_cache` | tile cache LRU eviction: no pruning under cap, prune to 70% over cap, never prune all, oldest first, newest kept (in a `QTemporaryDir` sandbox) | **8 passed** |
+
+`stream_probe` (not part of ctest; start `tools/fake_llm_server.py` first) verifies the streaming path:
+incremental delivery, accumulated text equal to the final reply, and **the main thread never blocked while
+generating** (50 ms heartbeat, no gap above 300 ms).
 
 The tests need no network (the LLM test only builds and parses protocol payloads), no GUI and no server, so they run on a clean machine or in CI.
 
@@ -558,6 +590,7 @@ test(vector-tile): cover graphKey cache invalidation
 | [13 Personal-centre settings and local preferences](docs/13_app_settings.md) | Settings layout, three splash policies, UI scaling, shortcuts, storage keys, verification | ✅ |
 | [14 UI visual redesign](docs/14_ui_redesign.md) | Deep-sea → aurora theme, design tokens, self-painted panels, control rules, per-page roll-out | ✅ |
 | [15 Dual theme: light softening and dark mode](docs/15_dark_mode.md) | Semantic colour rewriting, idempotence guard, event interception, rich-text and map blind spots, 10 pitfalls | ✅ |
+| [16 Responsiveness](docs/16_performance.md) | Streaming chat over three SSE protocols, reply cache, exponential backoff, tile LRU, startup 1654 → 985 ms | ✅ |
 | [data/README.md](data/README.md) | Provenance and licensing, field dictionary, coverage and known gaps | ✅ |
 
 ---
