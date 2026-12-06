@@ -101,7 +101,6 @@ void MapRenderer::drawRoads(QPainter* painter, const VectorTile& tile, const QTr
         painter->drawPath(buildPath(f, t));
     }
     painter->restore();
-    painter->restore();
 }
 
 bool MapRenderer::tryPlaceLabel(const QRectF& rect) const {

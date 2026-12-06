@@ -178,7 +178,11 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
         const double by = -b.y;
         const bool main = (edge.mask & ts::kModeShuttle) != 0;
         if (!detailed && !main) continue;
-        if (!inside(ax, ay) && !inside(bx, by)) continue;
+        // 只要路段包围盒与瓦片相交就保留：高缩放下瓦片很小，长路段两端点
+        // 可能都在瓦片外但线段穿过瓦片，仅判端点会导致缩放后道路断裂。
+        const QRectF segBox(std::min(ax, bx) - 1e-6, std::min(ay, by) - 1e-6,
+                            std::fabs(bx - ax) + 2e-6, std::fabs(by - ay) + 2e-6);
+        if (!padded.intersects(segBox)) continue;
 
         TileFeature f;
         f.layer = TileLayerId::Roads;

@@ -32,6 +32,8 @@ public:
     void setService(const ts::RouteService* service);
     void rebuild();                              // 站点或图层切换后重建场景
     void redrawGraphOverlay();                   // 仅重绘路网/节点/选点（保留已加载瓦片）
+    // 真实路网提取完成并替换 service_->graph() 后调用：刷新矢量瓦片、适配新世界矩形并重绘叠加层
+    void onGraphReplaced();
     void updateCongestion(double clockSeconds);  // 时间轴变化后重着色
     void showSinglePath(const ts::ArrayList<ts::NodeId>& path);
     void showRoundTripPath(const ts::ArrayList<ts::NodeId>& path);
@@ -65,6 +67,7 @@ public:
     void clearCustomGeoTarget();
     QPointF focusScenePos() const { return focusScenePos_; }
     QString focusLabel() const { return customGeoActive_ ? customGeoName_ : QString(); }
+    bool isCampusTarget() const;
 
 signals:
     void nodeClicked(int nodeId);
@@ -83,8 +86,13 @@ protected:
     void showEvent(QShowEvent* event) override;
 
 private:
+    // 为 sceneRect 留出充足的平移缓冲，避免放大后拖动碰到紧贴路网/初始网格的硬边界卡住；
+    // fitAll() 仍按紧凑的 mapBounds_ 适配视野。
+    QRectF panSceneRect(const QRectF& bounds) const;
     // 命中测试：返回视口坐标下最近的可选节点，没有则 kInvalidNode
     int hitTestNode(const QPoint& viewportPos) const;
+    // 统一读取当前站点/自定义目标的 GCJ-02 经纬度与基准缩放层级，避免各处混用 WGS-84/GCJ-02 纬度
+    bool currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom) const;
     void updateViewportCursor();
     void drawBackdrop();
     void loadRealMapTiles();
@@ -161,6 +169,7 @@ private:
     QPointF focusScenePos_;
     bool hasFocusPos_ = false;
     bool customGeoActive_ = false;
+    bool customGeoIsCampus_ = false;
     QString customGeoName_;
     double customGcjLat_ = 0.0;
     double customGcjLon_ = 0.0;
@@ -211,4 +220,7 @@ private:
     travel::ui::TileSource tileSource_;        // 矢量瓦片数据源（内存/磁盘/即时生成）
     travel::ui::LocalTileLayer* vectorLayer_ = nullptr;  // 场景里的矢量图层
     int activeTileZoom_ = -1;                  // 当前已加载的瓦片层级，-1 表示未加载
+    int graphRevision_ = 0;                    // 路网内容版本（真实提取替换示意路网时递增）
+    int lastSyncedNodes_ = -1;
+    int lastSyncedEdges_ = -1;
 };

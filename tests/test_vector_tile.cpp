@@ -16,10 +16,17 @@
 #include <string>
 
 #include <QByteArray>
+#include <QImage>
+#include <QPainter>
+#include <QPen>
 #include <QString>
 
 #include "map_quality.h"
+#include "map_renderer.h"
+#include "map_road_extractor.h"
 #include "map_style.h"
+#include "map_tiles.h"
+#include "storage/dataset.h"
 #include "tile_source.h"
 #include "vector_tile.h"
 
@@ -359,6 +366,173 @@ void testStitchLocalToScene() {
     check(nearly(p.x(), 92.0) && nearly(p.y(), 208.0), "负局部坐标应只做平移与取反");
 }
 
+// ---------------------------------------------------------------------------
+// 矢量渲染器 painter 状态栈平衡 & 长边跨瓦片裁剪
+// 回归点：MapRenderer::drawRoads 多调了一次 painter->restore()，导致缩放后多瓦片
+// 绘制把视图变换栈弹坏、线路与底图错位；以及端点在瓦片外的长路段在高缩放下消失。
+// ---------------------------------------------------------------------------
+void testRendererPainterStackBalance() {
+    using namespace travel::ui;
+    QImage canvas(128, 128, QImage::Format_ARGB32);
+    canvas.fill(Qt::white);
+
+    VectorTile tile;
+    tile.z = 16;
+    TileFeature road;
+    road.layer = TileLayerId::Roads;
+    road.geom = TileGeomType::LineString;
+    road.points = {QPointF(100, 100), QPointF(3900, 3900)};
+    road.props.insert(QStringLiteral("cls"), 1);
+    tile.features.append(road);
+
+    MapRenderer renderer;
+    renderer.setStyle(MapStyle::forZoom(16));
+    renderer.setViewScale(2.5);
+
+    QPainter painter(&canvas);
+    QTransform expected;
+    expected.translate(17.0, 23.0);
+    expected.scale(2.5, 2.5);
+    painter.setWorldTransform(expected);
+
+    painter.save();
+    for (int i = 0; i < 4; ++i) {
+        QTransform t;
+        t.scale(1.0 / 64.0, 1.0 / 64.0);
+        renderer.drawLayer(&painter, TileLayerId::Roads, tile, t);
+    }
+    const QTransform afterDraw = painter.worldTransform();
+    painter.restore();
+    const QTransform afterOuterRestore = painter.worldTransform();
+    painter.end();
+
+    check(nearly(afterDraw.m11(), expected.m11()) && nearly(afterDraw.dx(), expected.dx()) &&
+              nearly(afterDraw.dy(), expected.dy()),
+          "连续绘制多张道路瓦片后 painter 变换矩阵不得被破坏");
+    check(nearly(afterOuterRestore.m11(), expected.m11()) &&
+              nearly(afterOuterRestore.dx(), expected.dx()),
+          "外层 save/restore 必须保持配对");
+}
+
+void testTileSourceLongEdgeCrossing() {
+    using namespace travel::ui;
+    ts::DirectedGraph g;
+    const int a = g.addNode("L", 0.0, -50.0, ts::NodeKind::Intersection);
+    const int b = g.addNode("R", 100.0, -50.0, ts::NodeKind::Intersection);
+    g.addEdge(a, b, 100.0, 4.0, ts::kModeShuttle, 1.0, 1.0, true);
+
+    TileSource src;
+    src.setDiskCacheDir(QString());
+    const QRectF world(0.0, 0.0, 100.0, 100.0);
+    src.setGraph(&g, world, 42);
+
+    // z15 为 4x4 瓦片，每片宽 25；线段 y=50 水平贯穿 (0,2), (1,2), (2,2), (3,2)
+    VectorTile midTile;
+    check(src.tile(15, 1, 2, &midTile, nullptr, nullptr), "中间瓦片应生成成功");
+    bool hasRoad = false;
+    for (const TileFeature& f : midTile.features) {
+        if (f.layer == TileLayerId::Roads) hasRoad = true;
+    }
+    check(hasRoad, "两端点均在瓦片外的跨片道路必须被包含在中间瓦片中");
+}
+
+// ---------------------------------------------------------------------------
+// 真实路网提取器：闭合环路、虚线步道桥接、邻近分量缝合
+// ---------------------------------------------------------------------------
+void testRoadExtractorImprovements() {
+    using namespace travel::ui;
+    ts::SiteInfo site;
+    site.index = 0;
+    site.name = "测试景区";
+    site.kind = ts::SiteKind::Scenic;
+
+    // 1. 纯闭合环路（无任何路口，像素全为 deg==2）
+    {
+        QImage img(320, 320, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setPen(QPen(QColor(255, 180, 60, 255), 5));
+        p.drawEllipse(QRect(60, 60, 200, 200));
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 1.5, site, &g, &pois);
+        check(ok, "纯闭合环路应能成功提取");
+        check(g.nodeCount() >= 6 && g.edgeCount() >= 6, "纯闭合环路应保留完整环状拓扑");
+    }
+
+    // 2. 虚线盘山步道（20px 实段 + 6px 间隔，类似黄山）
+    {
+        QImage img(360, 300, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setPen(QPen(QColor(240, 240, 240, 255), 3));
+        for (int x = 30; x <= 290; x += 26) {
+            p.drawLine(x, 150, x + 20, 150);
+        }
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 2.0, site, &g, &pois);
+        check(ok, "虚线步道（6px 间隔）应被方向桥接并成功提取");
+        double minX = 1e18, maxX = -1e18;
+        for (int i = 0; i < g.nodeCount(); ++i) {
+            minX = std::min(minX, g.node(i).x);
+            maxX = std::max(maxX, g.node(i).x);
+        }
+        check((maxX - minX) >= 450.0, "虚线步道桥接后应覆盖整条路线跨度");
+    }
+
+    // 3. 两个被 14px 缝隙隔开的道路片区（类似桥梁/大门中断）
+    {
+        QImage img(360, 300, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setPen(QPen(QColor(255, 190, 70, 255), 4));
+        // 左侧片区 x in [40, 160]
+        p.drawLine(40, 100, 160, 100);
+        p.drawLine(40, 180, 160, 180);
+        p.drawLine(100, 80, 100, 200);
+        // 右侧片区 x in [174, 300]（与左侧间隔 14px）
+        p.drawLine(174, 100, 300, 100);
+        p.drawLine(174, 180, 300, 180);
+        p.drawLine(240, 80, 240, 200);
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 1.0, site, &g, &pois);
+        check(ok, "被 14px 间隔分开的两个片区应提取成功");
+        double minX = 1e18, maxX = -1e18;
+        for (int i = 0; i < g.nodeCount(); ++i) {
+            minX = std::min(minX, g.node(i).x);
+            maxX = std::max(maxX, g.node(i).x);
+        }
+        check(minX <= 55.0 && maxX >= 285.0, "14px 间隔缝合后左右两片路网应全部保留");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 100 个景区站点坐标映射（回归：此前 30..99 按 %30 回绕错配到其他城市）
+// ---------------------------------------------------------------------------
+void testAllScenicCoordinatesUnique() {
+    using namespace travel::ui;
+    auto checkSiteNear = [](int idx, double expectLat, double expectLon, const char* msg) {
+        const ts::SiteInfo info = ts::Dataset::siteInfo(idx);
+        const SiteGeo g = siteGeoFor(info);
+        check(std::fabs(g.lat - expectLat) < 0.05 && std::fabs(g.lon - expectLon) < 0.05, msg);
+    };
+    checkSiteNear(0, 30.25, 120.14, "索引 0（西湖）应落在杭州");
+    checkSiteNear(30, 31.24, 121.49, "索引 30（外滩）应落在上海而非回绕到西湖");
+    checkSiteNear(38, 32.06, 118.85, "索引 38（中山陵）应落在南京而非回绕到长白山");
+    checkSiteNear(46, 34.38, 109.28, "索引 46（兵马俑）应落在西安而非回绕到喀纳斯");
+    checkSiteNear(50, 30.55, 114.30, "索引 50（黄鹤楼）应落在武汉而非回绕到周庄");
+    checkSiteNear(85, 41.80, 123.46, "索引 85（沈阳故宫）应落在沈阳");
+    checkSiteNear(99, 43.78, 87.62, "索引 99（国际大巴扎）应落在乌鲁木齐");
+}
+
 }  // namespace
 
 int main() {
@@ -374,6 +548,10 @@ int main() {
     testTileSourceGraphKeyInvalidation();
     testPolylineSmoothing();
     testStitchLocalToScene();
+    testRendererPainterStackBalance();
+    testTileSourceLongEdgeCrossing();
+    testRoadExtractorImprovements();
+    testAllScenicCoordinatesUnique();
 
     std::printf("=== 汇总：通过 %d 项，失败 %d 项 ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

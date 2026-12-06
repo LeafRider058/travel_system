@@ -31,9 +31,10 @@ public:
     void setStyle(const MapStyle& style);
     const MapStyle& style() const { return renderer_.style(); }
 
-    // 按当前视图缩放换层：若所需层级变化则重新拉取瓦片
+    // 按当前视图缩放换层：若所需层级变化或可见区超出已加载范围则重新拉取瓦片
     // viewScale = 场景单位 -> 屏幕像素的比例
     void refreshTiles(double viewScale, const QRectF& visibleSceneRect);
+    void invalidateTiles();
 
     void setRoadColorFn(std::function<QColor(const TileFeature&)> fn) {
         renderer_.setRoadColorFn(std::move(fn));
@@ -62,6 +63,7 @@ private:
 
     TileSource* source_ = nullptr;
     QRectF worldRect_;
+    QRectF loadedRect_;
     MapRenderer renderer_;
     QVector<LoadedTile> tiles_;
     QHash<QString, int> tileIndex_;

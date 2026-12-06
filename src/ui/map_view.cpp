@@ -122,6 +122,7 @@ void MapView::setCustomGeoTarget(const QString& name,
                                  bool isCampus,
                                  bool isWgs84) {
     customGeoActive_ = true;
+    customGeoIsCampus_ = isCampus;
     customGeoName_ = name;
     if (isWgs84) {
         wgs84ToGcj02(lat, lon, customGcjLat_, customGcjLon_);
@@ -138,9 +139,25 @@ void MapView::setCustomGeoTarget(const QString& name,
 void MapView::clearCustomGeoTarget() {
     if (!customGeoActive_) return;
     customGeoActive_ = false;
+    customGeoIsCampus_ = false;
     customGeoName_.clear();
     extractedKey_ = -1;
     rebuild();
+}
+
+bool MapView::isCampusTarget() const {
+    if (customGeoActive_) return customGeoIsCampus_;
+    return service_ != nullptr && service_->site().kind == ts::SiteKind::Campus;
+}
+
+QRectF MapView::panSceneRect(const QRectF& bounds) const {
+    if (bounds.isEmpty()) return bounds;
+    // 卫星图可按需动态加载周边瓦片，留 4 倍缓冲；矢量底图留 1.5 倍缓冲，
+    // 确保放大后拖动任意边缘景点都不会撞上不合理的硬边界。
+    const double mult = (layerMode_ == MapLayerMode::AmapSatellite) ? 4.0 : 1.5;
+    const double padX = std::max(bounds.width(), 200.0) * mult;
+    const double padY = std::max(bounds.height(), 200.0) * mult;
+    return bounds.adjusted(-padX, -padY, padX, padY);
 }
 
 void MapView::setLayerMode(MapLayerMode mode) {
@@ -172,8 +189,64 @@ void MapView::clearGraphItems() {
     removeList(pathItems_);
 }
 
+bool MapView::currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom) const {
+    if (customGeoActive_) {
+        gcjLat = customGcjLat_;
+        gcjLon = customGcjLon_;
+        baseZoom = customGeoZoom_;
+        return true;
+    }
+    if (service_ == nullptr) return false;
+    const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
+    wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
+    baseZoom = raw.zoom;
+    return true;
+}
+
+void MapView::onGraphReplaced() {
+    if (service_ == nullptr) return;
+    ++graphRevision_;
+    if (layerMode_ == MapLayerMode::Amap2D || layerMode_ == MapLayerMode::Schematic) {
+        const QRectF newWorld = sceneWorldRect();
+        if (!newWorld.isEmpty()) {
+            const bool boundsChanged = (newWorld != mapBounds_);
+            mapBounds_ = newWorld;
+            double gcjLat = 0.0, gcjLon = 0.0;
+            int zoom = 16;
+            if (currentSiteGeo(gcjLat, gcjLon, zoom)) {
+                double fx = 0.0, fy = 0.0;
+                latLonToFracTileXY(gcjLat, gcjLon, zoom, fx, fy);
+                const int sx = static_cast<int>(std::floor(fx - kGridX * 0.5 + 0.5));
+                const int sy = static_cast<int>(std::floor(fy - kGridY * 0.5 + 0.5));
+                const double mpp = travel::ui::metersPerPixel(gcjLat, zoom);
+                const QPointF geoPos((fx - sx) * 256.0 * mpp, (fy - sy) * 256.0 * mpp);
+                focusScenePos_ = newWorld.contains(geoPos) ? geoPos : newWorld.center();
+                hasFocusPos_ = true;
+            } else {
+                focusScenePos_ = newWorld.center();
+                hasFocusPos_ = true;
+            }
+            scene_->setSceneRect(panSceneRect(mapBounds_));
+            if (vectorLayer_ != nullptr) {
+                lastSyncedNodes_ = service_->graph().nodeCount();
+                lastSyncedEdges_ = service_->graph().edgeCount();
+                tileSource_.setGraph(&service_->graph(), newWorld, currentGraphKey());
+                vectorLayer_->setWorldRect(newWorld);
+                vectorLayer_->invalidateTiles();
+            }
+            if (boundsChanged && !userZoomed_) {
+                fitAll();
+            }
+        }
+    }
+    redrawGraphOverlay();
+}
+
 void MapView::redrawGraphOverlay() {
     if (service_ == nullptr) return;
+    if (vectorLayer_ != nullptr) {
+        refreshVectorTiles();
+    }
     clearGraphItems();
     drawRoads();
     drawNodes();
@@ -204,17 +277,9 @@ void MapView::rebuild() {
     double gcjLat = 0.0;
     double gcjLon = 0.0;
     int zoom = 16;
-    if (customGeoActive_) {
-        gcjLat = customGcjLat_;
-        gcjLon = customGcjLon_;
-        zoom = customGeoZoom_;
-    } else {
-        const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
-        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
-        zoom = raw.zoom;
-    }
+    if (!currentSiteGeo(gcjLat, gcjLon, zoom)) return;
 
-    metersPerPx_ = 156543.03392 * std::cos(gcjLat * kPi / 180.0) / std::pow(2.0, zoom);
+    metersPerPx_ = travel::ui::metersPerPixel(gcjLat, zoom);
 
     const double worldW = kGridX * 256.0 * metersPerPx_;
     const double worldH = kGridY * 256.0 * metersPerPx_;
@@ -225,8 +290,9 @@ void MapView::rebuild() {
     latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
     const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
     const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
-    focusScenePos_ = QPointF((fracX - startX) * 256.0 * metersPerPx_,
-                             (fracY - startY) * 256.0 * metersPerPx_);
+    const QPointF geoFocusPos((fracX - startX) * 256.0 * metersPerPx_,
+                              (fracY - startY) * 256.0 * metersPerPx_);
+    focusScenePos_ = geoFocusPos;
     hasFocusPos_ = true;
 
     if (layerMode_ == MapLayerMode::Schematic) {
@@ -235,11 +301,14 @@ void MapView::rebuild() {
         const QRectF world = sceneWorldRect();
         if (!world.isEmpty()) {
             mapBounds_ = world;
-            focusScenePos_ = world.center();
+            focusScenePos_ = world.contains(geoFocusPos) ? geoFocusPos : world.center();
         }
         setBackgroundBrush(mapSkin(QColor(242, 245, 240)));
         drawBackdrop();
         emit tileStatusChanged(QStringLiteral("纯矢量路网模式"));
+        scene_->setSceneRect(panSceneRect(mapBounds_));
+        userZoomed_ = false;
+        fitAll();
     } else {
         setBackgroundBrush(layerMode_ == MapLayerMode::AmapSatellite ? QColor(20, 28, 36)
                                                                      : mapSkin(QColor(235, 239, 235)));
@@ -248,8 +317,11 @@ void MapView::rebuild() {
             // 它与栅格瓦片的 (0,0,W,H) 坐标系并不一致，直接复用会让几何落到
             // 视野之外（表现为底图空白、只剩零星节点）。因此矢量模式下用路网
             // 真实包围盒重建 mapBounds_，让 fitAll()/setSceneRect() 都基于它。
-            mapBounds_ = sceneWorldRect();
-            focusScenePos_ = mapBounds_.center();
+            const QRectF world = sceneWorldRect();
+            if (!world.isEmpty()) {
+                mapBounds_ = world;
+                focusScenePos_ = world.contains(geoFocusPos) ? geoFocusPos : world.center();
+            }
             hasFocusPos_ = true;
             // 平面图改为矢量底图：不再下载 256px 栅格瓦片，几何以矢量存储、
             // 由 QPainterPath 在设备坐标系现画，放大到任意倍数都重新栅格化。
@@ -266,20 +338,43 @@ void MapView::rebuild() {
                 }
                 return QColor(120, 132, 146);
             });
-            tileSource_.setGraph(&service_->graph(), sceneWorldRect(), currentGraphKey());
-            vectorLayer_->setWorldRect(sceneWorldRect());
+            lastSyncedNodes_ = service_->graph().nodeCount();
+            lastSyncedEdges_ = service_->graph().edgeCount();
+            tileSource_.setGraph(&service_->graph(), mapBounds_, currentGraphKey());
+            vectorLayer_->setWorldRect(mapBounds_);
             vectorLayer_->setStyle(MapStyle::forZoom(currentTileZoom()));
             activeTileZoom_ = -1;
             scene_->addItem(vectorLayer_);
+            scene_->setSceneRect(panSceneRect(mapBounds_));
+            userZoomed_ = false;
+            fitAll();
             // 底图已矢量化，但「从高德纯路网图层提取真实街道骨架」的链路仍然保留：
             // 它只下载隐藏的路网图层用于提取，不产生可见像素瓦片。
             loadRoadSkeletonOnly();
+            // 若缓存命中同步完成了提取，需要立即同步新路网包围盒并重新适配视野。
+            if (vectorLayer_ != nullptr && service_ != nullptr) {
+                const QRectF newWorld = sceneWorldRect();
+                if (!newWorld.isEmpty() && newWorld != mapBounds_) {
+                    mapBounds_ = newWorld;
+                    focusScenePos_ = newWorld.contains(geoFocusPos) ? geoFocusPos : newWorld.center();
+                    tileSource_.setGraph(&service_->graph(), newWorld, currentGraphKey());
+                    vectorLayer_->setWorldRect(newWorld);
+                    scene_->setSceneRect(panSceneRect(newWorld));
+                    fitAll();
+                }
+            }
         } else {
+            // 必须先 setSceneRect + fitAll() 再铺卫星瓦片，否则 loadRealMapTiles()
+            // 会读取切换前的旧 viewScale 与旧视口矩形，导致初始层级与提取区域错乱。
+            scene_->setSceneRect(panSceneRect(mapBounds_));
+            userZoomed_ = false;
+            fitAll();
             loadRealMapTiles();
         }
     }
 
     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+    clearGraphItems();
     if (layerMode_ == MapLayerMode::Schematic || extractedKey_ == curKey) {
         drawRoads();
         drawNodes();
@@ -288,21 +383,6 @@ void MapView::rebuild() {
     } else {
         drawFocusLandmark();
     }
-    // 矢量模式：先用当前图的真实包围盒定世界矩形，再 setSceneRect + fitAll，
-    // 保证第一次铺开时几何就在视野内（否则 fit 的是旧的栅格矩形）。
-    if (vectorLayer_ != nullptr && service_ != nullptr) {
-        const QRectF world = sceneWorldRect();
-        if (!world.isEmpty()) {
-            mapBounds_ = world;
-            tileSource_.setGraph(&service_->graph(), world, currentGraphKey());
-            vectorLayer_->setWorldRect(world);
-            focusScenePos_ = world.center();
-            hasFocusPos_ = true;
-        }
-    }
-    scene_->setSceneRect(mapBounds_);
-    userZoomed_ = false;
-    fitAll();
     // 场景尺寸与视图变换都已确定，此时才能正确推导瓦片层级并加载可见瓦片。
     refreshVectorTiles();
     // scene_->clear() 删掉了包括路线在内的所有图元，切站点/换图层后要补画。
@@ -321,15 +401,7 @@ void MapView::loadRealMapTiles() {
     double gcjLat = 0.0;
     double gcjLon = 0.0;
     int zoom = 16;
-    if (customGeoActive_) {
-        gcjLat = customGcjLat_;
-        gcjLon = customGcjLon_;
-        zoom = customGeoZoom_;
-    } else {
-        const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
-        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
-        zoom = raw.zoom;
-    }
+    if (!currentSiteGeo(gcjLat, gcjLon, zoom)) return;
 
     // 记录基准层级信息，供影像金字塔换级时复用。
     {
@@ -369,24 +441,17 @@ void MapView::loadRealMapTiles() {
     layoutRasterGrid(want, true);
 }
 
-// 按给定层级铺一层 4x3 的影像瓦片网格。换级时只换 zoom，场景位置保持不变。
+// 按给定层级铺一层影像瓦片网格。换级时只换 zoom，场景位置保持不变。
 void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
+    Q_UNUSED(feedExtractorOnly);
+    double gcjLat = 0.0, gcjLon = 0.0;
+    int baseZoom = 16;
+    if (!currentSiteGeo(gcjLat, gcjLon, baseZoom)) return;
     double fracX = 0.0, fracY = 0.0;
-    if (customGeoActive_) {
-        latLonToFracTileXY(customGcjLat_, customGcjLon_, zoom, fracX, fracY);
-    } else if (service_ != nullptr) {
-        double gcjLat = 0.0, gcjLon = 0.0;
-        const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
-        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
-        latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
-    } else {
-        return;
-    }
-    // 每个层级每像素米数不同，瓦片在场景里的尺寸必须按层级重算，
-    // 否则换级后影像会与矢量路网错位。
-    const double mpp = travel::ui::metersPerPixel(
-        customGeoActive_ ? customGcjLat_ : (service_ != nullptr ? siteGeoFor(service_->site()).lat : 0.0),
-        zoom);
+    latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
+    // 每个层级每像素米数不同，必须统一用 GCJ-02 纬度计算，
+    // 否则换级后影像尺度与基准层/路网坐标系产生微小漂移。
+    const double mpp = travel::ui::metersPerPixel(gcjLat, zoom);
     const double cellW = 256.0 * mpp;
     const double cellH = 256.0 * mpp;
 
@@ -648,15 +713,7 @@ void MapView::loadRoadSkeletonOnly() {
     double gcjLat = 0.0;
     double gcjLon = 0.0;
     int zoom = 16;
-    if (customGeoActive_) {
-        gcjLat = customGcjLat_;
-        gcjLon = customGcjLon_;
-        zoom = customGeoZoom_;
-    } else {
-        const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
-        wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
-        zoom = raw.zoom;
-    }
+    if (!currentSiteGeo(gcjLat, gcjLon, zoom)) return;
 
     double fracX = 0.0, fracY = 0.0;
     latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
@@ -738,6 +795,7 @@ void MapView::fetchSingleTile(const QString& layerKey,
                 if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
                     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
                     extractedKey_ = curKey;
+                    ++graphRevision_;
                     emit roadLayerStitched(stitchedRoadImage_, stitchedRoadMpp_,
                                            stitchedRoadOrigin_,
                                            service_->siteIndex());
@@ -748,6 +806,7 @@ void MapView::fetchSingleTile(const QString& layerKey,
             if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
                 const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
                 extractedKey_ = curKey;
+                ++graphRevision_;
                 emit roadLayerStitched(stitchedRoadImage_, stitchedRoadMpp_,
                                            stitchedRoadOrigin_,
                                            service_->siteIndex());
@@ -824,9 +883,11 @@ int MapView::currentTileZoom() const {
 }
 
 int MapView::currentGraphKey() const {
-    // 「★实时定位」没有站点号，用递增的提取序号区分；两者都必须能稳定
-    // 区分「同一图对象、内容已换」的情形。
-    return customGeoActive_ ? customExtractCounter_ : (service_ != nullptr ? service_->siteIndex() : -1);
+    // 「★实时定位」没有站点号，用递增的提取序号区分；叠加 graphRevision_ 以保证
+    // 同一站点从示意路网切换到真实提取路网时，矢量瓦片缓存立刻失效。
+    const int base = customGeoActive_ ? customExtractCounter_
+                                      : (service_ != nullptr ? service_->siteIndex() : -1);
+    return base * 1024 + (graphRevision_ & 1023);
 }
 
 QRectF MapView::sceneWorldRect() const {
@@ -867,12 +928,28 @@ void MapView::syncVectorWorld() {
     // 站点数据（尤其是「真实街道骨架」替换路网后）随时会变，世界矩形必须
     // 跟着当前图重算，否则瓦片仍按旧范围生成，几何会落到视野之外。
     if (vectorLayer_ == nullptr || service_ == nullptr) return;
+    const ts::DirectedGraph& g = service_->graph();
+    const bool graphChanged =
+        (g.nodeCount() != lastSyncedNodes_ || g.edgeCount() != lastSyncedEdges_);
+    if (graphChanged) {
+        ++graphRevision_;
+        lastSyncedNodes_ = g.nodeCount();
+        lastSyncedEdges_ = g.edgeCount();
+    }
     const QRectF world = sceneWorldRect();
     if (world.isEmpty()) return;
+    const bool worldChanged = (world != mapBounds_);
     mapBounds_ = world;
-    tileSource_.setGraph(&service_->graph(), world, currentGraphKey());
-    vectorLayer_->setWorldRect(world);
-    scene_->setSceneRect(world);
+    tileSource_.setGraph(&g, world, currentGraphKey());
+    if (worldChanged) {
+        vectorLayer_->setWorldRect(world);
+        const QRectF padded = panSceneRect(world);
+        if (scene_->sceneRect() != padded) {
+            scene_->setSceneRect(padded);
+        }
+    } else if (graphChanged) {
+        vectorLayer_->invalidateTiles();
+    }
 }
 
 void MapView::refreshVectorTiles() {
@@ -895,17 +972,32 @@ void MapView::refreshRasterTiles() {
     if (service_ == nullptr && !customGeoActive_) return;
     if (activeRasterZoom_ < 0) return;
 
-    const double lat = customGeoActive_ ? customGcjLat_ : siteGeoFor(service_->site()).lat;
+    double gcjLat = 0.0, gcjLon = 0.0;
+    int baseZoom = 16;
+    if (!currentSiteGeo(gcjLat, gcjLon, baseZoom)) return;
     const double vs = viewScale();
     if (vs <= 0.0) return;
 
-    const double rawLevel = std::log2(std::max(1e-9, 156543.03392 * std::cos(lat * kPi / 180.0) * vs));
+    const double rawLevel = std::log2(std::max(1e-9, 156543.03392 * std::cos(gcjLat * kPi / 180.0) * vs));
     int want = static_cast<int>(std::lround(rawLevel));
     // 下界固定在站点基准层级（再低只会更糊）；上界是「高德影像实际存在的最高层级」。
     // 超过 18 级高德返回的是「此区域无卫星图」占位图（实测 z19 整块只有 49 种颜色），
     // 再往上取只会得到一片灰，所以必须夹住。
     want = clampRasterZoom(want, rasterBaseZoom_);
-    if (want == activeRasterZoom_) return;
+    if (want == activeRasterZoom_) {
+        // 即使层级没变，平移或小幅缩出后视口可能超出当前已铺影像网格，需按可见区补铺。
+        const QRectF vis = mapToScene(viewport()->rect()).boundingRect();
+        if (rasterTileWorld_.isEmpty() || !rasterTileWorld_.contains(vis)) {
+            ++tileGen_;
+            for (QGraphicsItem* it : tileItems_) {
+                scene_->removeItem(it);
+                delete it;
+            }
+            tileItems_.clear();
+            layoutRasterGrid(want, false);
+        }
+        return;
+    }
 
     // 先递增代号，让换级前发出、尚未回来的请求在 handleImage 里被丢弃，
     // 否则它们会往即将销毁的图元里写像素。
@@ -1410,8 +1502,8 @@ int MapView::hitTestNode(const QPoint& viewportPos) const {
         if (v.isValid()) return v.toInt();
     }
     const ts::DirectedGraph& g = service_->graph();
-    // 拾取模式下放宽吸附半径，点到路口附近也能选中
-    double bestDist = (pickMode_ != 0 ? 60.0 : 28.0) * metersPerPx_;
+    // 拾取模式下放宽吸附半径，按当前屏幕像素换算，避免缩放后吸附半径失真
+    double bestDist = pxToScene(pickMode_ != 0 ? 48.0 : 24.0);
     int bestNode = ts::kInvalidNode;
     for (int i = 0; i < g.nodeCount(); ++i) {
         const QPointF np = mapPoint(g.node(i).x, g.node(i).y);
@@ -1455,6 +1547,20 @@ void MapView::mouseMoveEvent(QMouseEvent* event) {
     }
     const QPoint delta = event->pos() - lastPanPos_;
     lastPanPos_ = event->pos();
+    // 卫星模式下若拖动逼近当前 sceneRect 边缘，动态向外扩展可平移区域，避免放大后拖到边界卡死
+    if (layerMode_ == MapLayerMode::AmapSatellite && scene_ != nullptr) {
+        const QRectF vis = mapToScene(viewport()->rect()).boundingRect();
+        const QRectF sr = scene_->sceneRect();
+        const double marginX = std::max(vis.width(), 200.0);
+        const double marginY = std::max(vis.height(), 200.0);
+        if (vis.left() - sr.left() < marginX || sr.right() - vis.right() < marginX ||
+            vis.top() - sr.top() < marginY || sr.bottom() - vis.bottom() < marginY) {
+            const QPointF center = mapToScene(viewport()->rect().center());
+            scene_->setSceneRect(sr.united(vis.adjusted(-marginX * 2.0, -marginY * 2.0,
+                                                        marginX * 2.0, marginY * 2.0)));
+            centerOn(center);
+        }
+    }
     horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
     verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
     event->accept();
@@ -1468,10 +1574,15 @@ void MapView::mouseReleaseEvent(QMouseEvent* event) {
         if (isClick && pressedNode_ >= 0 && !(event->modifiers() & Qt::ShiftModifier)) {
             emit nodeClicked(pressedNode_);
         }
+        const bool wasPanning = panning_;
         panning_ = false;
         pressedNode_ = ts::kInvalidNode;
         leftPressed_ = false;
         updateViewportCursor();
+        if (wasPanning) {
+            refreshVectorTiles();
+            refreshRasterTiles();
+        }
         event->accept();
         return;
     }

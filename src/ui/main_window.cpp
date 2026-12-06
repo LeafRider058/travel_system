@@ -688,15 +688,40 @@ void MainWindow::focusAttraction(const QString& name,
         // 否则先解除地区过滤，末尾追加临时「★ 实时定位」项，绝不滞留旧园区名。
         if (siteCombo_ && siteRegionCombo_) {
             const QString k = name.trimmed();
+            const QString reg = region.trimmed();
             int matched = -1;
+            // 优先精确同名匹配（防止「故宫(北京)」误匹配到「沈阳故宫」），其次要求地区一致再子串匹配
             for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
-                const QString sName = QString::fromStdString(ts::Dataset::siteInfo(i).name);
-                if (sName.contains(k, Qt::CaseInsensitive) || k.contains(sName, Qt::CaseInsensitive)) {
-                    matched = i;
-                    break;
+                const auto info = ts::Dataset::siteInfo(i);
+                const QString sName = QString::fromStdString(info.name);
+                if (sName.compare(k, Qt::CaseInsensitive) == 0) {
+                    const QString sReg = QString::fromStdString(info.region);
+                    if (reg.isEmpty() || reg.contains(sReg, Qt::CaseInsensitive) ||
+                        sReg.contains(reg, Qt::CaseInsensitive)) {
+                        matched = i;
+                        break;
+                    }
+                }
+            }
+            if (matched < 0) {
+                for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
+                    const auto info = ts::Dataset::siteInfo(i);
+                    const QString sName = QString::fromStdString(info.name);
+                    const QString sReg = QString::fromStdString(info.region);
+                    const bool regionOk = reg.isEmpty() ||
+                                          reg.contains(sReg, Qt::CaseInsensitive) ||
+                                          sReg.contains(reg, Qt::CaseInsensitive);
+                    if (regionOk && (sName.contains(k, Qt::CaseInsensitive) ||
+                                     k.contains(sName, Qt::CaseInsensitive))) {
+                        matched = i;
+                        break;
+                    }
                 }
             }
             if (matched >= 0) {
+                // 同步切换底层站点路网（不走 activateSiteFromCombo 避免双重 rebuild），
+                // 彻底消除「切到新景点却仍卡在上一个学校网络图」的问题。
+                service_.selectSite(matched);
                 const QString matchedRegion =
                     QString::fromStdString(ts::Dataset::siteInfo(matched).region);
                 for (int i = 0; i < siteRegionCombo_->count(); ++i) {
@@ -706,13 +731,14 @@ void MainWindow::focusAttraction(const QString& name,
                         break;
                     }
                 }
-                // 只同步下拉框的显示（rebuildSiteCombo 内部已屏蔽信号），
-                // 不调用 activateSiteFromCombo()：那条路径会 selectSite() 重建
-                // 合成路网并 rebuild() 一次，紧接着下面的 setCustomGeoTarget()
-                // 又 rebuild() 一次，两次重建互相作废，真实路网提取的请求
-                // 会被 tileGen_ 判为过期，最终停在上一个站点的合成网格上。
                 rebuildSiteCombo(matched);
             } else {
+                // 未命中预置园区时，确保 service_ 的站点类型（景区 vs 校园）与目标一致，
+                // 避免从高校切到任意景区时界面暂留/回退成某所学校的路网和教学楼地标。
+                const bool curIsCampus = (service_.site().kind == ts::SiteKind::Campus);
+                if (curIsCampus != isCampus) {
+                    service_.selectSite(isCampus ? 100 : 0);
+                }
                 {
                     const QSignalBlocker blocker(siteRegionCombo_);
                     siteRegionCombo_->setCurrentIndex(0);
@@ -726,6 +752,10 @@ void MainWindow::focusAttraction(const QString& name,
                 siteCombo_->setCurrentIndex(siteCombo_->count() - 1);
             }
         }
+        rebuildPlaceLists();
+        refreshPoiList();
+        refreshStatus();
+        refreshQuickRoutes();
         map_->setStart(ts::kInvalidNode);
         ts::ArrayList<ts::NodeId> empty;
         map_->setTargets(empty);
@@ -845,10 +875,15 @@ void MainWindow::onTimeChanged(int tenthHours) {
 void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx,
                                       const QPointF& worldOrigin, int siteIndex) {
     if (siteIndex != service_.siteIndex()) return;
+    ts::SiteInfo extractSite = service_.site();
+    extractSite.kind = map_->isCampusTarget() ? ts::SiteKind::Campus : ts::SiteKind::Scenic;
+    if (!map_->focusLabel().isEmpty()) {
+        extractSite.name = map_->focusLabel().toStdString();
+    }
     ts::DirectedGraph extractedGraph;
     ts::ArrayList<ts::PoiInfo> extractedPois;
     if (!travel::ui::MapRoadExtractor::extractFromRoadOnlyLayer(
-            stitchedRoadLayer, metersPerPx, service_.site(), &extractedGraph, &extractedPois)) {
+            stitchedRoadLayer, metersPerPx, extractSite, &extractedGraph, &extractedPois)) {
         // 提取失败（偏远景点没有高德路网覆盖、或是整块水面）不能静默 return：
         // 那样界面上停在 Dataset 生成的模拟网格，用户会以为「这个景点的路网就是这样」。
         const QString focus = map_->focusLabel();
@@ -910,7 +945,7 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
-    map_->redrawGraphOverlay();
+    map_->onGraphReplaced();
     history_.clear();
     hasPlanned_ = false;
     rebuildPlaceLists();
@@ -1026,7 +1061,8 @@ void MainWindow::onSiteChanged(int index) {
     endPick();
     history_.clear();
     hasPlanned_ = false;
-    map_->clearCustomGeoTarget();
+    // setService() 内部会清除 customGeoActive_ 并触发一次完整 rebuild()；
+    // 不再先调 clearCustomGeoTarget()，避免两次连续 rebuild() 互相冲掉瓦片请求。
     map_->setService(&service_);
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;

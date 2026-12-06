@@ -21,8 +21,13 @@ void LocalTileLayer::setWorldRect(const QRectF& rect) {
     if (worldRect_ == rect) return;
     prepareGeometryChange();
     worldRect_ = rect;
+    invalidateTiles();
+}
+
+void LocalTileLayer::invalidateTiles() {
     tiles_.clear();
     tileIndex_.clear();
+    loadedRect_ = QRectF();
     activeZoom_ = -1;
     update();
 }
@@ -66,10 +71,12 @@ QTransform LocalTileLayer::tileToScene(int zoom, int tx, int ty) const {
 void LocalTileLayer::refreshTiles(double viewScale, const QRectF& visibleSceneRect) {
     if (source_ == nullptr || worldRect_.isEmpty()) return;
     const int want = chooseTileZoom(worldRect_, viewScale);
-    // 层级不变且瓦片足够覆盖可见区时不重载
-    if (want == activeZoom_ && !tiles_.isEmpty()) {
-        const QRectF covered = boundingRect();
-        if (covered.contains(visibleSceneRect)) return;
+    // 层级不变且已加载瓦片的实际覆盖范围已包含当前可见区（与世界矩形的交集）时不重载
+    if (want == activeZoom_ && !tiles_.isEmpty() && !loadedRect_.isEmpty()) {
+        const QRectF need = visibleSceneRect.isEmpty()
+                                ? worldRect_
+                                : visibleSceneRect.intersected(worldRect_);
+        if (need.isEmpty() || loadedRect_.contains(need)) return;
     }
     reloadTiles(viewScale, visibleSceneRect);
 }
@@ -79,6 +86,7 @@ void LocalTileLayer::reloadTiles(double viewScale, const QRectF& visibleSceneRec
     activeZoom_ = want;
     tiles_.clear();
     tileIndex_.clear();
+    loadedRect_ = QRectF();
     collectVisible(want, visibleSceneRect);
     prepareGeometryChange();
     update();
@@ -117,6 +125,9 @@ void LocalTileLayer::collectVisible(int zoom, const QRectF& visibleSceneRect) {
             tiles_.append(lt);
             tileIndex_.insert(QStringLiteral("%1_%2_%3").arg(zoom).arg(tx).arg(ty),
                               static_cast<int>(tiles_.size()) - 1);
+            const QRectF tr(worldRect_.left() + tx * tileW, worldRect_.top() + ty * tileH,
+                            tileW, tileH);
+            loadedRect_ = loadedRect_.isEmpty() ? tr : loadedRect_.united(tr);
         }
     }
 }

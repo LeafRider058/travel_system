@@ -406,6 +406,12 @@ if(TS_BUILD_GUI)
             src/ui/tile_source.h
             src/ui/map_quality.cpp
             src/ui/map_quality.h
+            src/ui/map_renderer.cpp
+            src/ui/map_renderer.h
+            src/ui/map_road_extractor.cpp
+            src/ui/map_road_extractor.h
+            src/ui/map_tiles.cpp
+            src/ui/map_tiles.h
         )
         target_include_directories(test_vector_tile PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
