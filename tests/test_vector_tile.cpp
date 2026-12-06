@@ -512,6 +512,37 @@ void testRoadExtractorImprovements() {
         }
         check(minX <= 55.0 && maxX >= 285.0, "14px 间隔缝合后左右两片路网应全部保留");
     }
+
+    // 4. 盘山急弯虚线步道（90° 折返 + 6px 间隔）与被 70px 峡谷隔开的次分量保留
+    {
+        QImage img(360, 340, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setPen(QPen(QColor(240, 240, 240, 255), 3));
+        // 水平虚线段 -> 90° 转折向下虚线段（模拟泰山/黄山盘山急弯）
+        for (int x = 30; x <= 160; x += 26) {
+            p.drawLine(x, 60, x + 20, 60);
+        }
+        for (int y = 66; y <= 210; y += 26) {
+            p.drawLine(182, y, 182, y + 20);
+        }
+        // 另一侧被 75px 峡谷隔开的独立游览支线（长度 120px，应完整保留渲染）
+        p.drawLine(265, 80, 265, 220);
+        p.drawLine(265, 150, 325, 150);
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 1.0, site, &g, &pois);
+        check(ok, "盘山急弯虚线 + 独立支线应提取成功");
+        double maxX = -1e18, maxY = -1e18;
+        for (int i = 0; i < g.nodeCount(); ++i) {
+            maxX = std::max(maxX, g.node(i).x);
+            maxY = std::max(maxY, -g.node(i).y);
+        }
+        check(maxY >= 200.0, "盘山 90° 急弯虚线应成功桥接至底部");
+        check(maxX >= 310.0, "被峡谷隔开的有规模支线应保留在路网中");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -525,6 +556,11 @@ void testAllScenicCoordinatesUnique() {
         check(std::fabs(g.lat - expectLat) < 0.05 && std::fabs(g.lon - expectLon) < 0.05, msg);
     };
     checkSiteNear(0, 30.25, 120.14, "索引 0（西湖）应落在杭州");
+    checkSiteNear(5, 33.16, 103.90, "索引 5（九寨沟）应落在诺日朗核心路网区");
+    checkSiteNear(11, 34.49, 110.08, "索引 11（华山）应落在主峰步道区");
+    check(siteGeoFor(ts::Dataset::siteInfo(1)).zoom >= 16, "黄山基准缩放应 >= 16 以加载步道");
+    check(siteGeoFor(ts::Dataset::siteInfo(3)).zoom >= 16, "泰山基准缩放应 >= 16 以加载步道");
+    check(siteGeoFor(ts::Dataset::siteInfo(5)).zoom >= 16, "九寨沟基准缩放应 >= 16 以加载步道");
     checkSiteNear(30, 31.24, 121.49, "索引 30（外滩）应落在上海而非回绕到西湖");
     checkSiteNear(38, 32.06, 118.85, "索引 38（中山陵）应落在南京而非回绕到长白山");
     checkSiteNear(46, 34.38, 109.28, "索引 46（兵马俑）应落在西安而非回绕到喀纳斯");

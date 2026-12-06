@@ -227,6 +227,14 @@ void MapView::onGraphReplaced() {
                 hasFocusPos_ = true;
             }
             scene_->setSceneRect(panSceneRect(mapBounds_));
+            if (layerMode_ == MapLayerMode::Schematic) {
+                drawBackdrop();
+                const QString targetTag = customGeoActive_
+                                              ? customGeoName_
+                                              : QString::fromStdString(service_->site().name);
+                emit tileStatusChanged(
+                    QStringLiteral("「%1」纯矢量路网 · 真实街道骨架").arg(targetTag));
+            }
             if (vectorLayer_ != nullptr) {
                 lastSyncedNodes_ = service_->graph().nodeCount();
                 lastSyncedEdges_ = service_->graph().edgeCount();
@@ -261,9 +269,10 @@ void MapView::rebuild() {
     pendingTiles_ = 0;
     loadedTiles_ = 0;
     scene_->clear();
-    // scene_->clear() 会 delete 所有 item，矢量图层指针必须同步置空，
-    // 否则后续 refreshVectorTiles() 会访问已销毁对象。
+    // scene_->clear() 会 delete 所有 item，矢量图层与底板指针必须同步置空，
+    // 否则后续 refreshVectorTiles()/drawBackdrop() 会访问已销毁对象。
     vectorLayer_ = nullptr;
+    backdropItem_ = nullptr;
     activeTileZoom_ = -1;
     tileItems_.clear();
     nodeItems_.clear();
@@ -296,8 +305,8 @@ void MapView::rebuild() {
     hasFocusPos_ = true;
 
     if (layerMode_ == MapLayerMode::Schematic) {
-        // 纯路网模式同样使用 mapPoint(x,y)=(x,-y) 的路网场景坐标，不能沿用
-        // 栅格瓦片的 (0,0,W,H) 矩形，否则节点全在矩形之外，路网被挤到画布边缘。
+        // 纯路网模式同样提取真实高德街道骨架（而非停留在示意网格或上一个站点的校园路网），
+        // 确保切换任意景点后纯路网与实景卫星/平面图保持一致。
         const QRectF world = sceneWorldRect();
         if (!world.isEmpty()) {
             mapBounds_ = world;
@@ -305,10 +314,28 @@ void MapView::rebuild() {
         }
         setBackgroundBrush(mapSkin(QColor(242, 245, 240)));
         drawBackdrop();
-        emit tileStatusChanged(QStringLiteral("纯矢量路网模式"));
         scene_->setSceneRect(panSceneRect(mapBounds_));
         userZoomed_ = false;
         fitAll();
+        loadRoadSkeletonOnly();
+        const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+        const QString targetTag = customGeoActive_
+                                      ? customGeoName_
+                                      : QString::fromStdString(service_->site().name);
+        if (extractedKey_ == curKey) {
+            const QRectF newWorld = sceneWorldRect();
+            if (!newWorld.isEmpty() && newWorld != mapBounds_) {
+                mapBounds_ = newWorld;
+                focusScenePos_ = newWorld.contains(geoFocusPos) ? geoFocusPos : newWorld.center();
+                drawBackdrop();
+                scene_->setSceneRect(panSceneRect(newWorld));
+                fitAll();
+            }
+            emit tileStatusChanged(
+                QStringLiteral("「%1」纯矢量路网 · 真实街道骨架").arg(targetTag));
+        } else {
+            emit tileStatusChanged(QStringLiteral("正在提取「%1」真实路网...").arg(targetTag));
+        }
     } else {
         setBackgroundBrush(layerMode_ == MapLayerMode::AmapSatellite ? QColor(20, 28, 36)
                                                                      : mapSkin(QColor(235, 239, 235)));
@@ -375,7 +402,7 @@ void MapView::rebuild() {
 
     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
     clearGraphItems();
-    if (layerMode_ == MapLayerMode::Schematic || extractedKey_ == curKey) {
+    if (extractedKey_ == curKey) {
         drawRoads();
         drawNodes();
         drawFocusLandmark();
@@ -390,11 +417,17 @@ void MapView::rebuild() {
 }
 
 void MapView::drawBackdrop() {
+    if (backdropItem_ != nullptr) {
+        scene_->removeItem(backdropItem_);
+        delete backdropItem_;
+        backdropItem_ = nullptr;
+    }
     QPainterPath basePatch;
     basePatch.addRoundedRect(mapBounds_, 12, 12);
     auto* baseItem = scene_->addPath(basePatch, QPen(mapSkin(QColor(214, 224, 214)), 1.5),
                                      QBrush(mapSkin(QColor(246, 248, 244))));
     baseItem->setZValue(-10);
+    backdropItem_ = baseItem;
 }
 
 void MapView::loadRealMapTiles() {

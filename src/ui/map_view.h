@@ -154,6 +154,7 @@ private:
     const ts::RouteService* service_ = nullptr;
     QGraphicsScene* scene_ = nullptr;
     QNetworkAccessManager* net_ = nullptr;
+    QGraphicsItem* backdropItem_ = nullptr;
     QList<QGraphicsItem*> tileItems_;
     QList<QGraphicsItem*> nodeItems_;
     QList<QGraphicsItem*> focusItems_;

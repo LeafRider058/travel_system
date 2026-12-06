@@ -652,12 +652,16 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
 
     if (edges.empty()) return false;
 
-    // 6.3 方向一致的虚线步道桥接（解决黄山盘山步道、西湖虚线小径等因 5~10px 虚线间隔断裂的问题）
-    // 只沿端点切线前方（夹角 < ~63°）向不同连通分量桥接，绝不横向误连平行车道。
+    // 6.3 方向一致的虚线步道桥接（解决黄山、泰山、九寨沟等盘山虚线步道断裂问题）
+    // - 近距（<= 9.5px）且双方均为断头端点时，允许盘山急弯转角（cos >= -0.15，约 98°）；
+    // - 中距（9.5~16px）要求切线前方一致（cos >= 0.45），绝不横向误连平行车道。
+    // 多轮迭代以串起由数十段短虚线构成的整条山路。
     {
-        constexpr double kMaxDashGapPx = 12.0;
+        constexpr double kTightTurnGapPx = 9.5;
+        constexpr double kMaxDashGapPx = 16.0;
+        constexpr double kTightTurnCos = -0.15;
         constexpr double kMinAlignCos = 0.45;
-        for (int pass = 0; pass < 2; ++pass) {
+        for (int pass = 0; pass < 6; ++pass) {
             std::vector<std::vector<int>> curAdj(nodes.size());
             Dsu dsu(nodes.size());
             for (const auto& e : edges) {
@@ -703,14 +707,16 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                     const double dist = std::hypot(dx, dy);
                     if (dist < 1.0 || dist > kMaxDashGapPx) continue;
                     const double cosU = (dx * du.x() + dy * du.y()) / dist;
-                    if (cosU < kMinAlignCos) continue;
+                    const bool vIsDeg1 = (curAdj[v].size() == 1);
+                    const double reqCos = (vIsDeg1 && dist <= kTightTurnGapPx) ? kTightTurnCos : kMinAlignCos;
+                    if (cosU < reqCos) continue;
 
                     double score = dist;
-                    if (curAdj[v].size() == 1) {
+                    if (vIsDeg1) {
                         const QPointF dv = outwardDir[v];
                         const double cosV = (-dx * dv.x() - dy * dv.y()) / dist;
-                        if (cosV < kMinAlignCos) continue;
-                        score -= 1.5 * (cosU + cosV);  // 两个正对的虚线端点优先相连
+                        if (cosV < reqCos) continue;
+                        score -= 2.0 * (cosU + cosV);  // 两个正对的虚线端点优先相连
                     }
                     cands.push_back(BridgeCand{u, static_cast<int>(v), dist, score});
                 }
@@ -740,9 +746,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         }
     }
 
-    // 6.4 邻近路网分量短距缝合（解决桥梁/大门/地名遮挡导致大片真实路网被切分成次分量的问题）
+    // 6.4 邻近路网分量短距缝合（解决桥梁/大门/索道站/地名遮挡导致大片真实路网被切分的问题）
     {
-        constexpr double kMaxComponentBridgePx = 24.0;
+        constexpr double kMaxComponentBridgePx = 32.0;
         Dsu dsu(nodes.size());
         std::vector<double> nodeEdgeLen(nodes.size(), 0.0);
         for (const auto& e : edges) {
@@ -756,7 +762,7 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             nodeEdgeLen[static_cast<size_t>(e.v)] += dPx * 0.5;
         }
 
-        // 只考虑有一定规模的分量（节点数 >= 3 或总长 >= 25px），不吸收孤立噪点
+        // 保留有一定规模的分量参与缝合（节点数 >= 2 或总长 >= 15px），不吸收孤立噪点
         std::vector<int> compNodes(nodes.size(), 0);
         std::vector<double> compLen(nodes.size(), 0.0);
         for (size_t i = 0; i < nodes.size(); ++i) {
@@ -770,7 +776,7 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         for (size_t i = 0; i < nodes.size(); ++i) {
             if (nodeEdgeLen[i] <= 0.0) continue;
             const int r = dsu.find(static_cast<int>(i));
-            if (compNodes[static_cast<size_t>(r)] >= 3 || compLen[static_cast<size_t>(r)] >= 25.0) {
+            if (compNodes[static_cast<size_t>(r)] >= 2 || compLen[static_cast<size_t>(r)] >= 15.0) {
                 activeNodes.push_back(static_cast<int>(i));
             }
         }
@@ -845,14 +851,26 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
 
     if (edges.size() < 6) return false;
 
-    // 7. 保留最大连通分量（BFS），确保任意两个可选地标之间 100% 沿真实道路连通
+    // 7. 连通分量分析：
+    // - 找出最大连通分量（用于挂载可选地标 POI，确保任意两个地标之间 100% 沿真实道路可达）；
+    // - 同时保留其他有规模的真实支线分量（>= 5 节点或总长 >= 45px），避免非城市山地景区
+    //   被峡谷/索道/水域分隔的多条真实游览线路被整体丢弃。
     std::vector<std::vector<int>> adj(nodes.size());
+    std::vector<double> edgeLenPxPerNode(nodes.size(), 0.0);
     for (const auto& e : edges) {
         adj[static_cast<size_t>(e.u)].push_back(e.v);
         adj[static_cast<size_t>(e.v)].push_back(e.u);
+        const double dPx = std::hypot(nodeExact[static_cast<size_t>(e.u)].x() -
+                                          nodeExact[static_cast<size_t>(e.v)].x(),
+                                      nodeExact[static_cast<size_t>(e.u)].y() -
+                                          nodeExact[static_cast<size_t>(e.v)].y());
+        edgeLenPxPerNode[static_cast<size_t>(e.u)] += dPx * 0.5;
+        edgeLenPxPerNode[static_cast<size_t>(e.v)] += dPx * 0.5;
     }
 
     std::vector<int> comp(nodes.size(), -1);
+    std::vector<int> compSizeList;
+    std::vector<double> compLenPxList;
     int bestCompId = -1;
     int bestCompSize = 0;
     int cidCounter = 0;
@@ -862,8 +880,10 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         q.clear();
         q.push_back(static_cast<int>(i));
         comp[i] = cidCounter;
+        double totalLenPx = 0.0;
         for (size_t head = 0; head < q.size(); ++head) {
             int u = q[head];
+            totalLenPx += edgeLenPxPerNode[static_cast<size_t>(u)];
             for (int v : adj[static_cast<size_t>(u)]) {
                 if (comp[static_cast<size_t>(v)] == -1) {
                     comp[static_cast<size_t>(v)] = cidCounter;
@@ -871,8 +891,11 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                 }
             }
         }
-        if (static_cast<int>(q.size()) > bestCompSize) {
-            bestCompSize = static_cast<int>(q.size());
+        const int sz = static_cast<int>(q.size());
+        compSizeList.push_back(sz);
+        compLenPxList.push_back(totalLenPx);
+        if (sz > bestCompSize) {
+            bestCompSize = sz;
             bestCompId = cidCounter;
         }
         ++cidCounter;
@@ -885,14 +908,22 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     outPois->clear();
 
     std::vector<int> oldToNew(nodes.size(), -1);
-    std::vector<int> keptOldIds;
+    std::vector<int> mainCompOldIds;
+    int keptNodeCount = 0;
     for (size_t i = 0; i < nodes.size(); ++i) {
-        if (comp[i] != bestCompId) continue;
+        const int cid = comp[i];
+        if (cid < 0) continue;
+        const bool keep = (cid == bestCompId) ||
+                          (compSizeList[static_cast<size_t>(cid)] >= 5) ||
+                          (compLenPxList[static_cast<size_t>(cid)] >= 45.0);
+        if (!keep) continue;
         const double gx = nodeExact[i].x() * metersPerPx;
         const double gy = -nodeExact[i].y() * metersPerPx;
-        const std::string name = "道路节点_" + std::to_string(keptOldIds.size() + 1);
+        const std::string name = "道路节点_" + std::to_string(++keptNodeCount);
         oldToNew[i] = outGraph->addNode(name, gx, gy, ts::NodeKind::Intersection);
-        keptOldIds.push_back(static_cast<int>(i));
+        if (cid == bestCompId) {
+            mainCompOldIds.push_back(static_cast<int>(i));
+        }
     }
 
     const bool isCampus = (site.kind == ts::SiteKind::Campus);
@@ -914,14 +945,14 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         outGraph->addEdge(u, v, e.distMeters, speed, mask, cOff, cPeak, true);
     }
 
-    // 9. 在真实道路交叉枢纽处均匀挂载可选地标 POI（所有 POI 均严格位于真实路口上！）
+    // 9. 在主连通分量的真实道路交叉枢纽处均匀挂载可选地标 POI（保证所有 POI 两两可达）
     std::vector<int> hubs;
-    for (int oldId : keptOldIds) {
+    for (int oldId : mainCompOldIds) {
         if (nodes[static_cast<size_t>(oldId)].isJunction || adj[static_cast<size_t>(oldId)].size() >= 3) {
             hubs.push_back(oldId);
         }
     }
-    if (hubs.size() < 12) hubs = keptOldIds;
+    if (hubs.size() < 12) hubs = mainCompOldIds;
 
     std::sort(hubs.begin(), hubs.end(), [&](int a, int b) {
         const size_t da = adj[static_cast<size_t>(a)].size();

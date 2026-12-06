@@ -913,12 +913,42 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     }
     service_.applyCustomGraph(std::move(extractedGraph), std::move(extractedPois));
     // 若当前聚焦在应用一传来的真实景点，自动把距该景点最近的真实路口重命名为该景点名，方便直接选为起终点！
+    // 仅在主连通分量（与已有 POI 连通）内选最近路口，避免吸附到孤立支线导致路径不可达。
     if (!map_->focusLabel().isEmpty() && service_.graph().nodeCount() > 0) {
+        const auto& g = service_.graph();
+        std::vector<uint8_t> inMainComp(static_cast<size_t>(g.nodeCount()), 0);
+        bool hasMainSeed = false;
+        if (!service_.pois().empty()) {
+            const int seed = service_.pois()[0].nodeId;
+            if (seed >= 0 && seed < g.nodeCount()) {
+                hasMainSeed = true;
+                std::vector<std::vector<int>> adj(static_cast<size_t>(g.nodeCount()));
+                for (int e = 0; e < g.edgeCount(); ++e) {
+                    const auto& ed = g.edge(e);
+                    if (ed.u >= 0 && ed.u < g.nodeCount() && ed.v >= 0 && ed.v < g.nodeCount()) {
+                        adj[static_cast<size_t>(ed.u)].push_back(ed.v);
+                        adj[static_cast<size_t>(ed.v)].push_back(ed.u);
+                    }
+                }
+                std::vector<int> q{seed};
+                inMainComp[static_cast<size_t>(seed)] = 1;
+                for (size_t h = 0; h < q.size(); ++h) {
+                    const int u = q[h];
+                    for (int v : adj[static_cast<size_t>(u)]) {
+                        if (!inMainComp[static_cast<size_t>(v)]) {
+                            inMainComp[static_cast<size_t>(v)] = 1;
+                            q.push_back(v);
+                        }
+                    }
+                }
+            }
+        }
         const QPointF fp = map_->focusScenePos();
         int nearestId = -1;
         double bestD = 1e18;
-        for (int i = 0; i < service_.graph().nodeCount(); ++i) {
-            const auto& n = service_.graph().node(i);
+        for (int i = 0; i < g.nodeCount(); ++i) {
+            if (hasMainSeed && !inMainComp[static_cast<size_t>(i)]) continue;
+            const auto& n = g.node(i);
             const double d = std::hypot(n.x - fp.x(), -n.y - fp.y());
             if (d < bestD) {
                 bestD = d;
