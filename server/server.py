@@ -21,6 +21,7 @@ import base64
 import hashlib
 import hmac
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -462,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
     store: Store
     signer: TokenSigner
     tile_cache_dir: str = ""
+    web_dir: str = ""
+    downloads_dir: str = ""
 
     # -- 工具 ------------------------------------------------------------
     def log_message(self, fmt, *args):  # 精简日志，带时间戳
@@ -512,6 +515,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("HEAD")
 
     def do_POST(self):
         self._dispatch("POST")
@@ -602,9 +608,76 @@ class Handler(BaseHTTPRequestHandler):
             "X-Tile-Cache": "MISS",
         })
 
+    def _safe_join(self, root_dir: str, rel_parts: list[str]) -> str | None:
+        if not root_dir:
+            return None
+        root_real = os.path.realpath(root_dir)
+        target = os.path.realpath(os.path.join(root_real, *rel_parts))
+        if target == root_real or not target.startswith(root_real + os.sep):
+            return None
+        return target
+
+    def _stream_file(self, path: str, content_type: str, head_only: bool = False,
+                     attachment_name: str | None = None, cache_seconds: int = 300) -> None:
+        size = os.path.getsize(path)
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
+        if attachment_name:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment_name}"')
+        self.end_headers()
+        if head_only:
+            return
+        with open(path, "rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+    def _serve_web_or_download(self, parts: list[str], head_only: bool = False) -> None:
+        # /downloads/<file> 或 /downloads/latest
+        if parts and parts[0] == "downloads":
+            if not self.downloads_dir or not os.path.isdir(self.downloads_dir):
+                raise ApiError(HTTPStatus.NOT_FOUND, "下载目录不存在")
+            if len(parts) == 2 and parts[1] == "latest":
+                zips = sorted(f for f in os.listdir(self.downloads_dir) if f.endswith(".zip"))
+                if not zips:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "暂无可下载的安装包")
+                filename = zips[-1]
+            elif len(parts) == 2:
+                filename = parts[1]
+            else:
+                raise ApiError(HTTPStatus.NOT_FOUND, "未找到文件")
+            target = self._safe_join(self.downloads_dir, [filename])
+            if not target or not os.path.isfile(target):
+                raise ApiError(HTTPStatus.NOT_FOUND, "安装包不存在")
+            self._stream_file(target, "application/zip", head_only=head_only,
+                              attachment_name=os.path.basename(target), cache_seconds=600)
+            return
+
+        # 官网静态资源：/ -> web/index.html
+        rel = parts if parts else ["index.html"]
+        target = self._safe_join(self.web_dir, rel)
+        if not target or not os.path.isfile(target):
+            raise ApiError(HTTPStatus.NOT_FOUND, "页面或资源不存在")
+        ctype, _ = mimetypes.guess_type(target)
+        if not ctype:
+            ctype = "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype = f"{ctype}; charset=utf-8"
+        cache_sec = 3600 if target.endswith((".png", ".jpg", ".svg", ".ico")) else 120
+        self._stream_file(target, ctype, head_only=head_only, cache_seconds=cache_sec)
+
     def _dispatch(self, method: str):
         try:
             parts, query = self._path_parts()
+            # 非 /api 路径：提供官网静态页面与安装包下载
+            if (not parts or parts[0] != "api") and method in ("GET", "HEAD"):
+                self._serve_web_or_download(parts, head_only=(method == "HEAD"))
+                return
             if not parts or parts[0] != "api":
                 raise ApiError(HTTPStatus.NOT_FOUND, "未知路径")
             route = parts[1:]
@@ -793,11 +866,15 @@ def load_or_create_secret(path: str) -> bytes:
 
 
 def main() -> int:
+    base_dir = os.path.dirname(os.path.abspath(__file__))
     parser = argparse.ArgumentParser(description="智游系统服务端")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8710)
-    parser.add_argument("--db", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                     "data", "travel.db"))
+    parser.add_argument("--web-port", type=int, default=80,
+                        help="额外监听的官网 HTTP 端口（默认 80，0 表示禁用）")
+    parser.add_argument("--db", default=os.path.join(base_dir, "data", "travel.db"))
+    parser.add_argument("--web-dir", default=os.path.join(base_dir, "web"))
+    parser.add_argument("--downloads-dir", default=os.path.join(base_dir, "downloads"))
     args = parser.parse_args()
 
     secret = load_or_create_secret(os.path.join(os.path.dirname(os.path.abspath(args.db)),
@@ -805,6 +882,19 @@ def main() -> int:
     Handler.store = Store(args.db)
     Handler.signer = TokenSigner(secret)
     Handler.tile_cache_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "tiles")
+    Handler.web_dir = args.web_dir
+    Handler.downloads_dir = args.downloads_dir
+
+    extra_httpd = None
+    if args.web_port and args.web_port != args.port:
+        try:
+            extra_httpd = ThreadingHTTPServer((args.host, args.web_port), Handler)
+            extra_httpd.daemon_threads = True
+            t = threading.Thread(target=extra_httpd.serve_forever, daemon=True)
+            t.start()
+            print("travel_system Web listening on %s:%d" % (args.host, args.web_port), flush=True)
+        except OSError as exc:
+            print("warning: could not bind web-port %d: %s" % (args.web_port, exc), flush=True)
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
@@ -816,6 +906,8 @@ def main() -> int:
         print("\nbye", flush=True)
     finally:
         httpd.server_close()
+        if extra_httpd is not None:
+            extra_httpd.server_close()
     return 0
 
 

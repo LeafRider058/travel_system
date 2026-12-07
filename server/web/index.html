@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智游 · TravelAI — 全流程个性化智能旅游系统</title>
+  <meta name="description" content="智游 TravelAI：基于 C++17 / Qt 6 全自研数据结构与算法的个性化旅游系统，覆盖景点推荐、实景地图导航、旅游日记社区、AIGC 微电影与 AI 智游对话。" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- 顶部导航 -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <span class="brand-logo" aria-hidden="true">✦</span>
+        <span class="brand-text">
+          <strong>智游 · TravelAI</strong>
+          <small>全流程智能出行平台</small>
+        </span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">核心特色</a>
+        <a href="#preview">界面预览</a>
+        <a href="#algorithms">自研算法</a>
+        <a href="#download">下载安装</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-sm btn-ghost" href="https://gitee.com/chen-yexiang/travel_system" target="_blank" rel="noopener">Gitee 源码</a>
+        <a class="btn btn-sm btn-primary" href="/downloads/TravelSystem-v1.0.0-win64.zip" download>立即下载 v1.0.0</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Hero 首屏 -->
+  <section id="top" class="hero">
+    <div class="hero-glow hero-glow-1"></div>
+    <div class="hero-glow hero-glow-2"></div>
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <div class="hero-badge">
+          <span class="live-dot" id="serverDot"></span>
+          <span id="serverStatusText">云端服务在线 · 47.93.87.66:8710</span>
+        </div>
+        <h1>把每一次出行<br /><span class="gradient-text">都算得明明白白</span></h1>
+        <p class="hero-desc">
+          面向景区与校园场景的 <strong>C++17 / Qt 6</strong> 桌面级个性化旅游系统。
+          融合 <strong>220+ 内置站点</strong>、<strong>459+ 真实景点</strong>、高德平面/卫星实景与真实路网提取、
+          多用户云端同步游记社区、<strong>17 家大模型 AI 智游对话</strong>与 <strong>AIGC 旅游微电影</strong>，核心数据结构与算法全自研。
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-lg btn-primary" href="/downloads/TravelSystem-v1.0.0-win64.zip" download>
+            <span>⬇ 下载 Windows 安装包</span>
+            <small>v1.0.0 · 36.71 MB · 64 位</small>
+          </a>
+          <a class="btn btn-lg btn-glass" href="https://gitee.com/chen-yexiang/travel_system/releases/tag/v1.0.0" target="_blank" rel="noopener">
+            Gitee Release 镜像
+          </a>
+        </div>
+        <div class="hero-meta">
+          <span>✔ 绿色免依赖（内置 Qt 6 运行库）</span>
+          <span>✔ 支持一键安装与卸载</span>
+          <span>✔ 断网自动离线回退</span>
+        </div>
+      </div>
+
+      <div class="hero-visual">
+        <div class="window-frame">
+          <div class="window-bar">
+            <span class="dot red"></span>
+            <span class="dot yellow"></span>
+            <span class="dot green"></span>
+            <span class="window-title">智游 · 个性化旅游系统 v1.0.0</span>
+          </div>
+          <img src="/images/home.png" alt="智游一体化主窗口" class="zoomable" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 核心数据指标条 -->
+  <section class="stats-strip">
+    <div class="container stats-grid">
+      <div class="stat-card">
+        <div class="stat-value">459+</div>
+        <div class="stat-label">真实景点目录</div>
+        <div class="stat-sub">覆盖全国省市 · GCJ-02 米级纠偏</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value">220</div>
+        <div class="stat-label">景区与校园站点</div>
+        <div class="stat-sub">100 景区 + 120 校园真实路网</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value">8 + 20</div>
+        <div class="stat-label">自研结构与核心算法</div>
+        <div class="stat-sub">零 STL 容器顶替 · 3500+ 项全绿测试</div>
+      </div>
+      <div class="stat-card stat-live">
+        <div class="stat-value" id="liveStatsValue">14 / 30</div>
+        <div class="stat-label">云端实时用户 / 游记</div>
+        <div class="stat-sub" id="liveStatsSub">正在读取服务器实时统计...</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 旅游前 / 中 / 后全流程特色 -->
+  <section id="features" class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">FULL-JOURNEY EXPERIENCE</span>
+        <h2>覆盖「旅游前 · 旅游中 · 旅游后」的完整智能闭环</h2>
+        <p>六大功能模块无缝联动，从选点决策、园区实景寻路到游记归档与 AI 视频创作一站打通。</p>
+      </div>
+
+      <div class="cards-grid cols-3">
+        <article class="feature-card">
+          <span class="chip chip-blue">旅游前 · 推荐与检索</span>
+          <h3>个性化 Top-K 景点发现</h3>
+          <p>结合热度、评分与个人兴趣画像动态重排；支持 Trie 前缀联想、2-gram 倒排多关键字检索与省市分级筛选。</p>
+          <ul>
+            <li>不完整局部排序取 Top-K，支持动态改分</li>
+            <li>收藏与浏览足迹自动同步云端服务器</li>
+            <li>一键跳转实景地图精准定位</li>
+          </ul>
+        </article>
+
+        <article class="feature-card">
+          <span class="chip chip-cyan">旅游中 · 实景地图导航</span>
+          <h3>高德实景 + 真实路网寻路</h3>
+          <p>支持平面矢量底图、卫星影像多级金字塔与纯路网骨架提取，提供单点导航、多点途经回路与周边设施路网距离查询。</p>
+          <ul>
+            <li>最短距离 / 最短时间 / 步行+骑行混合策略</li>
+            <li>服务器瓦片代理缓存，弱网断网平滑回退</li>
+            <li>10 类周边设施按真实路网距离排序</li>
+          </ul>
+        </article>
+
+        <article class="feature-card">
+          <span class="chip chip-purple">旅游后 · 日记与 AIGC</span>
+          <h3>游记社区、无损压缩与微电影</h3>
+          <p>全局登录态免重复验证，支持图文游记发布、评分点评、全文检索、Huffman / LZ77 压缩对比及大模型 AIGC 动画。</p>
+          <ul>
+            <li>KMP / BMH / AC 自动机多算法全文检索</li>
+            <li>原生接入 17 家大模型协议 + 流式 AI 智游对话</li>
+            <li>内置视频播放器与 2.5D 动效离线降级</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 界面实拍交互预览 -->
+  <section id="preview" class="section section-alt">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">LIVE SCREENSHOTS</span>
+        <h2>一体化现代桌面界面，浅色 / 深色双主题</h2>
+        <p>点击下方标签切换查看真实软件运行截图，点击图片可放大预览。</p>
+      </div>
+
+      <div class="gallery-tabs" role="tablist">
+        <button class="tab-btn active" data-img="/images/home.png" data-caption="首页概览：热门实景直达卡片、全流程入口与快捷导航">首页概览</button>
+        <button class="tab-btn" data-img="/images/recommend.png" data-caption="景点推荐与检索：459+ 真实景点、Top-K 个性化排序、多关键字过滤与周边设施查询">景点推荐</button>
+        <button class="tab-btn" data-img="/images/routing.png" data-caption="实景地图与导航：GCJ-02 精准定位、高德平面/卫星图层、ALT 最短路与 TSP 多点规划">实景导航</button>
+        <button class="tab-btn" data-img="/images/diary.png" data-caption="旅游日记与 AIGC：云端游记社区、Huffman/LZ77 无损压缩与 AI 旅游微电影">旅游日记</button>
+        <button class="tab-btn" data-img="/images/ai_chat.png" data-caption="AI 智游对话：支持 DeepSeek / 通义千问 / 智谱 / Gemini / GPT / 本地 Ollama 等 17 家模型协议">AI 对话</button>
+        <button class="tab-btn" data-img="/images/profile.png" data-caption="个人中心：云端账号管理、兴趣画像编辑、收藏与足迹同步、管理员用户治理">个人中心</button>
+      </div>
+
+      <div class="gallery-stage">
+        <div class="window-frame">
+          <div class="window-bar">
+            <span class="dot red"></span>
+            <span class="dot yellow"></span>
+            <span class="dot green"></span>
+            <span class="window-title" id="galleryCaption">首页概览：热门实景直达卡片、全流程入口与快捷导航</span>
+          </div>
+          <img id="galleryImage" src="/images/home.png" alt="软件界面预览" class="zoomable" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 核心自研算法与技术亮点 -->
+  <section id="algorithms" class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">CRAFTED FROM SCRATCH</span>
+        <h2>全自研核心数据结构、算法与云端协同架构</h2>
+        <p>核心算法层纯 C++17 实现并与界面解耦，配备内置性能对比实验台与云端 SQLite 持久化服务。</p>
+      </div>
+
+      <div class="cards-grid cols-2">
+        <div class="algo-card">
+          <h4>🧭 图论寻路与多点规划</h4>
+          <p>手写链式邻接表有向图与二叉堆：支持 <strong>Dijkstra</strong>、<strong>A*</strong> 与 <strong>ALT 地标下界</strong>（实测加速最高 <strong>2.27×</strong>）；分层图支持步行+自行车/电瓶车混合最短时间（提速 ~39%）；TSP 提供 <strong>分支限界 / Held-Karp / 2-opt</strong> 三算法对比。</p>
+        </div>
+        <div class="algo-card">
+          <h4>⚡ Top-K 局部排序与多维索引</h4>
+          <p>手写<strong>最小堆局部排序</strong>（<code>O(N log K)</code>）与<strong>索引堆</strong>（<code>O(log N)</code> 动态改分），配合字节级 <strong>Trie 前缀树</strong>、<strong>Bi-gram 倒排索引</strong>与 <strong>FNV-1a 链地址哈希表</strong>，查询耗时与候选规模解耦。</p>
+        </div>
+        <div class="algo-card">
+          <h4>📦 文本检索、无损压缩与矢量瓦片</h4>
+          <p>实现 <strong>SkipList 跳表</strong>、<strong>KMP / BMH / AC 自动机</strong>多模检索，以及 <strong>Huffman</strong> 与 <strong>LZ77</strong> 无损压缩；地图引擎自研 <strong>TSVT 矢量瓦片</strong>编解码与 Zhang-Suen + Douglas-Peucker 真实路网骨架提取。</p>
+        </div>
+        <div class="algo-card">
+          <h4>☁️ 云端服务与离线优先兜底</h4>
+          <p>服务端基于 Python 3.12 + SQLite WAL，采用 <strong>PBKDF2-HMAC-SHA256</strong> 口令摘要与 30 天无状态 <strong>Bearer Token</strong>，托管账号、画像、收藏、足迹、游记及地图瓦片代理缓存；断网自动回退本地文件，演示零中断。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 下载与安装指引 -->
+  <section id="download" class="section download-section">
+    <div class="container">
+      <div class="download-box">
+        <div class="download-main">
+          <span class="chip chip-green">LATEST RELEASE · v1.0.0</span>
+          <h2>立即下载智游客户端</h2>
+          <p class="download-sub">适用于 Windows 10 / 11（64 位），已内置完整 Qt 6 与 MinGW 运行库，默认直连云端服务器。</p>
+
+          <div class="download-buttons">
+            <a class="btn btn-lg btn-primary" href="/downloads/TravelSystem-v1.0.0-win64.zip" download>
+              <span>⬇ 服务器高速直链下载</span>
+              <small>TravelSystem-v1.0.0-win64.zip · 36.71 MB</small>
+            </a>
+            <a class="btn btn-lg btn-outline" href="https://gitee.com/chen-yexiang/travel_system/releases/download/v1.0.0/TravelSystem-v1.0.0-win64.zip" target="_blank" rel="noopener">
+              <span>Gitee Release 镜像下载</span>
+              <small>同步托管于官方发行版</small>
+            </a>
+          </div>
+
+          <div class="checksum-bar">
+            <span class="checksum-label">SHA-256</span>
+            <code id="sha256Text">5AE4ADD323B1C5F339440A66716DEE8FC2F80BAE6360EF5682F3F94A9CC18E31</code>
+            <button class="copy-btn" id="copyShaBtn" type="button">复制</button>
+          </div>
+        </div>
+
+        <div class="install-steps">
+          <h3>两种使用方式</h3>
+          <div class="step-item">
+            <span class="step-num">1</span>
+            <div>
+              <strong>一键安装（推荐）</strong>
+              <p>解压压缩包后双击 <code>install.bat</code>，无需管理员权限即可安装到当前用户目录，自动创建桌面与开始菜单快捷方式，并支持系统卸载。</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <span class="step-num">2</span>
+            <div>
+              <strong>绿色免安装</strong>
+              <p>解压后直接双击 <code>travel_system.exe</code> 即可启动，配置与离线数据均在同级目录。</p>
+            </div>
+          </div>
+          <div class="demo-account">
+            <strong>快速体验演示账号</strong>
+            <span>用户名：<code>xiaoyu</code> &nbsp;|&nbsp; 密码：<code>demo1234</code>（也可直接注册新账号）</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 页脚 -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>智游 · TravelAI</strong>
+        <p>北京邮电大学计算机学院《数据结构》课程大作业 · C++17 / Qt 6 / Python SQLite</p>
+      </div>
+      <div class="footer-links">
+        <a href="https://gitee.com/chen-yexiang/travel_system" target="_blank" rel="noopener">Gitee 仓库</a>
+        <a href="https://gitee.com/chen-yexiang/travel_system/releases/tag/v1.0.0" target="_blank" rel="noopener">v1.0.0 发行说明</a>
+        <a href="/api/health" target="_blank" rel="noopener">服务状态 API</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 大图预览 Lightbox -->
+  <div id="lightbox" class="lightbox" aria-hidden="true">
+    <button id="lightboxClose" class="lightbox-close" aria-label="关闭预览">×</button>
+    <img id="lightboxImg" src="" alt="放大预览" />
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
