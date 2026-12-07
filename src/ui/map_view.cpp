@@ -698,48 +698,71 @@ void MapView::fetchSatelliteAncestor(int zoom, int tx, int ty, int gx, int gy,
     }
     const int ptx = tx >> depth;
     const int pty = ty >> depth;
-    const QString cacheFile = QStringLiteral("cache/tiles/amapsat_%1_%2_%3.png")
-                                  .arg(pz).arg(ptx).arg(pty);
+    const QString cacheFile = tileCachePath(QStringLiteral("amapsat"), pz, ptx, pty);
     const int serverIdx = ((ptx + pty) & 3) + 1;
-    const QString url = QStringLiteral("https://webst0%1.is.autonavi.com/appmaptile?"
-                                       "style=6&x=%2&y=%3&z=%4")
-                            .arg(serverIdx).arg(ptx).arg(pty).arg(pz);
-    QNetworkRequest req{QUrl(url)};
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Mozilla/5.0"));
-    QNetworkReply* reply = net_->get(req);
-    connect(reply, &QNetworkReply::finished, this,
-            [this, reply, cacheFile, zoom, tx, ty, targetItem, gen, depth]() {
-        reply->deleteLater();
-        if (gen != tileGen_) return;
-        if (reply->error() != QNetworkReply::NoError) return;
-        const QImage img = QImage::fromData(reply->readAll());
-        if (img.isNull()) return;
-        img.save(cacheFile, "PNG");
-        if (isPlaceholderTile(img)) {
-            // 父层也是占位图，继续往上退。
-            fetchSatelliteAncestor(zoom, tx, ty, 0, 0, targetItem, gen, depth + 1);
-            return;
-        }
-        // 刚下载的就是可用父层，直接在这里裁切，
-        // 不能再走一遍搜索（那会把刚存下的层跳过去）。
-        const int shift = depth;
-        const int subX = tx - ((tx >> shift) << shift);
-        const int subY = ty - ((ty >> shift) << shift);
-        const int n = 1 << shift;
-        const int cell = std::max(1, img.width() / n);
-        QImage crop = img.copy(QRect(subX * cell, subY * cell, cell, cell));
-        if (crop.isNull()) {
-            targetItem->setVisible(false);
+    const QString directUrl = travel::ui::amapSatelliteTileUrl(ptx, pty, pz, serverIdx);
+    const QString proxyUrl = travel::ui::serverTileUrl(QStringLiteral("amapsat"), ptx, pty, pz);
+    const QString firstUrl = proxyUrl.isEmpty() ? directUrl : proxyUrl;
+    const QString fallbackUrl = proxyUrl.isEmpty() ? QString() : directUrl;
+
+    auto startAncestorRequest = [this, cacheFile, zoom, tx, ty, targetItem, gen, depth](
+                                    const QString& reqUrl, const QString& nextFallback) {
+        auto onImageReady = [this, cacheFile, zoom, tx, ty, targetItem, gen, depth](const QImage& img) {
+            if (gen != tileGen_) return;
+            img.save(cacheFile, "PNG");
+            if (isPlaceholderTile(img)) {
+                // 父层也是占位图，继续往上退。
+                fetchSatelliteAncestor(zoom, tx, ty, 0, 0, targetItem, gen, depth + 1);
+                return;
+            }
+            const int shift = depth;
+            const int subX = tx - ((tx >> shift) << shift);
+            const int subY = ty - ((ty >> shift) << shift);
+            const int n = 1 << shift;
+            const int cell = std::max(1, img.width() / n);
+            QImage crop = img.copy(QRect(subX * cell, subY * cell, cell, cell));
+            if (crop.isNull()) {
+                targetItem->setVisible(false);
+                ++loadedTiles_;
+                return;
+            }
+            if (crop.width() != 256 || crop.height() != 256) {
+                crop = crop.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            }
+            targetItem->setPixmap(QPixmap::fromImage(crop));
+            targetItem->setVisible(true);
             ++loadedTiles_;
-            return;
-        }
-        if (crop.width() != 256 || crop.height() != 256) {
-            crop = crop.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        }
-        targetItem->setPixmap(QPixmap::fromImage(crop));
-        targetItem->setVisible(true);
-        ++loadedTiles_;
-    });
+        };
+
+        QNetworkRequest req{QUrl(reqUrl)};
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Mozilla/5.0"));
+        QNetworkReply* reply = net_->get(req);
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, nextFallback, gen, onImageReady]() {
+            reply->deleteLater();
+            if (gen != tileGen_) return;
+            if (reply->error() == QNetworkReply::NoError) {
+                const QImage img = QImage::fromData(reply->readAll());
+                if (!img.isNull()) {
+                    onImageReady(img);
+                    return;
+                }
+            }
+            if (!nextFallback.isEmpty()) {
+                QNetworkRequest fbReq{QUrl(nextFallback)};
+                fbReq.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Mozilla/5.0"));
+                QNetworkReply* fbReply = net_->get(fbReq);
+                connect(fbReply, &QNetworkReply::finished, this, [fbReply, gen, this, onImageReady]() {
+                    fbReply->deleteLater();
+                    if (gen != tileGen_) return;
+                    if (fbReply->error() != QNetworkReply::NoError) return;
+                    const QImage img = QImage::fromData(fbReply->readAll());
+                    if (!img.isNull()) onImageReady(img);
+                });
+            }
+        });
+    };
+    startAncestorRequest(firstUrl, fallbackUrl);
 }
 
 void MapView::loadRoadSkeletonOnly() {
@@ -863,10 +886,16 @@ void MapView::fetchSingleTile(const QString& layerKey,
         }
     }
 
-    QNetworkRequest req{QUrl(url)};
+    // 优先走自建服务器瓦片代理缓存（47.93.87.66:8710/api/tiles/...），失败时自动回退直连高德
+    const QString proxyUrl = travel::ui::serverTileUrl(layerKey, tx, ty, zoom);
+    const QString primaryUrl = proxyUrl.isEmpty() ? url : proxyUrl;
+    const QString fallbackUrl = proxyUrl.isEmpty() ? QString() : url;
+
+    QNetworkRequest req{QUrl(primaryUrl)};
     req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
     QNetworkReply* reply = net_->get(req);
-    connect(reply, &QNetworkReply::finished, this, [reply, cacheFile, handleImage]() {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, cacheFile, fallbackUrl, gen, handleImage]() {
         QImage img;
         if (reply->error() == QNetworkReply::NoError) {
             const QByteArray data = reply->readAll();
@@ -881,6 +910,28 @@ void MapView::fetchSingleTile(const QString& layerKey,
             }
         }
         reply->deleteLater();
+        if (img.isNull() && !fallbackUrl.isEmpty() && gen == tileGen_) {
+            QNetworkRequest fbReq{QUrl(fallbackUrl)};
+            fbReq.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
+            QNetworkReply* fbReply = net_->get(fbReq);
+            connect(fbReply, &QNetworkReply::finished, this, [fbReply, cacheFile, handleImage]() {
+                QImage fbImg;
+                if (fbReply->error() == QNetworkReply::NoError) {
+                    const QByteArray data = fbReply->readAll();
+                    if (fbImg.loadFromData(data)) {
+                        QFile out(cacheFile);
+                        if (out.open(QIODevice::WriteOnly)) {
+                            out.write(data);
+                            out.close();
+                            pruneTileCacheIfNeeded();
+                        }
+                    }
+                }
+                fbReply->deleteLater();
+                handleImage(fbImg);
+            });
+            return;
+        }
         handleImage(img);
     });
 }

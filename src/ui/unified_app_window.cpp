@@ -200,6 +200,9 @@ void UnifiedAppWindow::createPage(int index) {
             if (diaryPage_ == nullptr) {
                 diaryPage_ = new DiaryMainWindow(stack_);
                 diaryPage_->setWindowFlags(Qt::Widget);
+                if (session_ != nullptr) {
+                    diaryPage_->setUserSession(session_);
+                }
                 stack_->addWidget(diaryPage_);
             }
             break;

@@ -273,8 +273,13 @@ int UserSession::registerAndLogin(const QString& name, const QString& password, 
 
 void UserSession::logout() {
     if (currentUid_ <= 0) return;
-    // 显式退出即撤销本机免登录：否则关掉窗口再打开又会自动进来
+    const int oldUid = currentUid_;
+    // 显式退出即撤销本机免登录与服务端会话令牌：否则关掉窗口再打开又会自动进来
     forgetRememberedAccount();
+    if (remote_ != nullptr) {
+        remote_->forgetToken(oldUid);
+        remote_->setSessionUid(-1);
+    }
     setCurrentUser(-1, false);
 }
 
@@ -294,6 +299,16 @@ bool UserSession::changePassword(const QString& oldPassword, const QString& newP
     if (currentUid_ <= 0) {
         if (error != nullptr) *error = QStringLiteral("请先登录");
         return false;
+    }
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString remoteError;
+        if (!remote_->changePassword(currentUid_, oldPassword, newPassword, &remoteError)) {
+            if (error != nullptr) *error = remoteError;
+            return false;
+        }
+        if (const ts::UserRecord* me = currentUser()) clearFailure(toQt(me->name));
+        if (error != nullptr) error->clear();
+        return true;
     }
     const ts::UserResult r =
         users_->changePassword(currentUid_, oldPassword.toStdString(), newPassword.toStdString());
@@ -318,6 +333,15 @@ bool UserSession::resetPasswordFor(int uid, const QString& newPassword, QString*
         if (error != nullptr) *error = QStringLiteral("需要管理员权限");
         return false;
     }
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString remoteError;
+        if (!remote_->resetPassword(uid, newPassword, &remoteError)) {
+            if (error != nullptr) *error = remoteError;
+            return false;
+        }
+        if (error != nullptr) error->clear();
+        return true;
+    }
     const ts::UserResult r = users_->resetPassword(uid, newPassword.toStdString());
     if (r != ts::UserResult::Ok) {
         if (error != nullptr) *error = toQt(ts::userResultMessage(r));
@@ -337,6 +361,13 @@ bool UserSession::removeUser(int uid, QString* error) {
         if (error != nullptr) *error = QStringLiteral("不能删除当前登录的账号");
         return false;
     }
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString remoteError;
+        if (!remote_->deleteUser(uid, &remoteError)) {
+            if (error != nullptr) *error = remoteError;
+            return false;
+        }
+    }
     // 先取头像路径（删号后用户表里就查不到了），删号成功后顺手清掉 PNG，避免留孤儿文件
     const QString avatarPath = avatarPathFor(uid);
     if (!users_->removeUser(uid)) {
@@ -350,9 +381,18 @@ bool UserSession::removeUser(int uid, QString* error) {
     return true;
 }
 
-bool UserSession::setRole(int uid, bool admin, QString* error) {    if (!isAdmin()) {
+bool UserSession::setRole(int uid, bool admin, QString* error) {
+    if (!isAdmin()) {
         if (error != nullptr) *error = QStringLiteral("需要管理员权限");
         return false;
+    }
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString remoteError;
+        const QString roleStr = admin ? QStringLiteral("admin") : QStringLiteral("user");
+        if (!remote_->setRole(uid, roleStr, &remoteError)) {
+            if (error != nullptr) *error = remoteError;
+            return false;
+        }
     }
     if (!users_->setRole(uid, admin ? ts::UserRole::kAdmin : ts::UserRole::kUser)) {
         if (error != nullptr) {
@@ -450,9 +490,13 @@ bool UserSession::setInterests(const QStringList& tags, QString* error) {
         return false;
     }
     ts::ArrayList<std::string> list;
+    QStringList cleaned;
     for (const QString& tag : tags) {
         const QString trimmed = tag.trimmed();
-        if (!trimmed.isEmpty()) list.pushBack(trimmed.toStdString());
+        if (!trimmed.isEmpty()) {
+            list.pushBack(trimmed.toStdString());
+            cleaned.append(trimmed);
+        }
     }
     if (!users_->setInterests(currentUid_, list)) {
         if (error != nullptr) *error = QStringLiteral("兴趣标签保存失败");
@@ -460,6 +504,15 @@ bool UserSession::setInterests(const QStringList& tags, QString* error) {
     }
     persistQuietly();
     emit profileChanged(currentUid_);
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString syncError;
+        if (!remote_->pushInterests(currentUid_, cleaned, &syncError)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("本地已保存，但同步服务器失败：%1").arg(syncError);
+            }
+            return false;
+        }
+    }
     if (error != nullptr) error->clear();
     return true;
 }
@@ -469,13 +522,23 @@ bool UserSession::toggleFavorite(int poiUid, QString* error) {
         if (error != nullptr) *error = QStringLiteral("请先登录后再收藏");
         return false;
     }
-    if (users_->isFavorite(currentUid_, poiUid)) {
-        users_->removeFavorite(currentUid_, poiUid);
-    } else {
+    const bool nowFavorite = !users_->isFavorite(currentUid_, poiUid);
+    if (nowFavorite) {
         users_->addFavorite(currentUid_, poiUid);
+    } else {
+        users_->removeFavorite(currentUid_, poiUid);
     }
     persistQuietly();
     emit profileChanged(currentUid_);
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString syncError;
+        if (!remote_->pushFavorite(currentUid_, poiUid, nowFavorite, &syncError)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("收藏已存本地，但同步服务器失败：%1").arg(syncError);
+            }
+            return false;
+        }
+    }
     if (error != nullptr) error->clear();
     return true;
 }
@@ -485,6 +548,13 @@ bool UserSession::recordVisit(int poiUid, QString* error) {
     users_->recordVisit(currentUid_, poiUid);
     persistQuietly();
     emit profileChanged(currentUid_);
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString syncError;
+        if (!remote_->pushVisit(currentUid_, poiUid, &syncError)) {
+            if (error != nullptr) *error = syncError;
+            return false;
+        }
+    }
     if (error != nullptr) error->clear();
     return true;
 }
@@ -590,9 +660,11 @@ bool UserSession::tryAutoLogin(QString* error) {
             return false;
         }
         remote_->rememberToken(uid, token);
+        remote_->setSessionUid(uid);
         QString pullError;
         if (!pullRemoteProfile(remote_, users_, uid, &pullError)) {
             remote_->forgetToken(uid);
+            remote_->setSessionUid(-1);
             forgetRememberedAccount();
             if (error != nullptr) *error = QStringLiteral("免登录令牌已失效：%1").arg(pullError);
             return false;
@@ -600,6 +672,7 @@ bool UserSession::tryAutoLogin(QString* error) {
         const ts::UserRecord* record = users_->findByUid(uid);
         if (record == nullptr || toQt(record->name) != name) {
             remote_->forgetToken(uid);
+            remote_->setSessionUid(-1);
             forgetRememberedAccount();
             if (error != nullptr) *error = QStringLiteral("账号资料已变化，请重新登录");
             return false;

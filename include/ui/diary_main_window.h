@@ -31,12 +31,15 @@
 
 namespace travel::ui {
 
+class UserSession;
+
 class DiaryMainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
     explicit DiaryMainWindow(QWidget* parent = nullptr);
     ~DiaryMainWindow() override;
+    void setUserSession(UserSession* session);  // 绑定全局登录会话，免去日记页重复登录
     void runAigcDemo();              // 自动切换到 AIGC 页并生成真实 AI 旅游动画（用于演示与截图验收）
     void syncAigcConfigFromSaved();  // 自动同步本地保存的大模型配置并智能识别 AIGC 引擎
 
@@ -87,11 +90,15 @@ private:
 
     // 服务器存储：日记以服务器为准，本地 TDAT 归档保留为离线回退
     travel::net::RemoteStore remote_;
+    UserSession* session_ = nullptr;
     bool remoteReady_ = false;
     QString remoteStatus_;  // 服务器状态描述，供界面提示
+    travel::net::RemoteStore* activeRemote();
+    const travel::net::RemoteStore* activeRemote() const;
+    void syncSessionIdentity();
     void loadDiariesFromServer();
-    void persistDiaryToServer(const DiaryEntry& entry);
-    // 写操作（发布/评分/点评）需要服务器会话；没有就弹口令框登录一次。
+    bool persistDiaryToServer(const DiaryEntry& entry, QString* outError = nullptr);
+    // 写操作（发布/评分/点评）需要服务器会话；已登录直接复用全局令牌，未登录再弹口令框。
     // 返回当前登录用户名（离线模式下返回本地用户栏名字）。
     bool ensureServerSession(QString* outName);
     int selectedUserId_ = -1;    // 服务器会话对应的 uid（离线模式为 -1）

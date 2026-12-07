@@ -401,6 +401,93 @@ bool RemoteStore::pushVisit(int uid, int poiUid, QString* error) {
     return true;
 }
 
+bool RemoteStore::changePassword(int uid, const QString& oldPassword, const QString& newPassword,
+                                 QString* error) {
+    QJsonObject payload;
+    payload.insert("oldPassword", oldPassword);
+    payload.insert("newPassword", newPassword);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/password").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, uid)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("修改口令失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::resetPassword(int uid, const QString& newPassword, QString* error) {
+    QJsonObject payload;
+    payload.insert("newPassword", newPassword);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/reset-password").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("重置口令失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::setRole(int uid, const QString& role, QString* error) {
+    QJsonObject payload;
+    payload.insert("role", role);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/role").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("调整角色失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::deleteUser(int uid, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("DELETE", QStringLiteral("/api/users/%1").arg(uid), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = QJsonDocument::fromJson(body).object().value("error").toString(
+                QStringLiteral("删除账号失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // 日记
 // ---------------------------------------------------------------------------

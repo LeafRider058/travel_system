@@ -1125,29 +1125,25 @@ void PersonalCenterPage::refreshAdminAvailability() {
 
     if (pwdHint_ != nullptr) {
         pwdHint_->setText(remote
-            ? QStringLiteral("当前账号由服务器托管：口令在服务端校验与保存，本地无法修改。")
+            ? QStringLiteral("当前账号由服务器托管：改密会实时同步到服务器（PBKDF2 摘要），旧口令当场失效。")
             : QStringLiteral("改密后会按「新口令 + 新盐」重算摘要并立即写盘；旧口令当场失效。"));
-        pwdHint_->setStyleSheet(remote
-            ? QStringLiteral("color:#9a3412; font-size:12px;")
-            : QStringLiteral("color:#64748b; font-size:12px;"));
+        pwdHint_->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px;"));
     }
     for (QLineEdit* input : {oldPwdInput_, newPwdInput_, confirmPwdInput_}) {
-        if (input != nullptr) input->setEnabled(!remote);
+        if (input != nullptr) input->setEnabled(true);
     }
-    if (savePwdBtn_ != nullptr) savePwdBtn_->setEnabled(!remote);
+    if (savePwdBtn_ != nullptr) savePwdBtn_->setEnabled(true);
 
     if (adminGuardLabel_ != nullptr) {
-        adminGuardLabel_->setVisible(!admin || remote);
+        adminGuardLabel_->setVisible(!admin);
         adminGuardLabel_->setText(
-            remote ? QStringLiteral("账号表由服务器托管：角色与口令请在服务端管理。"
-                                    "本地只能同步兴趣画像、收藏与足迹。")
-                   : QStringLiteral("当前账号是普通用户：可以查看账号列表，但提升角色、"
-                                    "重置口令与删除账号需要管理员权限。"));
+            QStringLiteral("当前账号是普通用户：可以查看账号列表，但提升角色、"
+                           "重置口令与删除账号需要管理员权限。"));
     }
     for (QPushButton* button : {promoteBtn_, demoteBtn_, resetPwdBtn_, deleteBtn_}) {
-        if (button != nullptr) button->setEnabled(admin && !remote);
+        if (button != nullptr) button->setEnabled(admin);
     }
-    if ((!admin || remote) && adminStatus_ != nullptr) adminStatus_->hide();
+    if (!admin && adminStatus_ != nullptr) adminStatus_->hide();
 }
 
 int PersonalCenterPage::selectedAdminUid() const {
@@ -1429,7 +1425,11 @@ void PersonalCenterPage::onSavePassword() {
     oldPwdInput_->clear();
     newPwdInput_->clear();
     confirmPwdInput_->clear();
-    setStatus(pwdStatus_, QStringLiteral("口令已更新并写入磁盘，下次登录请使用新口令"), true);
+    setStatus(pwdStatus_,
+              session_->isRemoteBacked()
+                  ? QStringLiteral("口令已同步更新到服务器，下次登录请使用新口令")
+                  : QStringLiteral("口令已更新并写入磁盘，下次登录请使用新口令"),
+              true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1520,7 +1520,11 @@ void PersonalCenterPage::onDeleteUser() {
         setStatus(adminStatus_, QStringLiteral("删除失败：%1").arg(error), false);
         return;
     }
-    setStatus(adminStatus_, QStringLiteral("已删除账号「%1」并同步 users.csv").arg(name), true);
+    setStatus(adminStatus_,
+              session_->isRemoteBacked()
+                  ? QStringLiteral("已从服务器删除账号「%1」").arg(name)
+                  : QStringLiteral("已删除账号「%1」并同步 users.csv").arg(name),
+              true);
     refresh();
 }
 

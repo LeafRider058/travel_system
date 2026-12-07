@@ -86,6 +86,13 @@ public:
     bool pushFavorite(int uid, int poiUid, bool on, QString* error = nullptr);
     bool pushVisit(int uid, int poiUid, QString* error = nullptr);
 
+    // ---- 账号口令与管理员操作（需要登录令牌）----
+    bool changePassword(int uid, const QString& oldPassword, const QString& newPassword,
+                        QString* error = nullptr);
+    bool resetPassword(int uid, const QString& newPassword, QString* error = nullptr);
+    bool setRole(int uid, const QString& role, QString* error = nullptr);
+    bool deleteUser(int uid, QString* error = nullptr);
+
     // ---- 日记（社区内容：读取公开，写入需要登录令牌）----
     bool fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* error = nullptr);
     bool pushDiary(const travel::DiaryEntry& entry, int* outId, QString* error = nullptr);

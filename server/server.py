@@ -30,7 +30,9 @@ import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -219,6 +221,59 @@ class Store:
     def user_exists(self, uid: int) -> bool:
         return bool(self._q("SELECT 1 FROM users WHERE uid = ?", (uid,)))
 
+    def is_admin(self, uid: int) -> bool:
+        rows = self._q("SELECT role FROM users WHERE uid = ?", (uid,))
+        return bool(rows and rows[0]["role"] == "admin")
+
+    def change_password(self, uid: int, old_password: str, new_password: str) -> tuple[bool, str]:
+        if len(new_password) < MIN_PASSWORD_LEN:
+            return False, f"新密码至少 {MIN_PASSWORD_LEN} 位"
+        rows = self._q("SELECT salt, password_hash FROM users WHERE uid = ?", (uid,))
+        if not rows:
+            return False, "用户不存在"
+        row = rows[0]
+        if not verify_password(old_password, row["salt"], row["password_hash"]):
+            return False, "原口令不正确"
+        salt, record = make_password_record(new_password)
+        self._x("UPDATE users SET salt = ?, password_hash = ?, updated_at = ? WHERE uid = ?",
+                (salt, record, int(time.time()), uid))
+        return True, ""
+
+    def reset_password(self, uid: int, new_password: str) -> tuple[bool, str]:
+        if len(new_password) < MIN_PASSWORD_LEN:
+            return False, f"新密码至少 {MIN_PASSWORD_LEN} 位"
+        if not self.user_exists(uid):
+            return False, "用户不存在"
+        salt, record = make_password_record(new_password)
+        self._x("UPDATE users SET salt = ?, password_hash = ?, updated_at = ? WHERE uid = ?",
+                (salt, record, int(time.time()), uid))
+        return True, ""
+
+    def set_role(self, uid: int, role: str) -> tuple[bool, str]:
+        if role not in ("admin", "user"):
+            return False, "非法角色"
+        rows = self._q("SELECT role FROM users WHERE uid = ?", (uid,))
+        if not rows:
+            return False, "用户不存在"
+        if rows[0]["role"] == "admin" and role != "admin":
+            admins = int(self._q("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'")[0]["c"])
+            if admins <= 1:
+                return False, "系统至少要保留一名管理员"
+        self._x("UPDATE users SET role = ?, updated_at = ? WHERE uid = ?",
+                (role, int(time.time()), uid))
+        return True, ""
+
+    def delete_user(self, uid: int) -> tuple[bool, str]:
+        rows = self._q("SELECT role FROM users WHERE uid = ?", (uid,))
+        if not rows:
+            return False, "用户不存在"
+        if rows[0]["role"] == "admin":
+            admins = int(self._q("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'")[0]["c"])
+            if admins <= 1:
+                return False, "不能删除最后一个管理员"
+        self._x("DELETE FROM users WHERE uid = ?", (uid,))
+        return True, ""
+
     def user_payload(self, uid: int) -> dict | None:
         rows = self._q("SELECT uid, name, role, created_at FROM users WHERE uid = ?", (uid,))
         if not rows:
@@ -406,6 +461,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "TravelSystemAPI/1.0"
     store: Store
     signer: TokenSigner
+    tile_cache_dir: str = ""
 
     # -- 工具 ------------------------------------------------------------
     def log_message(self, fmt, *args):  # 精简日志，带时间戳
@@ -463,12 +519,99 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._dispatch("DELETE")
 
+    def _send_binary(self, status: int, content_type: str, data: bytes,
+                     extra_headers: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_tile(self, layer: str, z_str: str, x_str: str, y_str: str) -> None:
+        if y_str.endswith(".png"):
+            y_str = y_str[:-4]
+        if not (z_str.isdigit() and x_str.isdigit() and y_str.isdigit()):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "非法瓦片坐标")
+        z, x, y = int(z_str), int(x_str), int(y_str)
+        if not (1 <= z <= 19):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "瓦片缩放层级越界")
+        limit = 1 << z
+        if not (0 <= x < limit and 0 <= y < limit):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "瓦片坐标越界")
+        if layer not in ("amap2d", "amapsat", "amaplbl", "amaproad"):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "不支持的地图图层")
+
+        cache_path = ""
+        if self.tile_cache_dir:
+            os.makedirs(self.tile_cache_dir, exist_ok=True)
+            cache_path = os.path.join(self.tile_cache_dir, f"{layer}_{z}_{x}_{y}.png")
+            if os.path.exists(cache_path):
+                with open(cache_path, "rb") as fh:
+                    data = fh.read()
+                if data:
+                    self._send_binary(HTTPStatus.OK, "image/png", data, {
+                        "Cache-Control": "public, max-age=86400",
+                        "X-Tile-Cache": "HIT",
+                    })
+                    return
+
+        idx = ((x + y) & 3) + 1
+        if layer == "amap2d":
+            upstream = (f"https://webrd0{idx}.is.autonavi.com/appmaptile?"
+                        f"lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}")
+        elif layer == "amapsat":
+            upstream = f"https://webst0{idx}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}"
+        elif layer == "amaplbl":
+            upstream = f"https://webst0{idx}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}"
+        else:
+            upstream = (f"https://webst0{idx}.is.autonavi.com/appmaptile?"
+                        f"style=8&ltype=2&x={x}&y={y}&z={z}")
+
+        req = Request(upstream, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0"
+        })
+        try:
+            with urlopen(req, timeout=8) as resp:
+                data = resp.read()
+                ctype = resp.headers.get("Content-Type", "image/png")
+        except (HTTPError, URLError, TimeoutError, OSError) as exc:
+            raise ApiError(HTTPStatus.BAD_GATEWAY, f"上游地图瓦片拉取失败：{exc}")
+
+        if not data:
+            raise ApiError(HTTPStatus.BAD_GATEWAY, "上游返回空瓦片")
+
+        if cache_path:
+            tmp_path = f"{cache_path}.{threading.get_ident()}.tmp"
+            try:
+                with open(tmp_path, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp_path, cache_path)
+            except OSError:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except OSError:
+                    pass
+
+        self._send_binary(HTTPStatus.OK, ctype, data, {
+            "Cache-Control": "public, max-age=86400",
+            "X-Tile-Cache": "MISS",
+        })
+
     def _dispatch(self, method: str):
         try:
             parts, query = self._path_parts()
             if not parts or parts[0] != "api":
                 raise ApiError(HTTPStatus.NOT_FOUND, "未知路径")
             route = parts[1:]
+            # GET /api/tiles/<layer>/<z>/<x>/<y>.png  （二进制图片流，不走 JSON 封装）
+            if method == "GET" and len(route) == 5 and route[0] == "tiles":
+                self._serve_tile(route[1], route[2], route[3], route[4])
+                return
             handler = self._route(method, route, query)
             self._send(HTTPStatus.OK, handler)
         except ApiError as err:
@@ -533,6 +676,34 @@ class Handler(BaseHTTPRequestHandler):
         if len(route) >= 2 and route[0] == "users" and route[1].isdigit():
             uid = int(route[1])
             me = self._auth_uid()
+            # 管理员接口：重置口令 / 调整角色 / 删除账号
+            if method == "POST" and route[2:] == ["reset-password"]:
+                if not store.is_admin(me):
+                    raise ApiError(HTTPStatus.FORBIDDEN, "需要管理员权限")
+                ok, err = store.reset_password(uid, str(self._read_json().get("newPassword", "")))
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                return {"ok": True}
+            if method == "POST" and route[2:] == ["role"]:
+                if not store.is_admin(me):
+                    raise ApiError(HTTPStatus.FORBIDDEN, "需要管理员权限")
+                role = str(self._read_json().get("role", ""))
+                if uid == me and role != "admin":
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "不能把自己降级")
+                ok, err = store.set_role(uid, role)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                return {"ok": True, "role": role}
+            if method == "DELETE" and len(route) == 2:
+                if not store.is_admin(me):
+                    raise ApiError(HTTPStatus.FORBIDDEN, "需要管理员权限")
+                if uid == me:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "不能删除当前登录的账号")
+                ok, err = store.delete_user(uid)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                return {"ok": True}
+
             if me != uid:
                 raise ApiError(HTTPStatus.FORBIDDEN, "只能访问自己的数据")
             if method == "GET" and len(route) == 2:
@@ -540,6 +711,13 @@ class Handler(BaseHTTPRequestHandler):
                 if payload is None:
                     raise ApiError(HTTPStatus.NOT_FOUND, "用户不存在")
                 return {"user": payload}
+            if method == "POST" and route[2:] == ["password"]:
+                body = self._read_json()
+                ok, err = store.change_password(uid, str(body.get("oldPassword", "")),
+                                                str(body.get("newPassword", "")))
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                return {"ok": True}
             if method == "POST" and route[2:] == ["interests"]:
                 tags = self._read_json().get("tags", [])
                 return {"interests": store.set_interests(uid, [str(t) for t in tags])}
@@ -626,6 +804,7 @@ def main() -> int:
                                                 "secret.key"))
     Handler.store = Store(args.db)
     Handler.signer = TokenSigner(secret)
+    Handler.tile_cache_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "tiles")
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True

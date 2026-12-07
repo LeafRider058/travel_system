@@ -30,6 +30,7 @@
 #include "app_theme.h"
 #include "main_window.h"              // 路网导航与地图
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
+#include "map_tiles.h"
 #include "remote_store.h"             // 服务器存储配置（--server / 配置文件）
 #include "common/startup_trace.h"  // 启动链路分段计时（TRAVEL_TRACE_STARTUP=1 开启）
 #include "splash_screen.h"            // 开屏动画：AI 智算路网
@@ -188,7 +189,9 @@ int main(int argc, char** argv) {
 
     // 必须在任何窗口构造之前生效：窗口构造时就会探测服务器并拉取数据
     if (parser.isSet(serverOption)) {
-        travel::net::RemoteStore::setGlobalOverride(parser.value(serverOption));
+        const QString serverUrl = parser.value(serverOption);
+        travel::net::RemoteStore::setGlobalOverride(serverUrl);
+        travel::ui::setTileProxyBaseUrl(serverUrl);
     }
 
     // 演示登录：仍然走完整口令校验，失败时界面会照常显示行内错误

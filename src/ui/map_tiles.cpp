@@ -1,10 +1,14 @@
 // src/ui/map_tiles.cpp
 #include "map_tiles.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileInfoList>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcessEnvironment>
 #include <QString>
 #include <cmath>
 
@@ -92,6 +96,70 @@ QString amapLabelTileUrl(int x, int y, int z, int serverIdx) {
         .arg(x)
         .arg(y)
         .arg(z);
+}
+
+QString amapRoadTileUrl(int x, int y, int z, int serverIdx) {
+    return QStringLiteral("https://webst0%1.is.autonavi.com/appmaptile?style=8&ltype=2&x=%2&y=%3&z=%4")
+        .arg(serverIdx)
+        .arg(x)
+        .arg(y)
+        .arg(z);
+}
+
+namespace {
+
+QString g_tileProxyOverride;
+
+QString loadConfiguredTileServerBaseUrl() {
+    if (!g_tileProxyOverride.isEmpty()) return g_tileProxyOverride;
+    const QString envUrl = QProcessEnvironment::systemEnvironment().value(QStringLiteral("TS_SERVER_URL")).trimmed();
+    if (!envUrl.isEmpty()) return envUrl;
+
+    QString baseUrl = QStringLiteral("http://47.93.87.66:8710");
+    bool enabled = true;
+    const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/config/server.json");
+    const QString path = QFileInfo::exists(beside) ? beside : QStringLiteral("config/server.json");
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+        file.close();
+        if (doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (obj.contains(QStringLiteral("baseUrl"))) {
+                baseUrl = obj.value(QStringLiteral("baseUrl")).toString().trimmed();
+            }
+            if (obj.contains(QStringLiteral("enabled"))) {
+                enabled = obj.value(QStringLiteral("enabled")).toBool(true);
+            }
+        }
+    }
+    if (!enabled || baseUrl.isEmpty()) return QString();
+    while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
+    return baseUrl;
+}
+
+}  // namespace
+
+void setTileProxyBaseUrl(const QString& baseUrl) {
+    g_tileProxyOverride = baseUrl.trimmed();
+    while (g_tileProxyOverride.endsWith(QLatin1Char('/'))) g_tileProxyOverride.chop(1);
+}
+
+QString serverTileUrl(const QString& layerKey, int x, int y, int z) {
+    static QString cachedOverride;
+    static QString cachedBaseUrl;
+    static bool loaded = false;
+    if (!loaded || g_tileProxyOverride != cachedOverride) {
+        cachedBaseUrl = loadConfiguredTileServerBaseUrl();
+        cachedOverride = g_tileProxyOverride;
+        loaded = true;
+    }
+    if (cachedBaseUrl.isEmpty()) return QString();
+    return QStringLiteral("%1/api/tiles/%2/%3/%4/%5.png")
+        .arg(cachedBaseUrl, layerKey)
+        .arg(z)
+        .arg(x)
+        .arg(y);
 }
 
 QString tileCachePath(const QString& layerKey, int z, int x, int y) {

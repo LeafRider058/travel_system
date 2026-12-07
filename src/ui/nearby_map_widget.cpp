@@ -347,17 +347,23 @@ void NearbyMapWidget::requestTile(const QString& layer, const QString& url, int 
         }
     }
 
+    // 优先走自建服务器瓦片代理缓存，失败时自动回退直连高德
+    const QString proxyUrl = serverTileUrl(layer, x, y, z);
+    const QString primaryUrl = proxyUrl.isEmpty() ? url : proxyUrl;
+    const QString fallbackUrl = proxyUrl.isEmpty() ? QString() : url;
+
     inflight_.insert(key);
-    QNetworkRequest req{QUrl(url)};
+    QNetworkRequest req{QUrl(primaryUrl)};
     req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
     QNetworkReply* reply = net_->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, key, cacheFile]() {
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, key, cacheFile, fallbackUrl]() {
         reply->deleteLater();
-        inflight_.remove(key);
         QPixmap pm;
         if (reply->error() == QNetworkReply::NoError) {
             const QByteArray data = reply->readAll();
             if (pm.loadFromData(data)) {
+                inflight_.remove(key);
                 QFile out(cacheFile);
                 if (out.open(QIODevice::WriteOnly)) {
                     out.write(data);
@@ -368,6 +374,37 @@ void NearbyMapWidget::requestTile(const QString& layer, const QString& url, int 
                 return;
             }
         }
+        if (!fallbackUrl.isEmpty()) {
+            QNetworkRequest fbReq{QUrl(fallbackUrl)};
+            fbReq.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
+            QNetworkReply* fbReply = net_->get(fbReq);
+            connect(fbReply, &QNetworkReply::finished, this, [this, fbReply, key, cacheFile]() {
+                fbReply->deleteLater();
+                inflight_.remove(key);
+                QPixmap fbPm;
+                if (fbReply->error() == QNetworkReply::NoError) {
+                    const QByteArray data = fbReply->readAll();
+                    if (fbPm.loadFromData(data)) {
+                        QFile out(cacheFile);
+                        if (out.open(QIODevice::WriteOnly)) {
+                            out.write(data);
+                            out.close();
+                            pruneTileCacheIfNeeded();
+                        }
+                        onTileReady(key, fbPm);
+                        return;
+                    }
+                }
+                if (!counted_.contains(key)) {
+                    counted_.insert(key);
+                    ++tileFailed_;
+                }
+                evaluateTileState();
+                update();
+            });
+            return;
+        }
+        inflight_.remove(key);
         // 失败：本轮计数 +1，等整轮结束再决定是否回退
         if (!counted_.contains(key)) {
             counted_.insert(key);

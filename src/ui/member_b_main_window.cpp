@@ -904,14 +904,22 @@ void MemberBMainWindow::onToggleFavorite() {
     const int uid = recommendUids_[row];
     const bool willFavorite = !users_.isFavorite(currentUserId_, uid);
     if (session_ != nullptr) {
-        // 走 session：统一原子落盘 + 广播，个人中心与账号表同步刷新
-        session_->toggleFavorite(uid, nullptr);
-    } else if (willFavorite) {
-        users_.addFavorite(currentUserId_, uid);
+        // 走 session：统一同步服务器 + 原子落盘 + 广播，个人中心与账号表同步刷新
+        QString favError;
+        if (!session_->toggleFavorite(uid, &favError) && !favError.isEmpty()) {
+            setRecommendStatus(favError);
+            updateSpotlightCard(row);
+            refreshUserTable();
+            return;
+        }
     } else {
-        users_.removeFavorite(currentUserId_, uid);
+        if (willFavorite) {
+            users_.addFavorite(currentUserId_, uid);
+        } else {
+            users_.removeFavorite(currentUserId_, uid);
+        }
+        syncFavoriteToServer(currentUserId_, uid, willFavorite);
     }
-    syncFavoriteToServer(currentUserId_, uid, willFavorite);
     setRecommendStatus(willFavorite ? QStringLiteral("已收藏景点：%1").arg(currentSpotName_)
                                     : QStringLiteral("已取消收藏：%1").arg(currentSpotName_));
     updateSpotlightCard(row);
@@ -922,8 +930,12 @@ void MemberBMainWindow::onRecommendRowClicked(int row, int col) {
     Q_UNUSED(col);
     updateSpotlightCard(row);
     if (row < 0 || row >= recommendUids_.size() || currentUserId_ <= 0) return;
-    users_.recordVisit(currentUserId_, recommendUids_[row]);
-    syncVisitToServer(currentUserId_, recommendUids_[row]);
+    if (session_ != nullptr) {
+        session_->recordVisit(recommendUids_[row], nullptr);
+    } else {
+        users_.recordVisit(currentUserId_, recommendUids_[row]);
+        syncVisitToServer(currentUserId_, recommendUids_[row]);
+    }
     refreshUserTable();
 }
 
@@ -1264,8 +1276,12 @@ void MemberBMainWindow::onQueryRowClicked(int row, int col) {
     updateQueryDetailCard(row);
     if (row < 0 || row >= queryUids_.size()) return;
     if (currentUserId_ <= 0) return;
-    users_.recordVisit(currentUserId_, queryUids_[row]);
-    syncVisitToServer(currentUserId_, queryUids_[row]);
+    if (session_ != nullptr) {
+        session_->recordVisit(queryUids_[row], nullptr);
+    } else {
+        users_.recordVisit(currentUserId_, queryUids_[row]);
+        syncVisitToServer(currentUserId_, queryUids_[row]);
+    }
     refreshUserTable();
 }
 
@@ -2261,31 +2277,32 @@ void MemberBMainWindow::onSaveInterests() {
     }
     QString error;
     if (session_ != nullptr) {
-        // 走 session：统一落盘 + 广播，其它页面（推荐 / 个人中心）同步刷新
+        // 走 session：统一同步服务器 + 落盘 + 广播，其它页面（推荐 / 个人中心）同步刷新
         QStringList tagList;
         for (const QString& t : joined.split(QStringLiteral(","), Qt::SkipEmptyParts)) {
             tagList.append(t.trimmed());
         }
         if (!session_->setInterests(tagList, &error)) {
             userStatusLabel_->setText(QStringLiteral("画像保存失败：%1").arg(error));
+            refreshUserTable();
             return;
         }
     } else {
         users_.setInterests(currentUserId_, tags);
+        if (remoteReady_) {
+            QStringList pushTags;
+            for (int i = 0; i < tags.size(); ++i) pushTags << toQt(tags[i]);
+            QString syncError;
+            if (!remote_.pushInterests(currentUserId_, pushTags, &syncError)) {
+                userStatusLabel_->setText(
+                    QStringLiteral("画像已存本地，但同步服务器失败：%1").arg(syncError));
+                refreshUserTable();
+                return;
+            }
+        }
     }
     if (recommendInterestInput_ != nullptr && !joined.isEmpty()) {
         recommendInterestInput_->setText(joined);
-    }
-    if (remoteReady_) {
-        QStringList pushTags;
-        for (int i = 0; i < tags.size(); ++i) pushTags << toQt(tags[i]);
-        QString syncError;
-        if (!remote_.pushInterests(currentUserId_, pushTags, &syncError)) {
-            userStatusLabel_->setText(
-                QStringLiteral("画像已存本地，但同步服务器失败：%1").arg(syncError));
-            refreshUserTable();
-            return;
-        }
     }
     userStatusLabel_->setText(
         QStringLiteral("兴趣画像已保存%1（共 %2 个标签），已同步推荐页")

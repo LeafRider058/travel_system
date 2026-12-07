@@ -28,6 +28,8 @@
 #include "aigc/llm_client.h"
 #include "app_theme.h"
 #include "core/compression.h"
+#include "services/user_service.h"
+#include "user_session.h"
 
 namespace travel::ui {
 
@@ -254,7 +256,77 @@ DiaryMainWindow::DiaryMainWindow(QWidget* parent) : QMainWindow(parent) {
     refreshAigcDiarySelector();
 }
 
-// 写操作需要服务器会话：没有 token 时弹一次登录框（演示账号 demo1234）。
+travel::net::RemoteStore* DiaryMainWindow::activeRemote() {
+    if (session_ != nullptr && session_->remoteStore() != nullptr) {
+        return session_->remoteStore();
+    }
+    return &remote_;
+}
+
+const travel::net::RemoteStore* DiaryMainWindow::activeRemote() const {
+    if (session_ != nullptr && session_->remoteStore() != nullptr) {
+        return session_->remoteStore();
+    }
+    return &remote_;
+}
+
+void DiaryMainWindow::setUserSession(UserSession* session) {
+    session_ = session;
+    if (session_ != nullptr) {
+        connect(session_, &UserSession::currentUserChanged, this,
+                [this](int) { syncSessionIdentity(); });
+        connect(session_, &UserSession::profileChanged, this,
+                [this](int) { syncSessionIdentity(); });
+        if (!remoteReady_ && session_->isRemoteBacked()) {
+            remoteReady_ = true;
+            loadDiariesFromServer();
+            onRefreshRecommend();
+            refreshAigcDiarySelector();
+            if (statusBadge_ != nullptr) {
+                statusBadge_->setStyleSheet(
+                    "background:#dcfce7; color:#166534; padding:5px 12px; border-radius:12px;"
+                    "font-weight:700; font-size:12px;");
+                statusBadge_->setToolTip(remoteStatus_);
+            }
+        }
+    }
+    syncSessionIdentity();
+}
+
+void DiaryMainWindow::syncSessionIdentity() {
+    if (session_ == nullptr) return;
+    const ts::UserRecord* me = session_->currentUser();
+    if (me != nullptr) {
+        selectedUserId_ = me->uid;
+        selectedUserName_ = QString::fromStdString(me->name);
+        if (auto* store = activeRemote()) {
+            if (!store->tokenFor(me->uid).isEmpty()) {
+                store->setSessionUid(me->uid);
+            }
+        }
+        if (userCombo_ != nullptr) {
+            const QString label = QStringLiteral("%1 (uid=%2)").arg(selectedUserName_).arg(me->uid);
+            int idx = userCombo_->findText(label);
+            if (idx < 0) {
+                userCombo_->insertItem(0, label);
+                idx = 0;
+            }
+            userCombo_->setCurrentIndex(idx);
+        }
+        if (interestInput_ != nullptr && me->interestTags.size() > 0) {
+            QStringList tags;
+            for (int i = 0; i < me->interestTags.size(); ++i) {
+                tags << QString::fromStdString(me->interestTags[i]);
+            }
+            interestInput_->setText(tags.join(QStringLiteral(",")));
+        }
+    } else {
+        selectedUserId_ = -1;
+        selectedUserName_.clear();
+    }
+}
+
+// 写操作需要服务器会话：优先复用全局 UserSession 令牌，未登录时再弹一次登录框。
 bool DiaryMainWindow::ensureServerSession(QString* outName) {
     if (!remoteReady_) {
         if (outName != nullptr) {
@@ -264,23 +336,47 @@ bool DiaryMainWindow::ensureServerSession(QString* outName) {
         }
         return true;  // 离线模式不需要会话，照旧写本地归档
     }
-    if (selectedUserId_ > 0 && !remote_.tokenFor(selectedUserId_).isEmpty()) {
+    auto* store = activeRemote();
+    if (session_ != nullptr && session_->isLoggedIn()) {
+        if (const ts::UserRecord* me = session_->currentUser()) {
+            if (store != nullptr && !store->tokenFor(me->uid).isEmpty()) {
+                store->setSessionUid(me->uid);
+                selectedUserId_ = me->uid;
+                selectedUserName_ = QString::fromStdString(me->name);
+                if (outName != nullptr) *outName = selectedUserName_;
+                return true;
+            }
+        }
+    }
+    if (selectedUserId_ > 0 && store != nullptr && !store->tokenFor(selectedUserId_).isEmpty()) {
+        store->setSessionUid(selectedUserId_);
         if (outName != nullptr) *outName = selectedUserName_;
         return true;
     }
 
     bool ok = false;
     const QString name = QInputDialog::getText(this, "登录服务器", "用户名：",
-                                               QLineEdit::Normal, QString(), &ok)
+                                               QLineEdit::Normal, selectedUserName_, &ok)
                              .trimmed();
     if (!ok || name.isEmpty()) return false;
     const QString password = QInputDialog::getText(this, "登录服务器", "密码：",
                                                    QLineEdit::Password, QString(), &ok);
     if (!ok) return false;
 
+    if (session_ != nullptr && session_->isRemoteBacked()) {
+        QString error;
+        if (!session_->login(name, password, &error)) {
+            QMessageBox::warning(this, "登录失败", error);
+            return false;
+        }
+        syncSessionIdentity();
+        if (outName != nullptr) *outName = selectedUserName_;
+        return true;
+    }
+
     int uid = -1;
     QString error;
-    if (!remote_.login(name, password, &uid, &error)) {
+    if (store == nullptr || !store->login(name, password, &uid, &error)) {
         QMessageBox::warning(this, "登录失败", error);
         return false;
     }
@@ -292,9 +388,10 @@ bool DiaryMainWindow::ensureServerSession(QString* outName) {
 
 // 从服务器拉取全部日记并重建内存索引（tdat 归档不再作为主存储）
 void DiaryMainWindow::loadDiariesFromServer() {
+    auto* store = activeRemote();
     std::vector<DiaryEntry> entries;
     QString error;
-    if (!remote_.fetchDiaries(&entries, &error)) {
+    if (store == nullptr || !store->fetchDiaries(&entries, &error)) {
         remoteReady_ = false;
         remoteStatus_ = QStringLiteral("服务器读取失败，已回退本地归档：%1").arg(error);
         return;
@@ -304,23 +401,30 @@ void DiaryMainWindow::loadDiariesFromServer() {
         diaryService_.addDiary(entry);
     }
     remoteStatus_ = QStringLiteral("服务器存储 · %1（%2 篇）")
-                        .arg(remote_.config().baseUrl)
+                        .arg(store->config().baseUrl)
                         .arg(entries.size());
+    if (statusBadge_ != nullptr) {
+        statusBadge_->setToolTip(remoteStatus_);
+    }
 }
 
 // 单篇日记写回服务器（发布 / 评分 / 评论 / 浏览计数都走这里）
-void DiaryMainWindow::persistDiaryToServer(const DiaryEntry& entry) {
-    if (!remoteReady_) return;
+bool DiaryMainWindow::persistDiaryToServer(const DiaryEntry& entry, QString* outError) {
+    if (!remoteReady_) return false;
+    auto* store = activeRemote();
     int serverId = entry.id;
     QString error;
-    if (remote_.pushDiary(entry, &serverId, &error)) {
+    if (store != nullptr && store->pushDiary(entry, &serverId, &error)) {
         // 服务器分配的新 id 若与本地不同，需要在服务端完成后再刷新一次视图
         if (serverId != entry.id) {
             loadDiariesFromServer();
         }
-    } else {
-        remoteStatus_ = QStringLiteral("日记已存本地，但同步服务器失败：%1").arg(error);
+        return true;
     }
+    remoteStatus_ = QStringLiteral("日记已存本地，但同步服务器失败：%1").arg(error);
+    if (statusBadge_ != nullptr) statusBadge_->setToolTip(remoteStatus_);
+    if (outError != nullptr) *outError = error;
+    return false;
 }
 
 DiaryMainWindow::~DiaryMainWindow() {
@@ -1249,7 +1353,7 @@ void DiaryMainWindow::onDiaryRowChanged(int row) {
         if (remoteReady_) {
             int views = 0;
             QString viewError;
-            if (!remote_.bumpViews(id, &views, &viewError)) {
+            if (auto* store = activeRemote(); store != nullptr && !store->bumpViews(id, &views, &viewError)) {
                 remoteStatus_ = QStringLiteral("浏览计数同步失败：%1").arg(viewError);
             }
         }
@@ -1269,9 +1373,9 @@ void DiaryMainWindow::onSubmitRating() {
 
     // 服务器模式下评分/点评要带 token，先确保已登录
     QString commentAuthor = userCombo_->currentText().section(' ', 0, 0);
-    if (remoteReady_ && !ensureServerSession(&commentAuthor) &&
-        !commentText.isEmpty()) {
-        return;  // 需要登录才能发点评；纯评分不阻塞
+    if (remoteReady_ && !ensureServerSession(&commentAuthor)) {
+        QMessageBox::information(this, "需要登录", "提交评分或点评需要先登录服务器账号。");
+        return;
     }
 
     if (!commentText.isEmpty()) {
@@ -1289,13 +1393,16 @@ void DiaryMainWindow::onSubmitRating() {
         ok = diaryService_.rateDiary(selectedDiaryId_, score);
     }
     // 服务器模式：点评/评分立即写回服务器，换机或重启后不会丢
+    QString syncError;
+    bool synced = !remoteReady_;
     if (ok && remoteReady_) {
-        QString syncError;
-        const bool synced = submittedComment
-                                ? remote_.addComment(selectedDiaryId_, submitted, &syncError)
-                                : remote_.rateDiary(selectedDiaryId_, score, &syncError);
+        auto* store = activeRemote();
+        synced = store != nullptr && (submittedComment
+                                          ? store->addComment(selectedDiaryId_, submitted, &syncError)
+                                          : store->rateDiary(selectedDiaryId_, score, &syncError));
         if (!synced) {
             remoteStatus_ = QStringLiteral("点评已存本地，但同步服务器失败：%1").arg(syncError);
+            if (statusBadge_ != nullptr) statusBadge_->setToolTip(remoteStatus_);
         }
     }
     if (ok) {
@@ -1312,8 +1419,13 @@ void DiaryMainWindow::onSubmitRating() {
             if (const DiaryEntry* latest = diaryService_.getById(keepId)) {
                 showDiaryDetail(*latest);
             }
-            QMessageBox::information(this, "评价已发布",
-                                     QString("已提交 %1 分评价！当前均分：%2").arg(score).arg(updated->averageRating(), 0, 'f', 2));
+            QMessageBox::information(
+                this, "评价已发布",
+                synced
+                    ? QString("已提交 %1 分评价！当前均分：%2").arg(score).arg(updated->averageRating(), 0, 'f', 2)
+                    : QString("评价已保存本地（当前均分 %1），但同步服务器失败：%2")
+                          .arg(updated->averageRating(), 0, 'f', 2)
+                          .arg(syncError));
         }
     }
 }
@@ -1391,8 +1503,10 @@ void DiaryMainWindow::onPublishDiary() {
     saveRepository();
 
     // 服务器模式：把刚发布的日记（含压缩统计）写回服务器
+    QString syncError;
+    bool syncedToServer = false;
     if (const DiaryEntry* published = diaryService_.getById(newId)) {
-        persistDiaryToServer(*published);
+        syncedToServer = persistDiaryToServer(*published, &syncError);
     }
 
     writeTitleInput_->clear();
@@ -1405,12 +1519,18 @@ void DiaryMainWindow::onPublishDiary() {
 
     refreshAigcDiarySelector();
     onRefreshRecommend();
+    const QString targetDesc =
+        remoteReady_
+            ? (syncedToServer
+                   ? activeRemote()->config().baseUrl
+                   : QStringLiteral("%1（同步服务器失败：%2）")
+                         .arg(QString::fromStdString(storagePath_), syncError))
+            : QString::fromStdString(storagePath_);
     QMessageBox::information(this, "发布成功",
                              QString("日记 #%1 已通过 %2 无损压缩并保存到 %3！")
                                  .arg(newId)
                                  .arg(compressAlgoCombo_->currentText())
-                                 .arg(remoteReady_ ? remote_.config().baseUrl
-                                                   : QString::fromStdString(storagePath_)));
+                                 .arg(targetDesc));
 }
 
 void DiaryMainWindow::refreshAigcDiarySelector() {
