@@ -12,6 +12,7 @@
 
 #include "app_icons.h"
 #include "app_theme.h"
+#include "motion.h"
 #include "theme.h"
 
 namespace travel::ui {
@@ -641,15 +642,16 @@ aigc::ChatEndpointConfig AiChatWidget::currentConfig() const {
 }
 
 void AiChatWidget::onToggleSettingsDrawer() {
-    settingsDrawer_->setVisible(!settingsDrawer_->isVisible());
-    drawerToggleBtn_->setText(settingsDrawer_->isVisible() ? QStringLiteral("收起密钥面板")
-                                                           : QStringLiteral("⚙ 接口与密钥"));
+    const bool open = settingsDrawer_->isHidden();
+    motion::setExpanded(settingsDrawer_, open);
+    drawerToggleBtn_->setText(open ? QStringLiteral("收起密钥面板")
+                                   : QStringLiteral("⚙ 接口与密钥"));
 }
 
 void AiChatWidget::onTestConnection() {
     auto cfg = currentConfig();
     if (aigc::LlmClient::providerRequiresApiKey(cfg.provider) && cfg.apiKey.empty()) {
-        settingsDrawer_->setVisible(true);
+        motion::setExpanded(settingsDrawer_, true);
         drawerToggleBtn_->setText(QStringLiteral("收起密钥面板"));
         apiKeyInput_->setFocus();
     }
@@ -678,7 +680,7 @@ void AiChatWidget::onTestConnection() {
             "font-size:11.5px; font-weight:700;"));
         updateSideStatusCard();
     } else {
-        settingsDrawer_->setVisible(true);
+        motion::setExpanded(settingsDrawer_, true);
         drawerToggleBtn_->setText(QStringLiteral("收起密钥面板"));
         connStatusLabel_->setStyleSheet(QStringLiteral("color:#dc2626; font-weight:700; font-size:12px;"));
         connStatusLabel_->setText(QStringLiteral("✖ 连接失败：%1").arg(res.message));

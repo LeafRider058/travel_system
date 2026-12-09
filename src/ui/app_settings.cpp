@@ -19,6 +19,7 @@ constexpr const char* kSplashModeKey = "app/splash/mode";
 constexpr const char* kSplashShownAtKey = "app/splash/shownAt";
 constexpr const char* kUiScaleKey = "app/ui/scale";
 constexpr const char* kThemeModeKey = "app/ui/theme";
+constexpr const char* kMotionKey = "app/ui/motion";
 
 QString modeKey(AppSettings::SplashMode mode) {
     switch (mode) {
@@ -117,6 +118,21 @@ void AppSettings::resetStartupPreferences() {
     store.remove(QString::fromUtf8(kSplashShownAtKey));
     store.remove(QString::fromUtf8(kUiScaleKey));
     store.remove(QString::fromUtf8(kThemeModeKey));
+    store.remove(QString::fromUtf8(kMotionKey));
+    store.sync();
+}
+
+// ---------------------------------------------------------------------------
+// 外观：界面动效
+// ---------------------------------------------------------------------------
+bool AppSettings::motionEnabled() {
+    QSettings store(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    return store.value(QString::fromUtf8(kMotionKey), true).toBool();
+}
+
+void AppSettings::setMotionEnabled(bool on) {
+    QSettings store(QString::fromUtf8(kSettingsOrg), QString::fromUtf8(kSettingsApp));
+    store.setValue(QString::fromUtf8(kMotionKey), on);
     store.sync();
 }
 

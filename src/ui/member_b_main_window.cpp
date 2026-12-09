@@ -39,6 +39,7 @@
 #include "app_theme.h"
 #include "auth_page.h"
 #include "map_tiles.h"
+#include "motion.h"
 #include "nearby_map_widget.h"
 #include "user_session.h"
 #include "common/poi_types.h"
@@ -1041,6 +1042,8 @@ QWidget* MemberBMainWindow::createQueryTab() {
     autocompleteInput_->setPlaceholderText(QStringLiteral("输入前缀实时联想，如「西」「故」「黄」"));
     autoLayout->addWidget(autocompleteInput_);
     autocompleteList_ = new QListWidget();
+    // 逐字联想：结果要跟手，不做载入淡入
+    autocompleteList_->setProperty("noMotion", true);
     autocompleteList_->setMaximumHeight(130);
     autoLayout->addWidget(autocompleteList_);
     form->addRow(autoBox);
@@ -2234,8 +2237,10 @@ void MemberBMainWindow::onAuthRequested() {
     auto* page = new AuthPage(session_, &dialog);
     page->setSkipText(QStringLiteral("关闭"));
     layout->addWidget(page);
-    connect(page, &AuthPage::authenticated, &dialog, &QDialog::accept);
-    connect(page, &AuthPage::skipRequested, &dialog, &QDialog::reject);
+    connect(page, &AuthPage::authenticated, &dialog,
+            [&dialog]() { motion::closeDialog(&dialog, QDialog::Accepted); });
+    connect(page, &AuthPage::skipRequested, &dialog,
+            [&dialog]() { motion::closeDialog(&dialog, QDialog::Rejected); });
     dialog.exec();
     if (session_ != nullptr) userStatusLabel_->setText(
         session_->isLoggedIn() ? QStringLiteral("登录成功") : QStringLiteral("未登录 · 游客身份"));

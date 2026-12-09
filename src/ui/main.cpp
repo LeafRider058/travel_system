@@ -31,6 +31,7 @@
 #include "main_window.h"              // 路网导航与地图
 #include "member_b_main_window.h"     // 推荐 / 查询 / 周边 / 多用户
 #include "map_tiles.h"
+#include "motion.h"                   // 统一动效层（页面切换 / 弹窗 / 按钮反馈）
 #include "remote_store.h"             // 服务器存储配置（--server / 配置文件）
 #include "common/startup_trace.h"  // 启动链路分段计时（TRAVEL_TRACE_STARTUP=1 开启）
 #include "splash_screen.h"            // 开屏动画：AI 智算路网
@@ -163,6 +164,13 @@ int main(int argc, char** argv) {
     // 主题管理器按当前模式登记并换算（见 theme.h）。
     travel::ui::ThemeManager::instance().bootstrap();
     ts::startupMark("主题就绪（全局样式表折算完成）");
+
+    // 动效：读本机偏好后安装全局导演。截图 / 自动演示一律关闭——
+    // 否则验收截图可能拍到过渡中的半透明帧，结果不确定。
+    travel::ui::motion::install(&app);
+    if (parser.isSet(shotOption) || parser.isSet(demoOption)) {
+        travel::ui::motion::setEnabled(false);
+    }
 
     // 命令行 --theme 覆盖本机偏好：只影响本次运行，不写回设置
     // （否则验收脚本截一次图就把用户的偏好改了）。

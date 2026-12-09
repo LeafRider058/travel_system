@@ -28,6 +28,7 @@
 #include "aigc/llm_client.h"
 #include "app_theme.h"
 #include "core/compression.h"
+#include "motion.h"
 #include "services/user_service.h"
 #include "user_session.h"
 
@@ -614,7 +615,8 @@ QWidget* DiaryMainWindow::createCommunityTab() {
     advRow2->addWidget(ftBtn);
     advLayout->addLayout(advRow2);
 
-    connect(advToggleBtn_, &QPushButton::toggled, advSearchDrawer_, &QWidget::setVisible);
+    connect(advToggleBtn_, &QPushButton::toggled, advSearchDrawer_,
+            [this](bool on) { travel::ui::motion::setExpanded(advSearchDrawer_, on); });
     searchVBox->addWidget(advSearchDrawer_);
     layout->addWidget(searchCard);
 

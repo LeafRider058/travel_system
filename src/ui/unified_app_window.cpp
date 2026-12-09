@@ -18,6 +18,7 @@
 #include "app_theme.h"
 #include "main_window.h"
 #include "member_b_main_window.h"
+#include "motion.h"
 #include "personal_center_page.h"
 #include "services/user_service.h"
 #include "ui/diary_main_window.h"
@@ -303,15 +304,11 @@ QWidget* UnifiedAppWindow::createSidebar() {
         QPushButton[nav="true"]:hover {
             background: rgba(255, 255, 255, 0.07);
             color: #FFFFFF;
-            border-left: 3px solid rgba(255, 255, 255, 0.22);
         }
         QPushButton[nav="true"][active="true"] {
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                        stop:0 rgba(58, 108, 255, 0.34),
-                                        stop:1 rgba(58, 108, 255, 0.06));
+            background: transparent;
             color: #FFFFFF;
             font-weight: 700;
-            border-left: 3px solid #5B8CFF;
         }
     )"));
 
@@ -401,6 +398,13 @@ QWidget* UnifiedAppWindow::createSidebar() {
         connect(btn, &QPushButton::clicked, this, [this, i]() { switchToPage(i); });
         vbox2->addWidget(btn);
         navButtons_.append(btn);
+    }
+    // 选中高亮是一块独立的底板，切页时 260ms 滑到目标按钮下方
+    navIndicator_ = new motion::SlidingIndicator(navHost);
+    {
+        QList<QWidget*> targets;
+        for (QPushButton* b : navButtons_) targets.append(b);
+        navIndicator_->setTargets(targets);
     }
 
     vbox2->addStretch(1);
@@ -515,7 +519,7 @@ void UnifiedAppWindow::showAuthPage() {
     // 从主界面回去时按钮语义变成「返回」，启动时才是「先逛逛」
     authPage_->setSkipText(QStringLiteral("返回主界面"));
     authPage_->refresh();
-    rootStack_->setCurrentIndex(0);
+    motion::switchStack(rootStack_, 0, motion::Axis::Fade);
     authPage_->focusLogin();
 }
 
@@ -529,9 +533,17 @@ void UnifiedAppWindow::showRegisterTab() {
 
 bool UnifiedAppWindow::enterApp() {
     if (rootStack_ == nullptr) return false;
-    rootStack_->setCurrentIndex(1);
+    motion::switchStack(rootStack_, 1, motion::Axis::Fade);
     refreshAccountCard();
+    revealHomeOnce();
     return true;
+}
+
+void UnifiedAppWindow::revealHomeOnce() {
+    if (homeRevealed_ || stack_ == nullptr || stack_->currentIndex() != 0) return;
+    if (rootStack_ == nullptr || rootStack_->currentIndex() != 1 || !isVisible()) return;
+    homeRevealed_ = true;
+    motion::reveal(homeCards_, 40);
 }
 
 void UnifiedAppWindow::refreshAccountCard() {
@@ -570,6 +582,8 @@ QWidget* UnifiedAppWindow::createMetricCard(const QString& value,
         "QFrame#MetricCard:hover { border:1px solid #C9D8F3; }")
                             .arg(QString::fromUtf8(line::kHair)));
     applySoftShadow(card);
+    card->setProperty("hoverLift", true);
+    homeCards_.append(card);
 
     auto* layout = new QVBoxLayout(card);
     layout->setContentsMargins(18, 15, 18, 16);
@@ -620,6 +634,8 @@ QWidget* UnifiedAppWindow::createJourneyCard(const QString& stepBadge,
         "QFrame#JourneyCard:hover { border:1px solid #C9D8F3; }")
                             .arg(QString::fromUtf8(line::kHair)));
     applySoftShadow(card);
+    card->setProperty("hoverLift", true);
+    homeCards_.append(card);
 
     auto* layout = new QVBoxLayout(card);
     layout->setContentsMargins(20, 18, 20, 18);
@@ -678,6 +694,7 @@ QWidget* UnifiedAppWindow::createQuickSpotCard(const QString& name,
         "QPushButton#QuickSpotBtn:hover { background:#FBFDFF; border:1px solid #C4D5F4; }")
                            .arg(QString::fromUtf8(line::kHair)));
     applySoftShadow(btn);
+    homeCards_.append(btn);
 
     auto* vbox = new QVBoxLayout(btn);
     vbox->setContentsMargins(15, 11, 15, 11);
@@ -914,9 +931,10 @@ void UnifiedAppWindow::switchToPage(int index) {
     // 页面是懒创建的：切过去之前先把它（以及排在它前面、还没建出来的页）补上
     ensurePage(index);
     // 任何页面切换都意味着「在主界面里」，顺手把启动门收起来
-    if (rootStack_ != nullptr) rootStack_->setCurrentIndex(1);
-    stack_->setCurrentIndex(index);
+    if (rootStack_ != nullptr) motion::switchStack(rootStack_, 1, motion::Axis::Fade);
+    motion::switchStack(stack_, index, motion::Axis::Vertical);
     updateNavSelection(index);
+    revealHomeOnce();
 }
 
 void UnifiedAppWindow::showSettingsPage() {
@@ -930,6 +948,7 @@ void UnifiedAppWindow::updateNavSelection(int index) {
         navButtons_[i]->style()->unpolish(navButtons_[i]);
         navButtons_[i]->style()->polish(navButtons_[i]);
     }
+    if (navIndicator_ != nullptr) navIndicator_->setCurrent(index, true);
 }
 
 }  // namespace travel::ui

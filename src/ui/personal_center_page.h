@@ -147,6 +147,7 @@ private:
     QLabel* uiScaleStatus_ = nullptr;
     QComboBox* themeModeBox_ = nullptr;
     QLabel* themeHint_ = nullptr;
+    QCheckBox* motionCheck_ = nullptr;  // 界面动效开关（ToggleSwitch）
     QCheckBox* rememberCheck_ = nullptr;
     QLabel* rememberHint_ = nullptr;
     QLabel* rememberStatus_ = nullptr;

@@ -18,6 +18,9 @@ class DiaryMainWindow;
 class MemberBMainWindow;
 class PersonalCenterPage;
 class UserSession;
+namespace motion {
+class SlidingIndicator;
+}
 
 class UnifiedAppWindow : public QMainWindow {
     Q_OBJECT
@@ -87,6 +90,12 @@ private:
     QStackedWidget* rootStack_ = nullptr;
     AuthPage* authPage_ = nullptr;
     QList<QPushButton*> navButtons_;
+    // 侧栏选中高亮：在导航按钮之间滑动，而不是背景瞬切
+    motion::SlidingIndicator* navIndicator_ = nullptr;
+    // 首页卡片：第一次进入主界面时错峰淡入
+    QList<QWidget*> homeCards_;
+    bool homeRevealed_ = false;
+    void revealHomeOnce();
 
     QWidget* homePage_ = nullptr;
     MemberBMainWindow* recommendPage_ = nullptr;

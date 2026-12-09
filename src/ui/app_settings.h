@@ -80,6 +80,12 @@ public:
     static void setThemeMode(ThemeMode mode);
     static QString themeModeName(ThemeMode mode);  // 下拉框文案
 
+    // ---- 外观：界面动效 ----
+    // 页面切换 / 弹窗 / 按钮反馈 / 列表载入 / 面板展开的过渡动画（默认开启）。
+    // 关闭后所有动效退化为“直接到最终状态”，供低配机器 / 投影演示 / 前庭敏感用户使用。
+    static bool motionEnabled();
+    static void setMotionEnabled(bool on);
+
     // 恢复本页默认（开屏 = 仅首次启动 + 清掉已播标记，界面缩放 = 100%，
     // 主题 = 跟随系统）；不动账号与登录令牌
     static void resetStartupPreferences();

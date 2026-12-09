@@ -12,6 +12,7 @@
 
 #include "app_icons.h"
 #include "app_theme.h"
+#include "motion.h"
 #include "services/user_service.h"
 #include "user_session.h"
 
@@ -442,7 +443,7 @@ QPushButton* AuthPage::createPasswordEye(QLineEdit* passwordInput) {
 void AuthPage::switchTab(int index) {
     if (forms_ == nullptr) return;
     const int clamped = qBound(0, index, 1);
-    forms_->setCurrentIndex(clamped);
+    motion::switchStack(forms_, clamped, motion::Axis::Horizontal);
     loginTabBtn_->setChecked(clamped == 0);
     registerTabBtn_->setChecked(clamped == 1);
     clearLoginError();

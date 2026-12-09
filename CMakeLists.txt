@@ -170,6 +170,8 @@ if(TS_BUILD_GUI)
             src/ui/app_theme.h
             src/ui/theme.cpp
             src/ui/theme.h
+            src/ui/motion.cpp
+            src/ui/motion.h
             src/ui/app_icons.h
             src/ui/unified_app_window.cpp
             src/ui/unified_app_window.h

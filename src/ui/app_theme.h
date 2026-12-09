@@ -385,6 +385,13 @@ inline void styleChip(QLabel* label, const QString& fg, const QString& bg, bool 
 
 // ---------------------------------------------------------------------------
 // 全局样式表
+//
+// 统一规范（新增样式请只从这几档里取值）：
+//   间距  4 / 8 / 12 / 16 / 20 / 24 px（卡片内边距 16–20，卡片间距 14–18）
+//   圆角  7（胶囊/小块）/ 9（按钮、输入）/ 12（列表、菜单）/ 16（卡片）/ 18（Hero）
+//   字号  11.5（脚注）/ 12.5（次要）/ 13（正文）/ 15（分区标题）/ 21（页面标题）
+//   投影  applySoftShadow（列表项）→ applyCardShadow（卡片）→ Hero 专用（更深）
+//   动效  见 motion.h：200 / 260 / 320 ms，ease-out / ease-in-out
 // ---------------------------------------------------------------------------
 inline QString globalStyleSheet() {
     const QString downIcon = ensureChevronAsset(false);
@@ -473,6 +480,16 @@ inline QString globalStyleSheet() {
         QPushButton[role="secondary"]:pressed {
             background: #E2EAFF;
         }
+        QPushButton[role="secondary"]:checked {
+            background: %BRAND_SOFT%;
+            color: %BRAND_DEEP%;
+            border: 1px solid %BRAND%;
+        }
+        QPushButton[role="secondary"]:disabled {
+            background: %SUNKEN%;
+            color: %FAINT%;
+            border: 1px solid %HAIR%;
+        }
         QPushButton[role="accent"] {
             background: %MINT%;
         }
@@ -501,11 +518,18 @@ inline QString globalStyleSheet() {
             background: %BRAND_SOFT%;
             color: %BRAND_DEEP%;
         }
+        QPushButton[role="ghost"]:pressed {
+            background: #E2EAFF;
+            color: %BRAND_DEEP%;
+        }
         QPushButton[role="danger"] {
             background: %ROSE%;
         }
         QPushButton[role="danger"]:hover {
             background: #EF4444;
+        }
+        QPushButton[role="danger"]:pressed {
+            background: #B91C1C;
         }
 
         /* ---- 输入与选择 ---- */
@@ -521,10 +545,18 @@ inline QString globalStyleSheet() {
         QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {
             border: 1px solid #A9BCDA;
         }
+        /* 聚焦不加粗描边：1.5px 会把内容区挤掉半像素，文字在聚焦瞬间跳一下。
+           只换品牌色描边，尺寸不变，视觉上更稳。 */
         QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
         QTextEdit:focus, QPlainTextEdit:focus {
-            border: 1.5px solid %BRAND%;
+            border: 1px solid %BRAND%;
             background-color: %SURFACE%;
+        }
+        QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
+        QTextEdit:disabled, QPlainTextEdit:disabled {
+            background-color: %SUNKEN%;
+            color: %FAINT%;
+            border: 1px solid %HAIR%;
         }
         QComboBox {
             padding-right: 30px;
@@ -545,6 +577,14 @@ inline QString globalStyleSheet() {
             selection-color: %BRAND_DEEP%;
             padding: 5px;
             outline: none;
+        }
+        QComboBox QAbstractItemView::item {
+            min-height: 30px;
+            padding: 0px 10px;
+            border-radius: 7px;
+        }
+        QComboBox QAbstractItemView::item:hover {
+            background-color: %SUNKEN%;
         }
         QSpinBox, QDoubleSpinBox {
             padding-right: 26px;
@@ -674,6 +714,15 @@ inline QString globalStyleSheet() {
             background-color: %BRAND_SOFT%;
             color: %BRAND_DEEP%;
             font-weight: 600;
+        }
+        /* 列表行做成圆角“胶囊行”：悬停 / 选中的高亮块不贴边，层次更清楚；
+           表格保持直角，否则单元格之间会出现缺口。 */
+        QListWidget {
+            padding: 4px;
+        }
+        QListWidget::item {
+            border-radius: 8px;
+            margin: 1px 2px;
         }
         QHeaderView::section {
             background-color: %SUNKEN%;

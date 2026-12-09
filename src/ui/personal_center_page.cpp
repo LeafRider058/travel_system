@@ -40,6 +40,7 @@
 #include "app_icons.h"
 #include "app_settings.h"
 #include "app_theme.h"
+#include "motion.h"
 #include "services/user_service.h"
 #include "splash_screen.h"
 #include "storage/attraction_catalog.h"
@@ -567,7 +568,8 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
     connect(backBtn, &QPushButton::clicked, this, [this]() {
         if (stack_ == nullptr) return;
         const bool loggedIn = session_ != nullptr && session_->isLoggedIn();
-        stack_->setCurrentWidget(loggedIn ? loggedInPage_ : loggedOutPage_);
+        motion::switchStack(stack_, loggedIn ? loggedInPage_ : loggedOutPage_,
+                            motion::Axis::Horizontal);
     });
     head->addWidget(backBtn, 0, Qt::AlignVCenter);
 
@@ -656,6 +658,17 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
     themeHint_ = makeHint(QString());
     uiLayout->addWidget(themeHint_);
 
+    // 界面动效：即时生效，关闭后所有过渡退化为直接到最终状态
+    motionCheck_ = new motion::ToggleSwitch(
+        QStringLiteral("启用界面过渡动效（页面切换、弹窗、按钮反馈、面板展开）"), uiCard);
+    uiLayout->addWidget(motionCheck_);
+    uiLayout->addWidget(makeHint(
+        QStringLiteral("动效时长 200–320ms，只用于操作反馈；低配电脑或投影演示时可关闭。")));
+    connect(motionCheck_, &QCheckBox::toggled, this, [](bool on) {
+        AppSettings::setMotionEnabled(on);
+        motion::setEnabled(on);
+    });
+
     auto* scaleRow = new QHBoxLayout();
     scaleRow->setSpacing(10);
     auto* scaleLabel = new QLabel(QStringLiteral("界面缩放"), uiCard);
@@ -739,7 +752,7 @@ QWidget* PersonalCenterPage::buildSettingsPage() {
     auto* loginCard = new QGroupBox(QStringLiteral("登录与本机"), container);
     auto* loginLayout = new QVBoxLayout(loginCard);
     loginLayout->setSpacing(9);
-    rememberCheck_ = new QCheckBox(
+    rememberCheck_ = new motion::ToggleSwitch(
         QStringLiteral("在这台设备上记住登录状态（下次启动自动登录）"), loginCard);
     rememberCheck_->setCursor(Qt::PointingHandCursor);
     loginLayout->addWidget(rememberCheck_);
@@ -845,7 +858,7 @@ void PersonalCenterPage::refresh() {
 
 void PersonalCenterPage::showSettingsPage() {
     if (stack_ == nullptr || settingsPage_ == nullptr) return;
-    stack_->setCurrentWidget(settingsPage_);
+    motion::switchStack(stack_, settingsPage_, motion::Axis::Horizontal);
     refreshSettings();
 }
 
@@ -884,6 +897,10 @@ void PersonalCenterPage::refreshSettings() {
     }
 
     // ---- 界面缩放 ----
+    if (motionCheck_ != nullptr) {
+        const QSignalBlocker blocker(motionCheck_);
+        motionCheck_->setChecked(motion::enabled());
+    }
     if (uiScaleBox_ != nullptr) {
         const QSignalBlocker blocker(uiScaleBox_);
         const int index = uiScaleBox_->findData(static_cast<int>(AppSettings::uiScale()));
@@ -1333,6 +1350,7 @@ void PersonalCenterPage::onOpenDataDir() {
 
 void PersonalCenterPage::onResetSettings() {
     AppSettings::resetStartupPreferences();
+    motion::setEnabled(AppSettings::motionEnabled());  // 默认开启
     // 恢复默认要把主题也拉回浅色（resetStartupPreferences 已经把键删了，
     // themeMode() 此时读到的就是默认值）
     ThemeManager::instance().setMode(AppSettings::themeMode());

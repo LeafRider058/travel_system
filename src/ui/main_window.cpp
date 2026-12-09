@@ -39,6 +39,7 @@
 #include "app_theme.h"
 #include "map_road_extractor.h"
 #include "map_view.h"
+#include "motion.h"
 
 namespace {
 
@@ -455,7 +456,7 @@ void MainWindow::buildUi() {
     condLayout->addWidget(advToggle);
     condLayout->addWidget(advBody);
     connect(advToggle, &QToolButton::toggled, this, [advToggle, advBody](bool on) {
-        advBody->setVisible(on);
+        travel::ui::motion::setExpanded(advBody, on);
         advToggle->setText(on ? QStringLiteral("▾ 算法与性能测试（默认不用动）")
                               : QStringLiteral("▸ 算法与性能测试（默认不用动）"));
     });
@@ -512,7 +513,7 @@ void MainWindow::buildUi() {
     auto* pickBox = new QGroupBox(QStringLiteral("园区热门地点（选中后加入路线）"), panel);
     auto* pickLayout = new QVBoxLayout(pickBox);
     auto* pickTop = new QHBoxLayout();
-    labelCheck_ = new QCheckBox(QStringLiteral("显示设施标签"), pickBox);
+    labelCheck_ = new travel::ui::motion::ToggleSwitch(QStringLiteral("显示设施标签"), pickBox);
     labelCheck_->setChecked(false);
     auto* poiBtn = new QPushButton(QStringLiteral("+ 加入路线"), pickBox);
     poiBtn->setProperty("role", QStringLiteral("secondary"));
@@ -567,7 +568,7 @@ void MainWindow::buildUi() {
     legendBar->addWidget(layerSatBtn_);
     legendBar->addWidget(layerVecBtn_);
 
-    roadOverlayCheck_ = new QCheckBox(QStringLiteral("叠加路网"), mapCard);
+    roadOverlayCheck_ = new travel::ui::motion::ToggleSwitch(QStringLiteral("叠加路网"), mapCard);
     roadOverlayCheck_->setChecked(true);
     legendBar->addWidget(roadOverlayCheck_);
 
@@ -1603,7 +1604,7 @@ void MainWindow::refreshStepsList(const ts::ArrayList<ts::NodeId>& path,
 
 void MainWindow::setStepsExpanded(bool expanded) {
     if (stepsList_ == nullptr) return;
-    stepsList_->setVisible(expanded);
+    travel::ui::motion::setExpanded(stepsList_, expanded);
     if (stepsToggle_ != nullptr) {
         const QString base = stepsToggle_->property("collapsedText").toString();
         stepsToggle_->setText(expanded ? QStringLiteral("▾ 收起分步路段") : base);
