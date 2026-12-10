@@ -230,7 +230,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         const QRgb* scan = reinterpret_cast<const QRgb*>(roadOnlyImage.constScanLine(y));
         for (int x = 0; x < W; ++x) {
             const QRgb px = scan[x];
-            if (qAlpha(px) >= 40) {
+            // 放宽至 alpha >= 22，完整抓取校园内部与景区深处的浅色抗锯齿细步道
+            if (qAlpha(px) >= 22) {
                 rawMask[static_cast<size_t>(y) * W + x] = 1;
                 const int r = qRed(px), g = qGreen(px), b = qBlue(px);
                 // 高德主干道呈明显暖黄/橙色调
@@ -746,9 +747,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         }
     }
 
-    // 6.4 邻近路网分量短距缝合（解决桥梁/大门/索道站/地名遮挡导致大片真实路网被切分的问题）
+    // 6.4 邻近路网分量短距缝合（解决桥梁/大门/广场/索道站/地名遮挡导致大片真实路网被切分的问题）
     {
-        constexpr double kMaxComponentBridgePx = 32.0;
+        constexpr double kMaxComponentBridgePx = 52.0;
         Dsu dsu(nodes.size());
         std::vector<double> nodeEdgeLen(nodes.size(), 0.0);
         for (const auto& e : edges) {
@@ -835,7 +836,7 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                     liveEdge = ei;
                 }
                 if (liveDeg == 1 && liveEdge >= 0 &&
-                    edges[static_cast<size_t>(liveEdge)].distMeters < 4.5) {
+                    edges[static_cast<size_t>(liveEdge)].distMeters < 3.0) {
                     dead[static_cast<size_t>(liveEdge)] = 1;
                     pruned = true;
                 }
@@ -914,8 +915,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         const int cid = comp[i];
         if (cid < 0) continue;
         const bool keep = (cid == bestCompId) ||
-                          (compSizeList[static_cast<size_t>(cid)] >= 5) ||
-                          (compLenPxList[static_cast<size_t>(cid)] >= 45.0);
+                          (compSizeList[static_cast<size_t>(cid)] >= 3) ||
+                          (compLenPxList[static_cast<size_t>(cid)] >= 24.0);
         if (!keep) continue;
         const double gx = nodeExact[i].x() * metersPerPx;
         const double gy = -nodeExact[i].y() * metersPerPx;
@@ -987,8 +988,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     for (int oldId : hubs) {
         if (poiCount >= 14) break;
         const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
-        if (pt.x < 35 || pt.x > W - 35 || pt.y < 35 || pt.y > H - 35) continue;
-        if (!farEnough(pt, 105.0)) continue;
+        if (pt.x < 30 || pt.x > W - 30 || pt.y < 30 || pt.y > H - 30) continue;
+        if (!farEnough(pt, 92.0)) continue;
         placed.push_back(pt);
         const int gid = oldToNew[static_cast<size_t>(oldId)];
         const std::string name = isCampus ? kCampusPois[poiCount % 14] : kScenicPois[poiCount % 14];
@@ -1010,10 +1011,10 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
 
     int facCount = 0;
     for (int oldId : hubs) {
-        if (facCount >= 8) break;
+        if (facCount >= 12) break;
         const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
-        if (pt.x < 28 || pt.x > W - 28 || pt.y < 28 || pt.y > H - 28) continue;
-        if (!farEnough(pt, 72.0)) continue;
+        if (pt.x < 24 || pt.x > W - 24 || pt.y < 24 || pt.y > H - 24) continue;
+        if (!farEnough(pt, 64.0)) continue;
         placed.push_back(pt);
         const int gid = oldToNew[static_cast<size_t>(oldId)];
         const std::string name = std::string(kFacilities[facCount % 8]) + "#" + std::to_string(facCount + 1);

@@ -30,10 +30,11 @@ void latLonToFracTileXY(double lat, double lon, int zoom, double& fx, double& fy
 // 指定层级下 1 像素代表多少米（墨卡托，按纬度收缩）
 double metersPerPixel(double gcjLat, int zoom);
 
-// 高德瓦片 URL：平面矢量图 / 卫星影像 / 卫星标注层 / 路网提取层
+// 高德瓦片 URL：平面矢量图 / 卫星影像 / 卫星标注层 / 纯地名标注层 / 路网提取层
 QString amapVectorTileUrl(int x, int y, int z, int serverIdx);
 QString amapSatelliteTileUrl(int x, int y, int z, int serverIdx);
 QString amapLabelTileUrl(int x, int y, int z, int serverIdx);
+QString amapPoiLabelTileUrl(int x, int y, int z, int serverIdx);
 QString amapRoadTileUrl(int x, int y, int z, int serverIdx);
 
 // 自建服务器瓦片代理 URL（配置了服务器时优先走 http://<server>/api/tiles/<layer>/<z>/<x>/<y>.png，

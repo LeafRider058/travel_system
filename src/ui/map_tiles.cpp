@@ -98,6 +98,14 @@ QString amapLabelTileUrl(int x, int y, int z, int serverIdx) {
         .arg(z);
 }
 
+QString amapPoiLabelTileUrl(int x, int y, int z, int serverIdx) {
+    return QStringLiteral("https://webst0%1.is.autonavi.com/appmaptile?style=8&ltype=4&x=%2&y=%3&z=%4")
+        .arg(serverIdx)
+        .arg(x)
+        .arg(y)
+        .arg(z);
+}
+
 QString amapRoadTileUrl(int x, int y, int z, int serverIdx) {
     return QStringLiteral("https://webst0%1.is.autonavi.com/appmaptile?style=8&ltype=2&x=%2&y=%3&z=%4")
         .arg(serverIdx)
