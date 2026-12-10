@@ -340,6 +340,14 @@ bool CommunityHubPage::ensureOnline(travel::net::RemoteStore** outStore, QString
 }
 
 void CommunityHubPage::refreshAll() {
+    travel::net::RemoteStore* store = nullptr;
+    if (ensureOnline(&store)) {
+        travel::net::SyncVersionInfo ver;
+        if (store->fetchSyncVersion(&ver)) {
+            lastUsersRev_ = ver.usersRev;
+            lastMessagesRev_ = ver.messagesRev;
+        }
+    }
     refreshServerInfo();
     refreshTravelers(false);
     refreshConversations(false);
@@ -352,17 +360,20 @@ void CommunityHubPage::refreshServerInfo() {
         lanShareLabel_->setText(QStringLiteral("点击右侧「⚙ 切换服务器」可连接本机、局域网主机或云服务器，实现多端用户互通"));
         return;
     }
-    serverPill_->setText(QStringLiteral("● 在线互通 · %1").arg(store->config().baseUrl));
-    travel::net::ServerInfo info;
-    if (store->fetchServerInfo(&info) && !info.lanUrls.isEmpty()) {
-        lanShareLabel_->setText(
-            QStringLiteral("局域网多机互通地址：%1 · Web 社区：%1/community（其他电脑填此地址即可实时互联）")
-                .arg(info.lanUrls.first()));
-    } else {
-        lanShareLabel_->setText(
-            QStringLiteral("已接入共享平台：%1 · Web 社区：%1/community · 所有注册用户与评论实时同步")
-                .arg(store->config().baseUrl));
+    const QString baseUrl = store->config().baseUrl;
+    serverPill_->setText(QStringLiteral("● 在线互通 · %1").arg(baseUrl));
+    if (LocalBackend::isLoopbackUrl(baseUrl)) {
+        travel::net::ServerInfo info;
+        if (store->fetchServerInfo(&info) && !info.lanUrls.isEmpty()) {
+            lanShareLabel_->setText(
+                QStringLiteral("本机托管 · 局域网互通地址：%1 · Web 社区：%1/community")
+                    .arg(info.lanUrls.first()));
+            return;
+        }
     }
+    lanShareLabel_->setText(
+        QStringLiteral("云端共享平台：%1 · Web 社区：%1/community（所有端注册、评论与私信实时同步）")
+            .arg(baseUrl));
 }
 
 void CommunityHubPage::refreshTravelers(bool interactive) {

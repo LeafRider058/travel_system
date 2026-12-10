@@ -1,29 +1,27 @@
 ### 相关的Issue
 
-彻底重构并分离用户端与管理员端的登录入口、桌面端工作台与 Web 端边界，解决双端界面混杂问题。
+在云端服务器 `http://47.93.87.66:8710` 升级至 v2.1 后，将客户端默认配置切回公网云端实现全员自动实时互通，并修复云端实景联调中发现的登录分流、公网地址展示与懒加载重入错位问题。
 
 ### 原因（目的、解决的问题等）
 
-1. 让普通用户从登录到使用全程处于纯粹、无后台干扰的 **用户端（`智游 · TravelAI`）**；
-2. 让管理员通过专属认证入口直达专注的 **管理员工作台（`智游 · Admin`）**，不再与用户端侧栏和旧个人中心管理表混杂，同时支持带紫色顶部返回横幅的「预览用户端视图」一键切换。
+1. 让所有拉取仓库的电脑默认直连同一台云端服务器 `http://47.93.87.66:8710`，任意端注册新用户、发评论、发私信或管理员删评/封禁均在 2.5~3 秒内全员实时同步；
+2. 消除云端首次刷新前 3 秒版本号盲窗，并根治联网嵌套 `QEventLoop` 引发的页面懒加载重入错位。
 
 ### 描述（做了什么，变更了什么）
 
-1. **登录门三分流（`src/ui/auth_page.{h,cpp}`、`src/ui/main.cpp`）**：
-   - 将登录页切换条升级为 **`👤 用户登录` / `✨ 注册账号` / `🛡 管理员入口`**（支持 `--auth=admin` 直达）；
-   - 普通用户登录表单移除 Web 管理后台链接，只保留演示账号填充与服务器切换；
-   - 新增紫色主题管理员专属认证表单，校验必须为管理员角色（普通用户尝试会被立即拒绝并引导切回用户登录），并发射独立 `adminAuthenticated()` 信号；内置「🌐 在浏览器打开独立 Web 管理后台 (`/admin`)」。
-2. **桌面端双工作台隔离（`src/ui/unified_app_window.{h,cpp}`、`src/ui/admin_console_page.{h,cpp}`）**：
-   - 侧栏重构为双层导航堆栈 `sidebarNavStack_`：用户模式只显示 7 个旅友功能（彻底去掉用户端侧栏里的管理入口）；管理员登录后自动切换为专属 **管理员工作台**（品牌头变为 `智游 · Admin`，紫色 `🛡 管理员工作台 · ADMIN` 徽章 + 4 大治理模块直达按钮 + `👁 预览用户端视图` / `🌐 打开 Web 管理后台` / `🚪 退出管理员模式`）；
-   - 新增顶部深紫色 `adminPreviewBanner_`：仅在管理员点击「预览用户端视图」时显示，提供「🛡 返回管理员控制台 →」一键回归按钮，普通用户完全不可见；
-   - 修复 `UnifiedAppWindow` 构造顺序及 `switchToPage()` 状态一致性，保证任意方式切页与启动自动登录时侧栏、标题与工作模式始终同步。
-3. **移除个人中心旧管理表 & Web 双端解耦（`src/ui/personal_center_page.cpp`、`server/web/{community,admin,index}.html`、`docs/18_admin_console.md`）**：
-   - 隐藏个人中心遗留的「用户管理」旧表，让个人中心专注于用户资料、兴趣画像、收藏足迹与本机设置；
-   - Web 旅友社区 `/community` 顶栏移除「🛡 管理后台」改为「🏠 官网」；Web 后台 `/admin` 侧栏新增「👁 用户社区」新标签页预览链接；官网 `/` 明确标注「👤 Web 用户端」与「🛡 Web 管理员端」。
+1. **默认配置切回云端 v2.1 平台（`config/server.json`、`docs/18_admin_console.md`）**：
+   - 将 `baseUrl` 切回 `http://47.93.87.66:8710`、`enabled: true`、`timeoutMs: 8000`。
+2. **修复登录页分流与普通演示账号选择（`src/ui/auth_page.cpp`）**：
+   - `👤 用户登录` 固定进入用户端（管理员通过该页登录仍可通过顶部紫色条一键回控制台），`🛡 管理员入口` 专属直达管理员工作台；
+   - 「填入演示账号」优先选用普通用户账号（`chenmo / demo1234`），兼容云端历史管理员 `xiaoyu`。
+3. **修复云端地址展示与同步锚定（`src/ui/community_hub_page.cpp`、`src/ui/admin_console_page.cpp`）**：
+   - 连接公网服务器时展示真实公网地址 `http://47.93.87.66:8710/community`，仅在连接本机环回地址时展示局域网 IP；
+   - `AdminConsolePage::refreshAll()` 与 `CommunityHubPage::refreshAll()` 启动时立即拉取并锚定 `/api/sync/version`，消除刚打开页面后首轮 3 秒漏刷窗口。
+4. **根治懒加载重入与 `QStackedWidget` 页序错位（`src/ui/unified_app_window.{h,cpp}`）**：
+   - 新增 `pageCreating_` 构造重入锁（预热定时器检测构造中自动顺延），并改为通过 `pageWidget(index)` + `stack_->indexOf(target)` 精确切页，彻底避免联网嵌套 `QEventLoop` 导致页面索引偏移。
 
 ### 测试用例（新增、改动、可能影响的功能）
 
-1. `cmake --build build --parallel` 全目标零错误零警告编译通过；
-2. `ctest --test-dir build --output-on-failure` **7/7 (100% PASS)**；
-3. `tests/test_admin_backend.py` **10/10 PASS**；
-4. 实景抓取并逐张核验 6 张桌面端截图（用户登录页、管理员登录页、管理员独立工作台、纯净用户端工作台、纯净个人中心、管理员预览用户端顶部返回横幅），双端边界与视觉状态全部准确。
+1. `cmake --build build --parallel` 零错误零警告；`ctest --test-dir build --output-on-failure` **7/7 (100% PASS)**；
+2. `tests/test_admin_backend.py` **10/10 PASS**；
+3. 直连线上云端 `http://47.93.87.66:8710` 实景截图验证通过：管理员工作台（`admin` UID #27，15 用户 / 30 游记 / 65 评论 / 8 违禁词）与用户端旅友广场（`chenmo` UID #2，公网地址与全站旅友名录正确渲染）。

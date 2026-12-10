@@ -91,6 +91,8 @@ private:
     // 其余四个等真正切过去再建。实测这四页占启动路径约 500 ms，
     // 而用户在第一屏完全看不到它们。
     QWidget* ensurePage(int index);
+    QWidget* pageWidget(int index) const;
+    bool anyPageCreating() const;
     void createPage(int index);
     // 首帧稳定后按顺序把其余页预热出来：既不让它们拖慢启动，
     // 也避免用户第一次点「日记 / 对话」时撞上一整段构造停顿。
@@ -129,8 +131,9 @@ private:
     AdminConsolePage* adminPage_ = nullptr;
 
     // 页面总数固定为 8（0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 对话 / 5 个人中心 / 6 旅友广场 / 7 管理后台），
-    // 索引就是 QStackedWidget 的插入顺序。
+    // 通过 pageWidget(index) + stack_->indexOf(...) 精确映射，不依赖插入顺序。
     static constexpr int kPageCount = 8;
+    bool pageCreating_[kPageCount] = {};
 };
 
 }  // namespace travel::ui

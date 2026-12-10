@@ -400,11 +400,24 @@ QWidget* AuthPage::createLoginForm() {
     connect(loginBtn_, &QPushButton::clicked, this, &AuthPage::doLogin);
 
     connect(fillDemoBtn, &QPushButton::clicked, this, [this]() {
-        if (session_ == nullptr || session_->service()->findByName("xiaoyu") == nullptr) {
-            showLoginError(QStringLiteral("演示账号 xiaoyu 不在当前用户表中"), nullptr);
+        if (session_ == nullptr) return;
+        // 优先选用普通用户演示账号（云端库中 xiaoyu 为历史管理员，chenmo 在云端与本地均为普通用户）
+        QString demoName;
+        for (const char* cand : {"chenmo", "linxi", "xiaoyu"}) {
+            const ts::UserRecord* u = session_->service()->findByName(cand);
+            if (u != nullptr && u->role != ts::UserRole::kAdmin) {
+                demoName = QString::fromLatin1(cand);
+                break;
+            }
+        }
+        if (demoName.isEmpty() && session_->service()->findByName("xiaoyu") != nullptr) {
+            demoName = QStringLiteral("xiaoyu");
+        }
+        if (demoName.isEmpty()) {
+            showLoginError(QStringLiteral("当前用户表中未找到演示账号"), nullptr);
             return;
         }
-        loginNameInput_->setText(QStringLiteral("xiaoyu"));
+        loginNameInput_->setText(demoName);
         loginPasswordInput_->setText(QStringLiteral("demo1234"));
         clearLoginError();
         loginPasswordInput_->setFocus();
@@ -636,11 +649,11 @@ void AuthPage::refresh() {
         remoteNote_->setVisible(true);
         if (remote && session_->remoteStore() != nullptr) {
             remoteNote_->setText(
-                QStringLiteral("🌐 互通平台在线：%1（用户端演示：xiaoyu / demo1234）")
+                QStringLiteral("🌐 云端互通在线：%1（普通演示：chenmo / demo1234）")
                     .arg(session_->remoteStore()->config().baseUrl));
         } else {
             remoteNote_->setText(
-                QStringLiteral("当前本地模式（演示：xiaoyu / demo1234；管理员入口验证时将自动拉起本地后端）"));
+                QStringLiteral("当前本地模式（演示：chenmo / demo1234；管理员入口验证时将自动拉起后端）"));
         }
     }
 }
@@ -791,11 +804,9 @@ void AuthPage::doLogin() {
         session_->forgetUserName();
     }
     updateIdentityBanner();
-    if (session_->isAdmin()) {
-        emit adminAuthenticated();
-    } else {
-        emit authenticated();
-    }
+    // 「👤 用户登录」页签始终进入用户端视图（若该账号同时拥有管理员身份，用户端顶部会显示
+    // 紫色返回条一键切入管理控制台）；直达独立管理员工作台统一走「🛡 管理员入口」。
+    emit authenticated();
 }
 
 void AuthPage::doAdminLogin() {
@@ -896,6 +907,14 @@ void AuthPage::doRegister() {
 
 bool AuthPage::loginWith(const QString& name, const QString& password, bool remember) {
     if (loginNameInput_ == nullptr || loginPasswordInput_ == nullptr) return false;
+    const bool asAdmin = (name.trimmed().compare(QStringLiteral("admin"), Qt::CaseInsensitive) == 0);
+    if (asAdmin && adminNameInput_ != nullptr && adminPasswordInput_ != nullptr) {
+        showAdminTab();
+        adminNameInput_->setText(name);
+        adminPasswordInput_->setText(password);
+        doAdminLogin();
+        return isLoggedIn();
+    }
     showLoginTab();
     const bool priorOptIn = session_ != nullptr ? session_->rememberAccountOptIn() : true;
     if (rememberNameCheck_ != nullptr) rememberNameCheck_->setChecked(remember);

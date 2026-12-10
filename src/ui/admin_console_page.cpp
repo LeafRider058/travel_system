@@ -802,6 +802,14 @@ void AdminConsolePage::refreshAll() {
                             .arg(store->config().baseUrl));
     serverStatusPill_->setText(QStringLiteral("● 在线 · %1").arg(store->config().baseUrl));
 
+    travel::net::SyncVersionInfo ver;
+    if (store->fetchSyncVersion(&ver)) {
+        lastUsersRev_ = ver.usersRev;
+        lastCommentsRev_ = ver.commentsRev;
+        lastDiariesRev_ = ver.diariesRev;
+        lastWordsRev_ = ver.bannedWordsRev;
+    }
+
     refreshDashboard();
     refreshUsers();
     refreshComments();

@@ -208,8 +208,36 @@ void UnifiedAppWindow::setupUi() {
 // ---------------------------------------------------------------------------
 // 页面按需创建
 // ---------------------------------------------------------------------------
+QWidget* UnifiedAppWindow::pageWidget(int index) const {
+    switch (index) {
+        case 0: return homePage_;
+        case 1: return recommendPage_;
+        case 2: return routePage_;
+        case 3: return diaryPage_;
+        case 4: return aiChatPage_;
+        case 5: return personalPage_;
+        case 6: return communityPage_;
+        case 7: return adminPage_;
+        default: return nullptr;
+    }
+}
+
+bool UnifiedAppWindow::anyPageCreating() const {
+    for (int i = 0; i < kPageCount; ++i) {
+        if (pageCreating_[i]) return true;
+    }
+    return false;
+}
+
 void UnifiedAppWindow::createPage(int index) {
     if (stack_ == nullptr || index < 0 || index >= kPageCount) return;
+    if (pageWidget(index) != nullptr || pageCreating_[index]) return;
+
+    struct Guard {
+        bool& flag;
+        explicit Guard(bool& f) : flag(f) { flag = true; }
+        ~Guard() { flag = false; }
+    } guard(pageCreating_[index]);
 
     switch (index) {
         case 0:
@@ -344,6 +372,12 @@ void UnifiedAppWindow::warmUpLazyPages(int next) {
         ts::StartupTrace::instance().dumpStage("warm-up");
         return;
     }
+    // 若某个页面正在构造中（例如 DiaryMainWindow 构造期间联网触发了嵌套 QEventLoop），
+    // 绝不并发重入 createPage，延后片刻再继续预热，彻底杜绝重复创建与页序错位。
+    if (anyPageCreating()) {
+        QTimer::singleShot(120, this, [this, next]() { warmUpLazyPages(next); });
+        return;
+    }
     ensurePage(next);
     // next 页及其之前若已存在，ensurePage 是幂等的（各分支都有空指针守卫）
     ts::startupMark(std::string("预热：") + kPageNames[next] + " 就绪");
@@ -354,12 +388,8 @@ void UnifiedAppWindow::warmUpLazyPages(int next) {
 
 QWidget* UnifiedAppWindow::ensurePage(int index) {
     if (stack_ == nullptr || index < 0 || index >= kPageCount) return nullptr;
-    // 必须从 0 补到 index：QStackedWidget 的索引就是插入顺序，
-    // 跳过中间某一页会让后面的页面整体前移，切页就切错了。
-    for (int i = 0; i <= index; ++i) {
-        createPage(i);
-    }
-    return index < stack_->count() ? stack_->widget(index) : nullptr;
+    createPage(index);
+    return pageWidget(index);
 }
 
 QWidget* UnifiedAppWindow::createSidebar() {
@@ -737,17 +767,18 @@ void UnifiedAppWindow::setAdminWorkspaceMode(bool adminMode) {
     adminModeActive_ = nextMode;
     updateWorkspaceChrome();
     if (adminModeActive_) {
-        ensurePage(7);
-        if (adminPage_ != nullptr && (changed || stack_ == nullptr || stack_->currentIndex() != 7)) {
+        QWidget* target = ensurePage(7);
+        const int stackIdx = (stack_ != nullptr && target != nullptr) ? stack_->indexOf(target) : -1;
+        if (adminPage_ != nullptr && (changed || stack_ == nullptr || stack_->currentWidget() != target)) {
             adminPage_->refreshAll();
         }
         if (rootStack_ != nullptr) motion::switchStack(rootStack_, 1, motion::Axis::Fade);
-        if (stack_ != nullptr && stack_->currentIndex() != 7) {
-            motion::switchStack(stack_, 7, motion::Axis::Vertical);
+        if (stack_ != nullptr && stackIdx >= 0 && stack_->currentWidget() != target) {
+            motion::switchStack(stack_, stackIdx, motion::Axis::Vertical);
             if (adminPage_ != nullptr) adminPage_->switchSubTab(0);
             updateAdminNavSelection(0);
         }
-    } else if (stack_ != nullptr && stack_->currentIndex() == 7) {
+    } else if (stack_ != nullptr && adminPage_ != nullptr && stack_->currentWidget() == adminPage_) {
         switchToPage(0);
     }
 }
@@ -788,7 +819,10 @@ bool UnifiedAppWindow::enterApp() {
 }
 
 void UnifiedAppWindow::revealHomeOnce() {
-    if (homeRevealed_ || stack_ == nullptr || stack_->currentIndex() != 0) return;
+    if (homeRevealed_ || stack_ == nullptr || homePage_ == nullptr ||
+        stack_->currentWidget() != homePage_) {
+        return;
+    }
     if (rootStack_ == nullptr || rootStack_->currentIndex() != 1 || !isVisible()) return;
     homeRevealed_ = true;
     motion::reveal(homeCards_, 40);
@@ -820,7 +854,8 @@ void UnifiedAppWindow::refreshAccountCard() {
     if (!isAdmin && adminModeActive_) {
         adminModeActive_ = false;
     }
-    if (!isAdmin && stack_ != nullptr && stack_->currentIndex() == 7) {
+    if (!isAdmin && stack_ != nullptr && adminPage_ != nullptr &&
+        stack_->currentWidget() == adminPage_) {
         switchToPage(0);
     }
     updateWorkspaceChrome();
@@ -1193,16 +1228,19 @@ void UnifiedAppWindow::switchToPage(int index) {
         adminModeActive_ = false;
         updateWorkspaceChrome();
     }
-    // 页面是懒创建的：切过去之前先把它（以及排在它前面、还没建出来的页）补上
-    ensurePage(index);
+    // 页面按需创建，并通过 QStackedWidget::indexOf(target) 精确切换，不受创建顺序影响
+    QWidget* target = ensurePage(index);
+    if (target == nullptr) return;
     if (index == 3 && diaryPage_ != nullptr) {
         diaryPage_->reloadDiaries();
     } else if (index == 6 && communityPage_ != nullptr) {
         communityPage_->refreshAll();
     }
+    const int stackIdx = stack_->indexOf(target);
+    if (stackIdx < 0) return;
     // 任何页面切换都意味着「在主界面里」，顺手把启动门收起来
     if (rootStack_ != nullptr) motion::switchStack(rootStack_, 1, motion::Axis::Fade);
-    motion::switchStack(stack_, index, motion::Axis::Vertical);
+    motion::switchStack(stack_, stackIdx, motion::Axis::Vertical);
     updateNavSelection(index);
     revealHomeOnce();
 }
