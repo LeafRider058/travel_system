@@ -499,7 +499,7 @@ ctest --test-dir build --output-on-failure   # run all seven CTest targets
 | `ts_tests` | directed graph / shortest path / A\* / ALT bounds / layered graph / three TSP algorithms / permission model | **149 passed, 0 failed** |
 | `test_member_b` | Trie / inverted index / hash / three Top-K algorithms / nearby / multi-user / attraction import | **3,282 passed, 0 failed** |
 | `test_member_c` | hash table, skip list, KMP / BMH / AC, Huffman / LZ77, diary service end to end | 5 groups PASS + 10 benchmarks |
-| `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation, stitch-origin alignment | **75 passed, 0 failed** |
+| `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation, stitch-origin alignment, long edges crossing tiles, network extraction (closed loops / dashed-trail bridging / patch stitching / hairpin bends), unique scenic coordinates | **100 passed, 0 failed** |
 | `ts_theme_tests` | Semantic colour mapping for both themes, idempotency guard, round-trip stability | **all passed** |
 | `test_llm_api` | request/response protocol for 17 LLM providers; SSE delta parsing for all three shapes, stream/non-stream request parity, reply cache with failures never cached, retryable-status rules | **17 groups PASS** |
 | `test_tile_cache` | tile cache LRU eviction: no pruning under cap, prune to 70% over cap, never prune all, oldest first, newest kept (in a `QTemporaryDir` sandbox) | **8 passed** |

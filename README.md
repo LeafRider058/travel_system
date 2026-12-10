@@ -494,7 +494,7 @@ ctest --test-dir build --output-on-failure   # 一次跑完 7 个 CTest 目标
 | `ts_tests` | 有向图 / 最短路 / A\* / ALT 下界 / 分层图 / TSP 三算法 / 权限模型 | **149 passed, 0 failed** |
 | `test_member_b` | Trie / 倒排 / 哈希 / Top-K 三算法 / 周边查询 / 多用户 / 真实景点导入 | **3 282 项通过，0 失败** |
 | `test_member_c` | 哈希表、跳表、KMP / BMH / AC、Huffman / LZ77、日记服务端到端 | 5 组 PASS + 10 项基准 |
-| `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效、拼图原点对齐 | **75 项通过，0 失败** |
+| `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效、拼图原点对齐、跨瓦片长边道路、路网提取（闭合环路 / 虚线步道桥接 / 片区缝合 / 盘山急弯）、景区坐标唯一性 | **100 项通过，0 失败** |
 | `ts_theme_tests` | 双主题语义颜色换算、幂等守卫、切换往返稳定性 | **all passed** |
 | `test_llm_api` | 17 家大模型提供商的鉴权、请求体与响应解析；三家 SSE 增量解析、流式/非流式请求体一致性、回复缓存与失败不缓存、可重试状态判定 | **17 组 PASS** |
 | `test_tile_cache` | 瓦片缓存 LRU 淘汰：上限内不删、超限删到 70%、不删光、最旧先删、最新保留（`QTemporaryDir` 沙箱，不碰真实缓存） | **8 项通过** |
