@@ -718,9 +718,21 @@ bool RemoteStore::reactComment(int diaryId, int commentId, int kind, int* outLik
     }
     if (status != 200) {
         if (error != nullptr) {
-            *error = (status == 401)
-                         ? QStringLiteral("点赞需要先登录服务器账号")
-                         : QStringLiteral("点赞失败（HTTP %1）").arg(status);
+            if (status == 401) {
+                *error = QStringLiteral("点赞需要先登录服务器账号");
+            } else if (status == 404) {
+                // 404 有两种来源，必须把服务端原话透出来才分得清：
+                //   旧版 server.py 根本没有这个路由 → "未知接口：POST /api/diaries/..."；
+                //   新版但评论 id 对不上           → "评论不存在"。
+                // 自己编一句「可能是版本问题」只会把排查方向带偏。
+                const QString serverMsg =
+                    QJsonDocument::fromJson(body).object().value("error").toString();
+                *error = serverMsg.isEmpty()
+                             ? QStringLiteral("服务器上没有这条评论（HTTP 404）")
+                             : QStringLiteral("服务器拒绝：%1").arg(serverMsg);
+            } else {
+                *error = QStringLiteral("点赞失败（HTTP %1）").arg(status);
+            }
         }
         return false;
     }

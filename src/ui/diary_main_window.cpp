@@ -1,4 +1,5 @@
 #include "ui/diary_main_window.h"
+#include "ui/comment_action.h"
 
 #include "theme.h"
 
@@ -103,18 +104,18 @@ QString DiaryMainWindow::buildCommentsHtml(const DiaryEntry& entry) const {
                             .arg(QString::fromStdString(c.content).toHtmlEscaped())
                             .arg(QStringLiteral("<span style='font-size:0;'> </span>"));
 
-        // 操作行：赞 / 踩 / 回复
-        QString actions = commentPill(QStringLiteral("react:like:%1").arg(c.id),
+        // 操作行：赞 / 踩 / 回复（href 由 comment_action.h 生成，别在这里手写格式）
+        QString actions = commentPill(commentHref(CommentAction::Like, c.id),
                                       QStringLiteral("👍 %1").arg(c.likes), mine == 1,
                                       "#dbeafe", "#1d4ed8");
         actions += QStringLiteral("&nbsp;");
-        actions += commentPill(QStringLiteral("react:dislike:%1").arg(c.id),
+        actions += commentPill(commentHref(CommentAction::Dislike, c.id),
                                QStringLiteral("👎 %1").arg(c.dislikes), mine == -1,
                                "#fee2e2", "#b91c1c");
         actions += QStringLiteral("&nbsp;");
         // 回复回复时，挂到同一个主评下面（只做一层楼，不再无限缩进），
         // 由 setReplyTarget 把目标改回主评 id 并带上 @被回复人。
-        actions += commentPill(QStringLiteral("reply:%1").arg(c.id),
+        actions += commentPill(commentHref(CommentAction::Reply, c.id),
                                QStringLiteral("回复"), false, "#e0f2fe", "#0369a1");
 
         block += QStringLiteral("<table cellspacing='0' cellpadding='0'><tr><td>%1</td></tr></table>")
@@ -187,13 +188,13 @@ void DiaryMainWindow::onCancelReply() {
 
 void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
     if (selectedDiaryId_ < 0) return;
-    const QString href = url.toString();
-    const QStringList parts = href.split(QLatin1Char(':'));
-    if (parts.size() < 3) return;
-    const QString action = parts.at(0);
-    bool ok = false;
-    const int commentId = parts.at(2).toInt(&ok);
-    if (!ok || commentId == 0) return;
+    // href 的形状由 comment_action.h 统一定义，这里只取解析结果。
+    // 历史坑：以前按「固定三段 + 第二段转数字」解析，结果 reply:7 被 size<3 挡掉、
+    // react:like:7 的 "like".toInt() 得 0 又被当成非法票型 return，两处都无声退出，
+    // 现象就是点赞和回复「点了完全没反应」。
+    const CommentAction act = parseCommentHref(url.toString());
+    if (act.kind == CommentAction::None) return;
+    const int commentId = act.commentId;
 
     const DiaryEntry* entry = diaryService_.getById(selectedDiaryId_);
     if (entry == nullptr) return;
@@ -206,7 +207,7 @@ void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
     }
     if (target == nullptr) return;
 
-    if (action == QStringLiteral("reply")) {
+    if (act.kind == CommentAction::Reply) {
         // 回复一条回复时，仍挂到它所属的主评上（只做一层楼），并注明回复谁
         const int rootId = target->parentId != 0 ? target->parentId : target->id;
         QString who = QString::fromStdString(target->author);
@@ -223,10 +224,7 @@ void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
         return;
     }
 
-    const int kind = (action == QStringLiteral("react"))
-                         ? parts.at(1).toInt()
-                         : 0;
-    if (kind != 1 && kind != -1) return;
+    const int kind = act.kind == CommentAction::Like ? 1 : -1;
 
     const QString voter = currentVoterName();
     if (voter.isEmpty()) {

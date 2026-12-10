@@ -499,8 +499,10 @@ Every review in the diary detail view carries **👍 / 👎 / reply** pills:
 - **Counts and "how I voted" persist**: offline into `data/diaries.tdat` (archive raised to v4, v3 files still
   readable with comment ids auto-assigned), online into the server `comment_reactions` table.
 
-The pills are rich-text anchors; `build/bin/anchor_probe.exe` verifies they are actually clickable.
-Design, the four pitfalls and the server migration: [docs/17_comment_reactions.md](docs/17_comment_reactions.md).
+The pills are rich-text anchors: href generation and parsing share one protocol in
+`include/ui/comment_action.h`, and `build/bin/anchor_probe.exe` verifies both "clickable" and
+"understood after click" (19 checks).
+Design, the five pitfalls and the server migration: [docs/17_comment_reactions.md](docs/17_comment_reactions.md).
 
 ---
 

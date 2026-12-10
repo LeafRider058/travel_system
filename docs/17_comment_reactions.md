@@ -25,15 +25,19 @@
 </a>
 ```
 
-三条前提缺一不可，任何一条不成立功能就是死的（而截图完全看不出来）：
+四条前提缺一不可，任何一条不成立功能就是死的（而截图完全看不出来）：
 
 1. `setOpenLinks(false)` + `setOpenExternalLinks(false)`，否则点锚点会被当成外链；
 2. 点击必须真的发出 `anchorClicked`（自定义 scheme 也一样）；
-3. 锚点要能被命中——三个 pill 挤在同一行，最容易互相压到。
+3. 锚点要能被命中——三个 pill 挤在同一行，最容易互相压到；
+4. **拿到 href 之后必须能解读**——README 曾经漏了这条，于是「能点到但读不懂」的
+   静默失效发生了（见 §4 第 5 条）。
 
-这三条不是靠推理确认的，`tests/anchor_probe.cpp` 用**真实控件 + 合成鼠标事件**跑了一遍：
+这四条不是靠推理确认的，`tests/anchor_probe.cpp` 用**真实控件 + 合成鼠标事件**跑了一遍：
 找到锚点字符位置 → `cursorRect()` 取矩形中心 → 发 `QMouseButtonPress/Release` → 断言收到
-`anchorClicked` 且 href 正确。6 项全部 PASS。该探针不进 ctest（需要 GUI 平台插件）。
+`anchorClicked` 且 href 正确 → 再把 href 喂给界面同一个 `parseCommentHref()` 断言动作与 id。
+href 的生成与解析都来自 `include/ui/comment_action.h`，探针不另写一份格式。19 项全部 PASS。
+该探针不进 ctest（需要 GUI 平台插件）。
 
 ### 重绘时的滚动位置
 
@@ -69,7 +73,7 @@ std::vector<std::string> likedBy, dislikedBy;
 - **回复不参与评分**：只有顶层点评才计入 `ratingSum / ratingCount`。否则「追问一句」
   和「打一次分」等价，均分会被闲聊无限稀释。
 
-## 四、四个踩过的坑
+## 四、五个踩过的坑
 
 1. **计数被「我这一票」覆盖**。
    服务端返回的评论带 `likes/dislikes`（真实计数）和 `myReaction`（我自己那一票）。
@@ -92,6 +96,19 @@ std::vector<std::string> likedBy, dislikedBy;
    在 `_migrate()` **之前**执行，旧库没有这一列 → `no such column: parent_id`，
    连服务都启动不了。修法：补列之后再建索引（详见 [10 服务器存储](10_server_storage.md) §2.2）。
 
+5. **协议两端各写一套，点赞和回复全静默失效**（最坑的一个）。
+   生成端写 `react:like:7` / `reply:7`，解析端却按「固定三段 + 第二段转数字」去读：
+   - `reply:7` 只有两段 → 被 `parts.size() < 3` 挡掉；
+   - `react:like:7` 的第二段是 `like`，`toInt()` 得 0 → 被当成非法票型 `return`。
+   两条路都是**无声退出**：不弹窗、不报错、界面不变，用户看到的就是「点了完全没反应」，
+   而截图、日志、`ctest` 全都正常——`anchor_probe` 当时只验证了「锚点能点到」，
+   没验证「点到之后能认出来」，所以照样 PASS。
+   修法：href 的格式只在 `include/ui/comment_action.h` 里定义一次
+   （`commentHref()` 生成、`parseCommentHref()` 解析，动作看首段、id 取末段），
+   界面与探针都调它；探针补上解析断言，非法 href（空串、`id=0`、未知动作）必须判为无动作。
+   **教训**：凡是「生成方与消费方各写一份格式」的地方，都要有共用函数 + 针对解析的断言，
+   否则失效模式是静默的。
+
 ## 五、改动清单
 
 | 文件 | 改动 |
@@ -101,7 +118,7 @@ std::vector<std::string> likedBy, dislikedBy;
 | `src/ui/diary_main_window.{h,cpp}` | `buildCommentsHtml()`、`onCommentAnchorClicked()`、回复模式提示条、`refreshDetailKeepingScroll()`；提交时区分「点评」与「回复」 |
 | `src/ui/remote_store.{h,cpp}` | `fetchDiaries` 解析 `id/parentId/likes/dislikes/myReaction` 并带令牌；`reactComment()`；`addComment` 带上 `parentId`；`pushDiary` 带上 `id/parentId`（服务端靠它重建「旧 id → 新 id」映射，否则回复全掉成顶层） |
 | `server/schema.sql` / `server/server.py` | `diary_comments.parent_id`、`comment_reactions` 表、`_migrate()` 补列与建索引、payload 输出新字段、`POST /api/diaries/<id>/comments/<cid>/react`、导入时两趟写以保住楼中楼 |
-| `tests/anchor_probe.cpp` | 锚点可点击性探针（不进 ctest） |
+| `tests/anchor_probe.cpp` | 锚点「可点击 + 可解读」探针：生成端调 `commentHref()`，点击后调 `parseCommentHref()`，另加 7 项解析断言（不进 ctest） |
 | `tests/test_member_c.cpp` | 新增 `testCommentReactionsAndReplies()`，覆盖点赞、取消、互斥、多人各计一票、非法输入、回复不计分、孤儿回复拒绝、楼中楼组装、v3 旧归档兼容 |
 
 ## 六、验证
@@ -109,7 +126,7 @@ std::vector<std::string> likedBy, dislikedBy;
 | 手段 | 结果 |
 | --- | --- |
 | `test_member_c` | 全部 PASS，含「旧归档 `data/diaries.tdat` 载入 30 篇，评论已补号」 |
-| `anchor_probe` | 6 项 PASS（锚点渲染、命中、点击触发、三个 pill 互不遮挡） |
+| `anchor_probe` | 19 项 PASS：7 项解析断言（三种合法 href、老写法 `react:1:7`、空串、`id=0`、未知动作）+ 三个 pill 的渲染、命中、点击、点击后解析 |
 | 服务端联调（本地临时库） | 回复父校验 404、点赞→取消→改踩、赞踩互斥、非法 `kind` 400、按查看者返回 `myReaction` 均正确 |
 | 旧库迁移 | 8 列 → 9 列（多出 `parent_id`），索引与 `comment_reactions` 表自动创建，旧点评 `parentId=0` 正常读出 |
 | 截图 | 浅色/深色各一张：楼中楼缩进 + 竖线、选中态（赞蓝底 / 踩红底）、计数与服务端一致 |

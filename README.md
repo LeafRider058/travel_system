@@ -492,8 +492,9 @@ TRAVEL_TRACE_STARTUP=1 ./build/bin/travel_system.exe --no-splash   # 冷启动�
 - **计数与「我投过什么票」都持久化**：离线存进 `data/diaries.tdat`（归档升到 v4，旧 v3 文件仍可读、自动补评论 id），
   联网读写服务器 `comment_reactions` 表。
 
-界面用的是「富文本锚点当按钮」，并配了探针 `build/bin/anchor_probe.exe` 验证锚点真的可点。
-设计、四个坑与服务端迁移见 [docs/17_comment_reactions.md](docs/17_comment_reactions.md)。
+界面用的是「富文本锚点当按钮」：href 的生成与解析共用 `include/ui/comment_action.h` 一份协议，
+探针 `build/bin/anchor_probe.exe` 同时验证「锚点可点」和「点完能解读」（19 项）。
+设计、五个坑与服务端迁移见 [docs/17_comment_reactions.md](docs/17_comment_reactions.md)。
 
 ---
 
