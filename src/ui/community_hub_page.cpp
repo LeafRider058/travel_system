@@ -33,6 +33,7 @@
 #include <memory>
 
 #include "app_theme.h"
+#include "emoji_picker.h"
 #include "local_backend.h"
 #include "theme.h"
 #include "user_session.h"
@@ -307,16 +308,20 @@ QWidget* CommunityHubPage::createMessagesTab() {
     auto* sendRow = new QHBoxLayout();
     sendRow->setSpacing(8);
     msgInput_ = new QLineEdit(rightBox);
-    msgInput_->setPlaceholderText(QStringLiteral("输入私信内容（支持与桌面端/Web端旅友实时互通）..."));
+    msgInput_->setPlaceholderText(QStringLiteral("输入私信内容（支持表情，与桌面端/Web端旅友实时互通）..."));
     msgInput_->setMinimumHeight(36);
     msgInput_->setEnabled(false);
     connect(msgInput_, &QLineEdit::returnPressed, this, &CommunityHubPage::onSendMessage);
+
+    emojiBtn_ = createEmojiPickerButton(msgInput_, rightBox, 36);
+    emojiBtn_->setEnabled(false);
 
     sendBtn_ = new QPushButton(QStringLiteral("发送私信"), rightBox);
     sendBtn_->setMinimumHeight(36);
     sendBtn_->setCursor(Qt::PointingHandCursor);
     sendBtn_->setEnabled(false);
     connect(sendBtn_, &QPushButton::clicked, this, &CommunityHubPage::onSendMessage);
+    sendRow->addWidget(emojiBtn_);
     sendRow->addWidget(msgInput_, 1);
     sendRow->addWidget(sendBtn_);
     rightVBox->addLayout(sendRow);
@@ -462,6 +467,7 @@ void CommunityHubPage::loadChatWith(int peerUid, const QString& peerName, bool s
                                   .arg(peerName)
                                   .arg(peerUid));
     msgInput_->setEnabled(true);
+    if (emojiBtn_ != nullptr) emojiBtn_->setEnabled(true);
     sendBtn_->setEnabled(true);
 
     travel::net::RemoteStore* store = nullptr;

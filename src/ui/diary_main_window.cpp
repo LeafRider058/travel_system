@@ -38,6 +38,7 @@
 #include "aigc/llm_client.h"
 #include "app_theme.h"
 #include "core/compression.h"
+#include "emoji_picker.h"
 #include <QScrollBar>  // 点赞后恢复滚动位置（detailBrowser_->verticalScrollBar()）
 #include "motion.h"
 #include "services/user_service.h"
@@ -1204,8 +1205,10 @@ QWidget* DiaryMainWindow::createCommunityTab() {
     auto* rateBar = new QHBoxLayout();
     rateBar->setSpacing(7);
     commentInput_ = new QLineEdit();
-    commentInput_->setPlaceholderText("写下你的真实游览评价或避坑建议（可选）...");
+    commentInput_->setPlaceholderText("写下你的真实游览评价或避坑建议（支持表情）...");
     commentInput_->setMinimumHeight(34);
+    auto* commentEmojiBtn = createEmojiPickerButton(commentInput_, this, 34);
+    rateBar->addWidget(commentEmojiBtn);
     rateBar->addWidget(commentInput_, 1);
     rateBar->addWidget(new QLabel("评分:"));
     rateSpin_ = new QDoubleSpinBox();

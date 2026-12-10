@@ -170,6 +170,78 @@
     return `<span class="user-avatar" style="width:${size}px;height:${size}px;font-size:${fs}px;background:${bg};">${esc(initial)}${imgTag}</span>`;
   }
 
+  const EMOJI_GROUPS = [
+    { label: "常用表情", items: ["😀","😄","😁","😂","🤣","😊","😍","🥰","😎","🥳","🤩","🤔","😅","🥹","😭","😱","😤","😴","🤗","🤭","😉","😋","🫠","🫡"] },
+    { label: "互动点赞", items: ["👍","👎","👏","🙌","🤝","🙏","❤️","🔥","✨","🎉","🌟","💯","💪","👌","✌️","🫶"] },
+    { label: "旅行打卡", items: ["✈️","🚄","🏔️","🏖️","🌅","🏯","🌸","🍁","⛄","📸","🍜","🧭","⛺","🎡","🌊","🧳"] },
+  ];
+
+  let activeEmojiPopup = null;
+  function closeEmojiPopup() {
+    if (activeEmojiPopup) {
+      activeEmojiPopup.remove();
+      activeEmojiPopup = null;
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    if (activeEmojiPopup && !activeEmojiPopup.contains(ev.target) && !ev.target.closest(".emoji-trigger-btn")) {
+      closeEmojiPopup();
+    }
+  });
+
+  function openEmojiPicker(anchorBtn, inputEl) {
+    if (!anchorBtn || !inputEl || inputEl.disabled) return;
+    if (activeEmojiPopup && activeEmojiPopup._anchor === anchorBtn) {
+      closeEmojiPopup();
+      return;
+    }
+    closeEmojiPopup();
+
+    const pop = document.createElement("div");
+    pop.className = "emoji-popover";
+    pop._anchor = anchorBtn;
+    let tabIdx = 0;
+
+    const renderPop = () => {
+      const tabs = EMOJI_GROUPS.map((g, i) =>
+        `<button type="button" class="emoji-tab ${i === tabIdx ? "active" : ""}" data-tab="${i}">${g.label}</button>`
+      ).join("");
+      const cells = EMOJI_GROUPS[tabIdx].items.map((em) =>
+        `<button type="button" class="emoji-cell" data-em="${em}">${em}</button>`
+      ).join("");
+      pop.innerHTML = `<div class="emoji-tabs">${tabs}</div><div class="emoji-grid">${cells}</div>`;
+      pop.querySelectorAll(".emoji-tab").forEach((b) => {
+        b.onclick = (e) => { e.stopPropagation(); tabIdx = Number(b.dataset.tab); renderPop(); };
+      });
+      pop.querySelectorAll(".emoji-cell").forEach((b) => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          const em = b.dataset.em;
+          const start = inputEl.selectionStart ?? inputEl.value.length;
+          const end = inputEl.selectionEnd ?? inputEl.value.length;
+          inputEl.value = inputEl.value.slice(0, start) + em + inputEl.value.slice(end);
+          inputEl.focus();
+          const nextPos = start + em.length;
+          try { inputEl.setSelectionRange(nextPos, nextPos); } catch {}
+          closeEmojiPopup();
+        };
+      });
+    };
+    renderPop();
+    document.body.appendChild(pop);
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    let top = rect.top - popRect.height - 8;
+    if (top < 10) top = rect.bottom + 8;
+    let left = rect.left;
+    if (left + popRect.width > window.innerWidth - 10) left = window.innerWidth - popRect.width - 10;
+    if (left < 10) left = 10;
+    pop.style.top = `${top}px`;
+    pop.style.left = `${left}px`;
+    activeEmojiPopup = pop;
+  }
+
   function formatIpBadge(ipLoc) {
     const s = String(ipLoc || "").trim();
     return `IP属地：${s || "未知"}`;
@@ -276,7 +348,8 @@
             <option value="2">★ 2.0</option>
             <option value="1">★ 1.0</option>
           </select>
-          <input id="commentText" type="text" placeholder="写下真实评价或避坑建议（实时同步至桌面端）..." required />
+          <button type="button" id="commentEmojiBtn" class="emoji-trigger-btn" title="插入常用表情">😊</button>
+          <input id="commentText" type="text" placeholder="写下真实评价或避坑建议（支持表情，实时同步至桌面端）..." required />
           <button type="submit" class="btn btn-primary">发表评论</button>
         </form>
       </div>`;
@@ -300,6 +373,10 @@
     });
     const cancelBtn = $("#cancelReplyBtn");
     if (cancelBtn) cancelBtn.onclick = () => { state.replyParentId = 0; state.replyAuthor = ""; renderDiaryDetail(d); };
+    const commentEmojiBtn = $("#commentEmojiBtn");
+    if (commentEmojiBtn) {
+      commentEmojiBtn.onclick = (e) => { e.stopPropagation(); openEmojiPicker(commentEmojiBtn, $("#commentText")); };
+    }
     $("#commentForm").onsubmit = async (ev) => {
       ev.preventDefault();
       if (!state.me) { openAuthModal("login"); return; }
@@ -461,6 +538,8 @@
     $("#dmChatHead").textContent = `💬 正在与 ${peerName}（UID #${peerUid}）实时交流`;
     $("#dmInput").disabled = false;
     $("#dmSendBtn").disabled = false;
+    const dmEmojiBtn = $("#dmEmojiBtn");
+    if (dmEmojiBtn) dmEmojiBtn.disabled = false;
     await loadMessages(peerUid, false);
     await loadConversations(true);
   }
@@ -551,6 +630,10 @@
     $("#travelerSearchBtn").onclick = () => loadTravelers(false);
     $("#travelerSearchInput").onkeydown = (e) => { if (e.key === "Enter") loadTravelers(false); };
     $("#dmRefreshBtn").onclick = () => loadConversations(false);
+    const dmEmojiBtn = $("#dmEmojiBtn");
+    if (dmEmojiBtn) {
+      dmEmojiBtn.onclick = (e) => { e.stopPropagation(); openEmojiPicker(dmEmojiBtn, $("#dmInput")); };
+    }
     $("#dmSendForm").onsubmit = async (ev) => {
       ev.preventDefault();
       if (!state.me || !state.activePeerUid) return;

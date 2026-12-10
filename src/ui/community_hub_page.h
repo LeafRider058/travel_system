@@ -74,6 +74,7 @@ private:
     QLabel* chatHeaderLabel_ = nullptr;
     QTextBrowser* chatBrowser_ = nullptr;
     QLineEdit* msgInput_ = nullptr;
+    QPushButton* emojiBtn_ = nullptr;
     QPushButton* sendBtn_ = nullptr;
     QVector<travel::net::ConversationItem> cachedConvs_;
     int activePeerUid_ = 0;
