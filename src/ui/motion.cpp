@@ -857,6 +857,10 @@ ToggleSwitch::ToggleSwitch(const QString& text, QWidget* parent) : QCheckBox(tex
         hover_ = v.toReal();
         update();
     });
+
+    // 用户鼠标点击 / 键盘切换时 Qt 走 nextCheckState() -> toggled(bool)，不会调用 checkStateSet()；
+    // 必须连接 toggled 信号，才能在点击时平滑驱动滑块与轨道颜色过渡。
+    connect(this, &QCheckBox::toggled, this, &ToggleSwitch::animateTo);
 }
 
 void ToggleSwitch::setProgress(qreal p) {
@@ -883,6 +887,14 @@ void ToggleSwitch::animateTo(bool checked) {
     if (!g_enabled || !onScreen(this)) {
         knobAnim_->stop();
         setProgress(target);
+        return;
+    }
+    if (knobAnim_->state() == QAbstractAnimation::Running &&
+        qFuzzyCompare(knobAnim_->endValue().toReal() + 1.0, target + 1.0)) {
+        return;
+    }
+    if (knobAnim_->state() != QAbstractAnimation::Running &&
+        qFuzzyCompare(progress_ + 1.0, target + 1.0)) {
         return;
     }
     knobAnim_->stop();
