@@ -150,6 +150,10 @@ Qt 客户端 (travel_system.exe)
 TS_SERVER_URL= ./build/bin/travel_system.exe --module=diary --server=http://127.0.0.1:9
 ```
 
+> `enabled: false` 现在是**真开关**：`RemoteStore::probe()` 会在发请求前短路上报「已按配置关闭联网」，
+> 界面随即回退本地归档，不再需要「指向一个死端口」这种绕法。
+> （此前该字段只被读进 `RemoteConfig` 却无人使用，属于死配置，已修。）
+
 ### 3.2 离线优先（不破坏原有行为）
 
 - **启动时**：先 `probe()` 健康检查。通了就用服务器数据覆盖内存视图；不通就在状态栏标注

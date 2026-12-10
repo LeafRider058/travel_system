@@ -182,6 +182,18 @@ bool RemoteStore::request(const QByteArray& verb,
 // 探活
 // ---------------------------------------------------------------------------
 bool RemoteStore::probe(QString* error) {
+    // enabled=false 必须真的关掉联网，这是「配置」而不是「注释」。
+    // 之前这个字段只是被读进 RemoteConfig 却没人用：probe 照样打 /api/health，
+    // 于是把 enabled 改成 false 一点效果都没有（服务器可达时仍然走在线模式）。
+    // 现在在这里短路：界面拿到 false 就回退本地 TDAT 归档。
+    if (!config_.isConfigured()) {
+        if (error != nullptr) {
+            *error = config_.enabled ? QStringLiteral("未配置服务器地址")
+                                     : QStringLiteral("已按 config/server.json 关闭联网（enabled=false）");
+        }
+        return false;
+    }
+
     QByteArray body;
     int status = 0;
     QString err;
