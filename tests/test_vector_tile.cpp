@@ -21,6 +21,7 @@
 #include <QPen>
 #include <QString>
 
+#include "map_landuse_extractor.h"
 #include "map_quality.h"
 #include "map_renderer.h"
 #include "map_road_extractor.h"
@@ -569,6 +570,135 @@ void testAllScenicCoordinatesUnique() {
     checkSiteNear(99, 43.78, 87.62, "索引 99（国际大巴扎）应落在乌鲁木齐");
 }
 
+// ---------------------------------------------------------------------------
+// 真实高德 2D 平面图区块提取与矢量渲染校验（拒绝随机生成，校验真实像素地理对齐）
+// ---------------------------------------------------------------------------
+void testAmap2DLanduseAndWaterGeneration() {
+    using namespace travel::ui;
+    ts::DirectedGraph g;
+    ts::ArrayList<ts::PoiInfo> pois;
+    ts::Dataset::buildSite(0, &g, &pois);
+
+    QRectF world(0.0, 0.0, 512.0, 512.0);
+    TileSource src;
+    src.setDiskCacheDir(QString());
+    src.setGraph(&g, world, 42);
+
+    // 1. 未提供真实地图时，绝不能随机捏造湖泊或绿地
+    {
+        const VectorTile rawTile = src.buildTile(13, 0, 0);
+        bool hasFakeWater = false;
+        bool hasFakeGreen = false;
+        for (const TileFeature& f : rawTile.features) {
+            if (f.layer == TileLayerId::Water) hasFakeWater = true;
+            if (f.layer == TileLayerId::Boundary) hasFakeGreen = true;
+        }
+        check(!hasFakeWater, "未注入真实底图时不应随机生成假湖泊");
+        check(!hasFakeGreen, "未注入真实底图时不应随机生成假绿地");
+    }
+
+    // 2. 用实测高德 2D 平面图调色板绘制一张包含大学校园与景区的测试图，验证真实位置与轮廓提取
+    QImage sample(512, 512, QImage::Format_ARGB32);
+    sample.fill(QColor(252, 249, 242));  // 高德普通底色
+    {
+        QPainter p(&sample);
+        p.setPen(Qt::NoPen);
+        // 大学校园教育用地底色 RGB(220, 234, 240)（绝不能被误判为湖泊！）
+        p.setBrush(QColor(220, 234, 240));
+        p.drawRect(QRect(20, 200, 460, 280));
+        // 大学教学楼浅蓝灰 RGB(221, 234, 249)
+        p.setBrush(QColor(221, 234, 249));
+        p.drawRect(QRect(60, 260, 110, 70));
+        // 大学塑胶跑道 RGB(233, 194, 190) + 绿茵足球场 RGB(164, 223, 185)
+        p.setBrush(QColor(233, 194, 190));
+        p.drawRoundedRect(QRect(280, 250, 140, 100), 28, 28);
+        p.setBrush(QColor(164, 223, 185));
+        p.drawRect(QRect(310, 275, 80, 50));
+        // 左上角真实湖泊 RGB(173, 210, 255)
+        p.setBrush(QColor(173, 210, 255));
+        p.drawEllipse(QRect(40, 40, 140, 100));
+        // 右上角真实公园绿地 RGB(207, 232, 167)
+        p.setBrush(QColor(207, 232, 167));
+        p.drawRoundedRect(QRect(280, 50, 160, 120), 16, 16);
+        // 常规市区建筑楼房 RGB(238, 236, 231)
+        p.setBrush(QColor(238, 236, 231));
+        p.drawRect(QRect(190, 60, 70, 60));
+    }
+
+    const QVector<ExtractedLandusePolygon> extracted =
+        MapLanduseExtractor::extractFromAmap2D(sample, 1.0, QPointF(0.0, 0.0));
+
+    bool foundWaterAtRealPos = false;
+    bool waterLeakedToCampus = false;
+    bool foundCampusPlaza = false;
+    bool foundCampusBuilding = false;
+    bool foundSportsTrack = false;
+    bool foundGreenAtRealPos = false;
+    bool foundCityBldgAtRealPos = false;
+    for (const ExtractedLandusePolygon& poly : extracted) {
+        const QPointF c = poly.bounds.center();
+        if (poly.kind == LanduseKind::Water) {
+            if (c.x() >= 60 && c.x() <= 160 && c.y() >= 50 && c.y() <= 130) {
+                foundWaterAtRealPos = true;
+            } else if (c.y() > 190) {
+                waterLeakedToCampus = true;
+            }
+        }
+        if (poly.kind == LanduseKind::CampusPlaza && c.y() >= 200) {
+            foundCampusPlaza = true;
+        }
+        if (poly.kind == LanduseKind::Sports && c.x() >= 280 && c.y() >= 250) {
+            foundSportsTrack = true;
+        }
+        if (poly.kind == LanduseKind::Green && c.x() >= 300 && c.x() <= 420 && c.y() >= 70 && c.y() <= 150) {
+            foundGreenAtRealPos = true;
+        }
+        if (poly.kind == LanduseKind::Building && c.x() >= 70 && c.x() <= 160 && c.y() >= 265 && c.y() <= 325) {
+            foundCampusBuilding = true;
+        }
+        if (poly.kind == LanduseKind::Building && c.x() >= 195 && c.x() <= 255 && c.y() >= 65 && c.y() <= 115) {
+            foundCityBldgAtRealPos = true;
+        }
+    }
+    check(foundWaterAtRealPos, "应从高德 2D 像素精确提取真实位置的湖泊轮廓");
+    check(!waterLeakedToCampus, "大学校园底色 RGB(220,234,240) 绝不能被误判为湖泊");
+    check(foundCampusPlaza, "应正确识别大学校园教育用地底色为 CampusPlaza");
+    check(foundCampusBuilding, "应正确识别大学教学楼浅蓝灰 RGB(221,234,249) 为 Building");
+    check(foundSportsTrack, "应正确识别大学塑胶跑道 RGB(233,194,190) 为 Sports");
+    check(foundGreenAtRealPos, "应从高德 2D 像素精确提取真实位置的绿地轮廓");
+    check(foundCityBldgAtRealPos, "应从高德 2D 像素精确提取常规市区建筑轮廓");
+
+    // 3. 注入 TileSource 并校验多图层渲染栈平衡
+    src.setRealLanduse(extracted, 42);
+    const VectorTile rootTile = src.buildTile(13, 0, 0);
+    bool tileHasWater = false;
+    bool tileHasGreen = false;
+    bool tileHasBldg = false;
+    for (const TileFeature& f : rootTile.features) {
+        if (f.layer == TileLayerId::Water) tileHasWater = true;
+        if (f.layer == TileLayerId::Boundary) tileHasGreen = true;
+        if (f.layer == TileLayerId::Buildings) tileHasBldg = true;
+    }
+    check(tileHasWater && tileHasGreen && tileHasBldg, "注入真实区块后矢量瓦片应包含水体、绿地和建筑层");
+
+    QImage img(256, 256, QImage::Format_ARGB32);
+    img.fill(Qt::white);
+    QPainter painter(&img);
+    const QTransform before = painter.worldTransform();
+    MapRenderer renderer;
+    renderer.setStyle(MapStyle::forZoom(15));
+    renderer.setViewScale(1.0);
+    renderer.beginFrame();
+    QTransform t;
+    t.scale(256.0 / VectorTile::kExtent, 256.0 / VectorTile::kExtent);
+    renderer.drawLayer(&painter, TileLayerId::Boundary, rootTile, t);
+    renderer.drawLayer(&painter, TileLayerId::Water, rootTile, t);
+    renderer.drawLayer(&painter, TileLayerId::Buildings, rootTile, t);
+    renderer.drawLayer(&painter, TileLayerId::Roads, rootTile, t);
+    renderer.endFrame();
+    check(painter.worldTransform() == before, "真实多区块图层渲染后 QPainter 变换栈应保持平衡");
+}
+
 }  // namespace
 
 int main() {
@@ -588,6 +718,7 @@ int main() {
     testTileSourceLongEdgeCrossing();
     testRoadExtractorImprovements();
     testAllScenicCoordinatesUnique();
+    testAmap2DLanduseAndWaterGeneration();
 
     std::printf("=== 汇总：通过 %d 项，失败 %d 项 ===\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

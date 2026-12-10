@@ -181,6 +181,8 @@ if(TS_BUILD_GUI)
             src/ui/map_view.h
             src/ui/map_road_extractor.cpp
             src/ui/map_road_extractor.h
+            src/ui/map_landuse_extractor.cpp
+            src/ui/map_landuse_extractor.h
             src/ui/diary_main_window.cpp
             include/ui/diary_main_window.h
             src/ui/member_b_main_window.cpp
@@ -412,6 +414,8 @@ if(TS_BUILD_GUI)
             src/ui/map_renderer.h
             src/ui/map_road_extractor.cpp
             src/ui/map_road_extractor.h
+            src/ui/map_landuse_extractor.cpp
+            src/ui/map_landuse_extractor.h
             src/ui/map_tiles.cpp
             src/ui/map_tiles.h
         )

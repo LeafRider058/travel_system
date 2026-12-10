@@ -13,7 +13,7 @@ namespace {
 
 constexpr double kEps = 1e-9;
 
-// 建筑轮廓边长（米）：建筑在图中是点要素，这里按类型给一个方形占位轮廓
+// 离线无真实地图底图时，仅按图节点实际位置提供保守的建筑占位轮廓
 double buildingHalfSize(ts::NodeKind kind) {
     switch (kind) {
         case ts::NodeKind::Library: return 20.0;
@@ -69,10 +69,27 @@ void TileSource::setGraph(const ts::DirectedGraph* graph, const QRectF& worldRec
     graphKey_ = graphKey;
 }
 
+void TileSource::setRealLanduse(QVector<ExtractedLandusePolygon> polygons, int landuseKey) {
+    realLanduse_ = std::move(polygons);
+    landuseKey_ = landuseKey;
+    memory_.clear();
+    lru_.clear();
+}
+
+void TileSource::clearRealLanduse() {
+    if (realLanduse_.isEmpty() && landuseKey_ == -1) return;
+    realLanduse_.clear();
+    landuseKey_ = -1;
+    memory_.clear();
+    lru_.clear();
+}
+
 void TileSource::clear() {
     graph_ = nullptr;
     worldRect_ = QRectF();
     graphKey_ = -1;
+    realLanduse_.clear();
+    landuseKey_ = -1;
     memory_.clear();
     lru_.clear();
 }
@@ -166,6 +183,47 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
     const bool detailed = (zoom >= 15);
     const ts::DirectedGraph& g = *graph_;
 
+    // ---- 真实地理区块（从真实高德 2D 平面图提取的湖泊、绿地、校园/广场、建筑轮廓） ----
+    // 完全遵循真实地理分布，绝不随机生成虚构的湖泊或绿地。
+    if (!realLanduse_.isEmpty()) {
+        for (const ExtractedLandusePolygon& poly : realLanduse_) {
+            if (poly.worldPoints.size() < 3) continue;
+            if (!padded.intersects(poly.bounds)) continue;
+            TileFeature f;
+            f.geom = TileGeomType::Polygon;
+            f.points.reserve(poly.worldPoints.size());
+            for (const QPointF& wp : poly.worldPoints) {
+                f.points.append(toLocal(wp.x(), wp.y()));
+            }
+            switch (poly.kind) {
+                case LanduseKind::Water:
+                    f.layer = TileLayerId::Water;
+                    f.props.insert(QStringLiteral("kind"), QStringLiteral("lake"));
+                    break;
+                case LanduseKind::Green:
+                    f.layer = TileLayerId::Boundary;
+                    f.props.insert(QStringLiteral("kind"),
+                                   poly.areaPx >= 180.0 ? QStringLiteral("park") : QStringLiteral("green"));
+                    break;
+                case LanduseKind::CampusPlaza:
+                    f.layer = TileLayerId::Boundary;
+                    f.props.insert(QStringLiteral("kind"), QStringLiteral("plaza"));
+                    break;
+                case LanduseKind::Sports:
+                    f.layer = TileLayerId::Boundary;
+                    f.props.insert(QStringLiteral("kind"), QStringLiteral("sports"));
+                    break;
+                case LanduseKind::Building:
+                    f.layer = TileLayerId::Buildings;
+                    // 按真实建筑面积区分主地标楼（bkind=2）、标准楼（bkind=1）、小型建筑（bkind=0）
+                    f.props.insert(QStringLiteral("bkind"),
+                                   poly.areaPx >= 90.0 ? 2 : (poly.areaPx >= 24.0 ? 1 : 0));
+                    break;
+            }
+            tile.features.append(std::move(f));
+        }
+    }
+
     // ---- 道路 ----
     for (int e = 0; e < g.edgeCount(); ++e) {
         const auto& edge = g.edge(e);
@@ -194,8 +252,8 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
         tile.features.append(f);
     }
 
-    // ---- 建筑 ----
-    if (zoom >= 15) {
+    // ---- 离线兜底建筑（仅在尚未拿到真实高德 2D 提取结果时，按节点真实位置绘制保守轮廓） ----
+    if (realLanduse_.isEmpty() && zoom >= 15) {
         for (int i = 0; i < g.nodeCount(); ++i) {
             const auto& n = g.node(i);
             const bool isBuilding = (n.kind == ts::NodeKind::Teaching || n.kind == ts::NodeKind::Dormitory ||
@@ -205,8 +263,6 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
             const double cx = n.x;
             const double cy = -n.y;
             if (!inside(cx, cy)) continue;
-            // 建筑半边长（场景单位）。节点间距 92，主干道宽约 6，取 26~34 才能
-            // 在 z15+ 的视野里形成清晰的街区感，同时不吞掉道路。
             const double h = buildingHalfSize(n.kind);
             TileFeature f;
             f.layer = TileLayerId::Buildings;
@@ -216,6 +272,7 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
             f.points.append(toLocal(cx + h, cy + h));
             f.points.append(toLocal(cx - h, cy + h));
             f.props.insert(QStringLiteral("name"), QString::fromStdString(n.name));
+            f.props.insert(QStringLiteral("bkind"), 1);
             tile.features.append(f);
         }
     }

@@ -30,11 +30,29 @@ struct MapStyle {
     bool drawCasing = true;
 
     // 建筑（屏幕像素）
-    int buildingMinZoom = 15;
-    double buildingStrokePx = 0.8;
-    // 建筑填充要与浅色底图拉开对比，否则在 2 万级缩放下几乎看不见。
-    QColor buildingFill = QColor(203, 213, 225);
-    QColor buildingStroke = QColor(148, 163, 184);
+    int buildingMinZoom = 14;
+    double buildingStrokePx = 0.85;
+    // 高德平面图风格：暖米灰建筑块 + 立体右下投影，与底色和纯路网拉开层次
+    QColor buildingFill = QColor(232, 227, 217);
+    QColor buildingStroke = QColor(206, 198, 184);
+    QColor landmarkBuildingFill = QColor(238, 224, 200);
+    QColor landmarkBuildingStroke = QColor(208, 186, 152);
+    QColor blockBuildingFill = QColor(238, 235, 228);
+    QColor blockBuildingStroke = QColor(218, 213, 203);
+    QColor buildingShadow = QColor(148, 140, 128, 62);
+
+    // 区块土地利用（模仿高德 2D 平面图：绿化带、公园、广场、湖泊水系）
+    QColor greenFill = QColor(205, 235, 196);
+    QColor greenStroke = QColor(174, 218, 162);
+    QColor parkFill = QColor(217, 240, 208);
+    QColor parkStroke = QColor(186, 224, 174);
+    QColor plazaFill = QColor(232, 237, 241);
+    QColor plazaStroke = QColor(208, 217, 226);
+    QColor sportsFill = QColor(235, 200, 196);
+    QColor sportsStroke = QColor(214, 168, 163);
+    QColor waterFill = QColor(170, 218, 255);
+    QColor waterStroke = QColor(126, 194, 247);
+    QColor waterRipple = QColor(216, 238, 255, 190);
 
     // 注记（屏幕像素）
     int labelMinZoom = 13;
@@ -42,12 +60,12 @@ struct MapStyle {
     double labelPx = 10.5;
     double facilityLabelPx = 9.0;
     double labelPaddingPx = 3.0;
-    QColor labelBg = QColor(255, 255, 255, 232);
-    QColor labelBorder = QColor(15, 23, 42, 70);
-    QColor labelText = QColor(15, 23, 42);
+    QColor labelBg = QColor(255, 255, 255, 236);
+    QColor labelBorder = QColor(15, 23, 42, 68);
+    QColor labelText = QColor(30, 41, 59);
 
-    // 背景
-    QColor background = QColor(242, 245, 240);
+    // 背景（高德平面图柔和暖灰底色）
+    QColor background = QColor(244, 242, 237);
 
     // 深色皮肤开关。地图是 QPainter 自绘的，不走 QSS，换算器管不到，
     // 只能靠这个标志拿到当前主题（由 ThemeManager 在切换时写入）。

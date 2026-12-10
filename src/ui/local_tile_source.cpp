@@ -43,6 +43,12 @@ void LocalTileLayer::setFacilityLabelsVisible(bool visible) {
     update();
 }
 
+void LocalTileLayer::setLabelsVisible(bool visible) {
+    if (labelsVisible_ == visible) return;
+    labelsVisible_ = visible;
+    update();
+}
+
 void LocalTileLayer::setRoadVisible(bool visible) {
     if (roadsVisible_ == visible) return;
     roadsVisible_ = visible;
@@ -148,10 +154,29 @@ void LocalTileLayer::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
     const double scale = painter->worldTransform().m11();
     renderer_.setViewScale(scale);
     renderer_.beginFrame();
+
+    // 高德平面图柔和暖灰底色，与纯路网模式的灰白底板形成明显区分
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(renderer_.style().background);
+    painter->drawRect(worldRect_);
+
+    // 第一阶段：按瓦片裁剪绘制区块底层（绿化带/公园/广场 -> 湖泊水系 -> 建筑楼房），
+    // 保证跨瓦片的湖泊与绿地多边形在接缝处严丝合缝、不重复叠色。
     for (const LoadedTile& lt : tiles_) {
         const QTransform tileToSceneT = tileToScene(lt.zoom, lt.tx, lt.ty);
-        // 绘制顺序：建筑在下、道路在上。否则楼块会盖住路面，路网就断了。
+        const QRectF tileRectScene = tileToSceneT.mapRect(
+            QRectF(0.0, 0.0, VectorTile::kExtent, VectorTile::kExtent));
+        painter->save();
+        painter->setClipRect(tileRectScene, Qt::IntersectClip);
+        renderer_.drawLayer(painter, TileLayerId::Boundary, lt.tile, tileToSceneT);
+        renderer_.drawLayer(painter, TileLayerId::Water, lt.tile, tileToSceneT);
         renderer_.drawLayer(painter, TileLayerId::Buildings, lt.tile, tileToSceneT);
+        painter->restore();
+    }
+
+    // 第二阶段：道路与注记叠加在区块与建筑之上，不被瓦片边界裁断文字
+    for (const LoadedTile& lt : tiles_) {
+        const QTransform tileToSceneT = tileToScene(lt.zoom, lt.tx, lt.ty);
         if (roadsVisible_) {
             renderer_.drawLayer(painter, TileLayerId::Roads, lt.tile, tileToSceneT);
         }

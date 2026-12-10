@@ -58,10 +58,12 @@ void MapRenderer::drawLayer(QPainter* painter,
                             const QTransform& tileToScreen) const {
     if (painter == nullptr) return;
     switch (layer) {
+        case TileLayerId::Boundary: drawLanduse(painter, tile, tileToScreen); break;
+        case TileLayerId::Water: drawWater(painter, tile, tileToScreen); break;
         case TileLayerId::Roads: drawRoads(painter, tile, tileToScreen); break;
         case TileLayerId::Buildings: drawBuildings(painter, tile, tileToScreen); break;
         case TileLayerId::Labels: drawLabels(painter, tile, tileToScreen); break;
-        default: break;  // Water / Boundary：本项目暂无该层数据，留空
+        default: break;
     }
 }
 
@@ -111,14 +113,103 @@ bool MapRenderer::tryPlaceLabel(const QRectF& rect) const {
     return true;
 }
 
+void MapRenderer::drawLanduse(QPainter* painter, const VectorTile& tile, const QTransform& t) const {
+    painter->save();
+    const double strokeW = px(0.9);
+    for (const TileFeature& f : tile.features) {
+        if (f.layer != TileLayerId::Boundary || f.points.size() < 3) continue;
+        const QString kind = f.props.value(QStringLiteral("kind")).toString();
+        QColor fill = style_.greenFill;
+        QColor stroke = style_.greenStroke;
+        if (kind == QStringLiteral("park")) {
+            fill = style_.parkFill;
+            stroke = style_.parkStroke;
+        } else if (kind == QStringLiteral("plaza")) {
+            fill = style_.plazaFill;
+            stroke = style_.plazaStroke;
+        } else if (kind == QStringLiteral("sports")) {
+            fill = style_.sportsFill;
+            stroke = style_.sportsStroke;
+        }
+        painter->setPen(QPen(stroke, strokeW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(fill);
+        painter->drawPath(buildPath(f, t));
+    }
+    painter->restore();
+}
+
+void MapRenderer::drawWater(QPainter* painter, const VectorTile& tile, const QTransform& t) const {
+    painter->save();
+    const double strokeW = px(1.1);
+    for (const TileFeature& f : tile.features) {
+        if (f.layer != TileLayerId::Water || f.points.size() < 3) continue;
+        const QPainterPath path = buildPath(f, t);
+        painter->setPen(QPen(style_.waterStroke, strokeW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(style_.waterFill);
+        painter->drawPath(path);
+
+        // 在湖泊内部绘制柔和的浅色水波纹，提升高德平面图水系辨识度
+        const QRectF br = path.boundingRect();
+        if (br.width() > px(42.0) && br.height() > px(26.0)) {
+            painter->save();
+            painter->setClipPath(path, Qt::IntersectClip);
+            QPen ripplePen(style_.waterRipple, px(1.1), Qt::SolidLine, Qt::RoundCap);
+            painter->setPen(ripplePen);
+            painter->setBrush(Qt::NoBrush);
+            const double cx = br.center().x();
+            const double cy = br.center().y();
+            const double span = std::min(br.width() * 0.22, px(26.0));
+            const double stepY = px(10.0);
+            for (int r = -1; r <= 1; ++r) {
+                const double y = cy + r * stepY;
+                const double ox = (r == 0 ? 0.0 : (r < 0 ? -span * 0.45 : span * 0.35));
+                QPainterPath wave;
+                wave.moveTo(cx + ox - span * 0.5, y);
+                wave.cubicTo(cx + ox - span * 0.15, y - px(2.2),
+                             cx + ox + span * 0.15, y + px(2.2),
+                             cx + ox + span * 0.5, y);
+                painter->drawPath(wave);
+            }
+            painter->restore();
+        }
+    }
+    painter->restore();
+}
+
 void MapRenderer::drawBuildings(QPainter* painter, const VectorTile& tile, const QTransform& t) const {
     painter->save();
-    painter->setPen(QPen(style_.buildingStroke, px(style_.buildingStrokePx)));
-    painter->setBrush(style_.buildingFill);
-    for (const TileFeature& f : tile.features) {
-        if (f.layer != TileLayerId::Buildings) continue;
-        if (f.points.size() < 3) continue;
-        painter->drawPath(buildPath(f, t));
+    const double strokeW = px(style_.buildingStrokePx);
+    const double shadowDx = px(2.2);
+    const double shadowDy = px(2.6);
+
+    // 先画街区辅助楼（无投影、低饱和），再画重点楼房（带高德 2.5D 风格微投影）
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const TileFeature& f : tile.features) {
+            if (f.layer != TileLayerId::Buildings) continue;
+            if (f.points.size() < 3) continue;
+            const int bkind = f.props.value(QStringLiteral("bkind"), 1).toInt();
+            const bool isBlock = (bkind == 0);
+            if ((pass == 0 && !isBlock) || (pass == 1 && isBlock)) continue;
+
+            const QPainterPath path = buildPath(f, t);
+            if (!isBlock) {
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(style_.buildingShadow);
+                painter->drawPath(path.translated(shadowDx, shadowDy));
+            }
+
+            if (isBlock) {
+                painter->setPen(QPen(style_.blockBuildingStroke, strokeW * 0.85));
+                painter->setBrush(style_.blockBuildingFill);
+            } else if (bkind == 2) {
+                painter->setPen(QPen(style_.landmarkBuildingStroke, strokeW));
+                painter->setBrush(style_.landmarkBuildingFill);
+            } else {
+                painter->setPen(QPen(style_.buildingStroke, strokeW));
+                painter->setBrush(style_.buildingFill);
+            }
+            painter->drawPath(path);
+        }
     }
     painter->restore();
 }

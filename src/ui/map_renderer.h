@@ -64,6 +64,8 @@ private:
     // 屏幕像素 -> 场景单位（绘制发生在场景坐标系，painter 自带「场景 -> 设备」变换）
     double px(double screenPx) const;
     QPainterPath buildPath(const TileFeature& f, const QTransform& t) const;
+    void drawLanduse(QPainter* painter, const VectorTile& tile, const QTransform& t) const;
+    void drawWater(QPainter* painter, const VectorTile& tile, const QTransform& t) const;
     void drawRoads(QPainter* painter, const VectorTile& tile, const QTransform& t) const;
     void drawBuildings(QPainter* painter, const VectorTile& tile, const QTransform& t) const;
     void drawLabels(QPainter* painter, const VectorTile& tile, const QTransform& t) const;

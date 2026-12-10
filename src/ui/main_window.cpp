@@ -588,13 +588,17 @@ void MainWindow::buildUi() {
     mapCardLayout->addLayout(legendBar);
 
     auto* legendLabel = new QLabel(
-        QStringLiteral("实时路况：  "
-                       "<span style='color:#22c55e;font-weight:800;'>━━</span> 畅通   "
-                       "<span style='color:#f59e0b;font-weight:800;'>━━</span> 缓行   "
-                       "<span style='color:#ef4444;font-weight:800;'>━━</span> 拥堵   |   "
-                       "<span style='color:#f97316;font-weight:800;'>●</span> 景点   "
-                       "<span style='color:#2563eb;font-weight:800;'>●</span> 教学楼   "
-                       "<span style='color:#eab308;font-weight:800;'>●</span> 服务设施"),
+        QStringLiteral("路况："
+                       "<span style='color:#22c55e;font-weight:800;'>━━</span> 畅通  "
+                       "<span style='color:#f59e0b;font-weight:800;'>━━</span> 缓行  "
+                       "<span style='color:#ef4444;font-weight:800;'>━━</span> 拥堵  |  "
+                       "区块："
+                       "<span style='color:#60a5fa;font-weight:800;'>■</span> 湖泊  "
+                       "<span style='color:#86efac;font-weight:800;'>■</span> 绿化带  "
+                       "<span style='color:#d6cbb8;font-weight:800;'>■</span> 楼房  |  "
+                       "<span style='color:#f97316;font-weight:800;'>●</span> 景点  "
+                       "<span style='color:#2563eb;font-weight:800;'>●</span> 教学楼  "
+                       "<span style='color:#0891b2;font-weight:800;'>◉</span> 基础设施（点击看详情）"),
         mapCard);
     legendLabel->setTextFormat(Qt::RichText);
     legendLabel->setStyleSheet(QStringLiteral("font-size:11px; color:#475569;"));
@@ -642,6 +646,34 @@ void MainWindow::buildUi() {
             &MainWindow::onSiteChanged);
     connect(timeSlider_, &QSlider::valueChanged, this, &MainWindow::onTimeChanged);
     connect(map_, &MapView::nodeClicked, this, &MainWindow::onMapClicked);
+    connect(map_, &MapView::facilitySetAsStart, this, [this](int nodeId) {
+        if (nodeId < 0 || nodeId >= service_.graph().nodeCount()) return;
+        commitSelection(nodeId, map_->targets());
+        log(QStringLiteral("已将设施设为起点：%1")
+                .arg(QString::fromStdString(service_.graph().node(nodeId).name)));
+    });
+    connect(map_, &MapView::facilitySetAsEnd, this, [this](int nodeId) {
+        if (nodeId < 0 || nodeId >= service_.graph().nodeCount()) return;
+        ts::NodeId s = map_->start();
+        ts::ArrayList<ts::NodeId> targets = map_->targets();
+        if (s == ts::kInvalidNode) {
+            commitSelection(nodeId, targets);
+            log(QStringLiteral("当前未设起点，已将该设施设为起点：%1")
+                    .arg(QString::fromStdString(service_.graph().node(nodeId).name)));
+            return;
+        }
+        if (targets.empty()) {
+            targets.pushBack(nodeId);
+        } else {
+            targets[targets.size() - 1] = nodeId;
+        }
+        commitSelection(s, targets);
+        log(QStringLiteral("已将设施设为终点：%1")
+                .arg(QString::fromStdString(service_.graph().node(nodeId).name)));
+    });
+    connect(map_, &MapView::facilityAddWaypoint, this, [this](int nodeId) {
+        addWaypoint(nodeId);
+    });
     connect(singleBtn, &QPushButton::clicked, this, &MainWindow::planSingleRoute);
     connect(tripBtn, &QPushButton::clicked, this, &MainWindow::planRoundTrip);
     connect(cmpBtn, &QPushButton::clicked, this, &MainWindow::runAlgorithmCompare);
@@ -896,7 +928,7 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
                       QStringLiteral("可继续规划路线查看效果，或切换到其他景点"));
         log(QStringLiteral("「%1」未提取到真实路网（该区域无高德路网覆盖），已回退示意路网")
                 .arg(tag));
-        map_->redrawGraphOverlay();
+        map_->acceptFallbackGraph();
         return;
     }
     // 提取器给出的节点坐标以「拼图左上角」为原点，而卫星/平面瓦片是按

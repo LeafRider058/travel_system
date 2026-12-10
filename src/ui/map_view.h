@@ -13,8 +13,11 @@
 #include "services/route_service.h"
 #include "tile_source.h"
 
+class QFrame;
 class QGraphicsPixmapItem;
 class QGraphicsScene;
+class QKeyEvent;
+class QLabel;
 class QNetworkAccessManager;
 
 enum class MapLayerMode {
@@ -34,6 +37,8 @@ public:
     void redrawGraphOverlay();                   // 仅重绘路网/节点/选点（保留已加载瓦片）
     // 真实路网提取完成并替换 service_->graph() 后调用：刷新矢量瓦片、适配新世界矩形并重绘叠加层
     void onGraphReplaced();
+    // 偏远景点无高德路网覆盖、明确回退为示意路网时放行显示
+    void acceptFallbackGraph();
     void updateCongestion(double clockSeconds);  // 时间轴变化后重着色
     void showSinglePath(const ts::ArrayList<ts::NodeId>& path);
     void showRoundTripPath(const ts::ArrayList<ts::NodeId>& path);
@@ -68,9 +73,13 @@ public:
     QPointF focusScenePos() const { return focusScenePos_; }
     QString focusLabel() const { return customGeoActive_ ? customGeoName_ : QString(); }
     bool isCampusTarget() const;
+    bool roadGraphReady() const;
 
 signals:
     void nodeClicked(int nodeId);
+    void facilitySetAsStart(int nodeId);
+    void facilitySetAsEnd(int nodeId);
+    void facilityAddWaypoint(int nodeId);
     void tileStatusChanged(const QString& status);
     // worldOrigin：拼图左上角在世界坐标中的位置。提取出的节点坐标以拼图左上角为原点，
     // 必须加上这个偏移才能与卫星/平面瓦片落在同一坐标系里。
@@ -82,6 +91,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
 
@@ -91,6 +101,14 @@ private:
     QRectF panSceneRect(const QRectF& bounds) const;
     // 命中测试：返回视口坐标下最近的可选节点，没有则 kInvalidNode
     int hitTestNode(const QPoint& viewportPos) const;
+    int hitTestFacility(const QPoint& viewportPos) const;
+    void initFacilityCard();
+    void updateFacilityCardTheme();
+    void repositionFacilityCard();
+    void showFacilityDetail(int nodeId);
+    void hideFacilityDetail();
+    void clearFacilityItems();
+    void drawFacilityMarkers();
     // 统一读取当前站点/自定义目标的 GCJ-02 经纬度与基准缩放层级，避免各处混用 WGS-84/GCJ-02 纬度
     bool currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom) const;
     void updateViewportCursor();
@@ -99,6 +117,9 @@ private:
     // 只下载「高德纯路网」图层用于提取真实道路骨架，不生成任何可见底图瓦片。
     // 矢量底图模式下仍需要它，否则真实街道提取功能会失效。
     void loadRoadSkeletonOnly();
+    // 高德平面图模式：下载同网格真实高德 2D 平面图瓦片（webrd0x style=8），
+    // 提取真实地理分布的湖泊、绿地、广场与建筑轮廓多边形喂给 TileSource。
+    void loadRealLanduseOnly();
     void fetchSingleTile(const QString& layerKey,
                          const QString& url,
                          int tx,
@@ -157,6 +178,7 @@ private:
     QGraphicsItem* backdropItem_ = nullptr;
     QList<QGraphicsItem*> tileItems_;
     QList<QGraphicsItem*> nodeItems_;
+    QList<QGraphicsItem*> facilityItems_;
     QList<QGraphicsItem*> focusItems_;
     QList<QGraphicsItem*> selectionItems_;
     QList<QGraphicsItem*> pathItems_;
@@ -182,6 +204,12 @@ private:
     QPointF stitchedRoadOrigin_{0.0, 0.0};
     double stitchedRoadMpp_ = 0.0;
     int extractedKey_ = -1;
+    QImage stitchedLanduseImage_;
+    int stitchedLanduseDone_ = 0;
+    int stitchedLanduseTotal_ = 0;
+    double stitchedLanduseMpp_ = 0.0;
+    int extractedLanduseKey_ = -1;
+    bool fallbackGraphAccepted_ = false;
     int customExtractCounter_ = 10000;
     bool userZoomed_ = false;
     bool showFacilityLabels_ = false;
@@ -192,8 +220,18 @@ private:
     QPoint pressPos_;
     QPoint lastPanPos_;
     int pressedNode_ = -1;
+    int pressedFacility_ = -1;
     bool leftPressed_ = false;
     bool panning_ = false;
+    int selectedFacilityNode_ = ts::kInvalidNode;
+    QFrame* facilityCard_ = nullptr;
+    QLabel* facIconBadge_ = nullptr;
+    QLabel* facTitleLabel_ = nullptr;
+    QLabel* facCategoryBadge_ = nullptr;
+    QLabel* facMetaLabel_ = nullptr;
+    QLabel* facHoursLabel_ = nullptr;
+    QLabel* facDescLabel_ = nullptr;
+    QLabel* facCoordLabel_ = nullptr;
     MapLayerMode layerMode_ = MapLayerMode::Amap2D;
     int tileGen_ = 0;
     int pendingTiles_ = 0;

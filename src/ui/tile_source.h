@@ -22,6 +22,7 @@
 
 #include "common/types.h"
 #include "ds/directed_graph.h"
+#include "map_landuse_extractor.h"
 #include "vector_tile.h"
 
 namespace travel::ui {
@@ -47,6 +48,10 @@ public:
     // 内容已换，缓存就会把上一个站点的瓦片继续喂给新站点。调用方传入
     // 「站点号 / 自定义定位序号」这类内容标识即可。
     void setGraph(const ts::DirectedGraph* graph, const QRectF& worldRect, int graphKey);
+    // 注入从真实高德 2D 平面图提取的地理区块（湖泊、绿地、广场、真实建筑轮廓）
+    void setRealLanduse(QVector<ExtractedLandusePolygon> polygons, int landuseKey);
+    void clearRealLanduse();
+    bool hasRealLanduse() const { return !realLanduse_.isEmpty(); }
     void clear();
 
     const QRectF& worldRect() const { return worldRect_; }
@@ -75,6 +80,8 @@ private:
     const ts::DirectedGraph* graph_ = nullptr;
     QRectF worldRect_;
     int graphKey_ = -1;
+    QVector<ExtractedLandusePolygon> realLanduse_;
+    int landuseKey_ = -1;
     QString diskDir_ = QStringLiteral("cache/tiles_v");
     QHash<QString, VectorTile> memory_;
     std::list<QString> lru_;  // front = 最近使用

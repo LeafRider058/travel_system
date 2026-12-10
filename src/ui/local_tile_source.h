@@ -40,6 +40,7 @@ public:
         renderer_.setRoadColorFn(std::move(fn));
     }
     void setFacilityLabelsVisible(bool visible);
+    void setLabelsVisible(bool visible);
     void setRoadVisible(bool visible);
     int activeZoom() const { return activeZoom_; }
     int loadedTileCount() const { return tiles_.size(); }
