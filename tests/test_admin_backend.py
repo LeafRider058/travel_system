@@ -115,7 +115,13 @@ def run_tests() -> None:
 
             st, me = api(base, "GET", "/api/admin/me", token=admin_token)
             assert st == 200 and me["user"]["name"] == "admin"
-            print("[PASS] 2. Dedicated Admin login & /api/admin/me verified")
+
+            # 自动导入的演示账号 xiaoyu / demo1234 也可正常普通登录，且无权进管理后台
+            st, demo_login = api(base, "POST", "/api/login", {"name": "xiaoyu", "password": "demo1234"})
+            assert st == 200 and demo_login["user"]["name"] == "xiaoyu", demo_login
+            st, _ = api(base, "POST", "/api/admin/login", {"name": "xiaoyu", "password": "demo1234"})
+            assert st == 403, f"demo user xiaoyu must not enter admin mode, got {st}"
+            print("[PASS] 2. Dedicated Admin login, /api/admin/me & auto-seeded demo user login verified")
 
             # 3. 注册普通用户 alice，写入兴趣/收藏/足迹/游记/评论，并校验普通用户不能进管理后台
             st, reg = api(base, "POST", "/api/register", {"name": "alice", "password": "alice1234"})

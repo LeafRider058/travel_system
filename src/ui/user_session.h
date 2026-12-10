@@ -63,6 +63,9 @@ public:
     bool login(const QString& name, const QString& password, QString* error,
                int* outRemaining = nullptr);
 
+    // 启动并切换到本地后端服务（http://127.0.0.1:8710），使离线模式可无缝升级为完整前后端模式
+    bool connectLocalBackend(QString* error = nullptr);
+
     // 注册并登录：成功返回新 uid，失败返回 -1
     int registerAndLogin(const QString& name, const QString& password, QString* error);
 
@@ -136,6 +139,8 @@ signals:
     void usersChanged();
     // 当前用户的画像 / 收藏 / 足迹变化
     void profileChanged(int uid);
+    // 后端连接状态变化（如离线态自动拉起本地后端并切换为服务器托管）
+    void remoteBackendChanged(bool connected, const QString& baseUrl);
 
 private:
     void bumpFailure(const QString& name);

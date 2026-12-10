@@ -100,6 +100,15 @@ MemberBMainWindow::MemberBMainWindow(QWidget* parent) : QMainWindow(parent) {
         refreshUserTable();
         if (catalogReady_) onRecommend();
     });
+    connect(session_, &UserSession::remoteBackendChanged, this,
+            [this](bool connected, const QString& baseUrl) {
+                remoteReady_ = connected;
+                if (connected) {
+                    remoteStatus_ = QStringLiteral("服务器存储 · %1").arg(baseUrl);
+                    refreshUsersFromServer();
+                    refreshUserTable();
+                }
+            });
 
     setupUi();
     // 同一设备上次勾选过「记住账号」：令牌有效就直接恢复身份。

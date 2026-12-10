@@ -527,23 +527,39 @@ const travel::net::RemoteStore* DiaryMainWindow::activeRemote() const {
 
 void DiaryMainWindow::setUserSession(UserSession* session) {
     session_ = session;
+    auto activateRemote = [this]() {
+        if (remoteReady_ || session_ == nullptr || !session_->isRemoteBacked()) return;
+        auto* store = activeRemote();
+        if (store == nullptr) return;
+        remoteReady_ = true;
+        int remoteUsers = 0, remoteDiaries = 0;
+        if (store->stats(&remoteUsers, &remoteDiaries) && remoteDiaries == 0 &&
+            diaryService_.count() > 0) {
+            int uploaded = 0;
+            QString pushErr;
+            store->importDiaries(diaryService_.getAllDiaries(), &uploaded, &pushErr);
+        }
+        loadDiariesFromServer();
+        onRefreshRecommend();
+        refreshAigcDiarySelector();
+        if (statusBadge_ != nullptr) {
+            statusBadge_->setStyleSheet(
+                "background:#dcfce7; color:#166534; padding:5px 12px; border-radius:12px;"
+                "font-weight:700; font-size:12px;");
+            statusBadge_->setToolTip(remoteStatus_);
+        }
+    };
+
     if (session_ != nullptr) {
         connect(session_, &UserSession::currentUserChanged, this,
                 [this](int) { syncSessionIdentity(); });
         connect(session_, &UserSession::profileChanged, this,
                 [this](int) { syncSessionIdentity(); });
-        if (!remoteReady_ && session_->isRemoteBacked()) {
-            remoteReady_ = true;
-            loadDiariesFromServer();
-            onRefreshRecommend();
-            refreshAigcDiarySelector();
-            if (statusBadge_ != nullptr) {
-                statusBadge_->setStyleSheet(
-                    "background:#dcfce7; color:#166534; padding:5px 12px; border-radius:12px;"
-                    "font-weight:700; font-size:12px;");
-                statusBadge_->setToolTip(remoteStatus_);
-            }
-        }
+        connect(session_, &UserSession::remoteBackendChanged, this,
+                [activateRemote](bool connected, const QString&) {
+                    if (connected) activateRemote();
+                });
+        activateRemote();
     }
     syncSessionIdentity();
 }

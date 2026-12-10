@@ -70,18 +70,28 @@
 
   function apiBase() {
     const custom = (state.baseUrl || "").trim().replace(/\/+$/, "");
-    return custom || window.location.origin;
+    if (custom) return custom;
+    const origin = window.location.origin;
+    if (!origin || origin === "null" || window.location.protocol === "file:") {
+      return "http://127.0.0.1:8710";
+    }
+    return origin;
   }
 
   async function api(method, path, body = null) {
     const headers = {};
     if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
     if (body !== null) headers["Content-Type"] = "application/json";
-    const res = await fetch(`${apiBase()}${path}`, {
-      method,
-      headers,
-      body: body !== null ? JSON.stringify(body) : undefined,
-    });
+    let res;
+    try {
+      res = await fetch(`${apiBase()}${path}`, {
+        method,
+        headers,
+        body: body !== null ? JSON.stringify(body) : undefined,
+      });
+    } catch (_) {
+      throw new Error(`无法连接后端服务（${apiBase()}），请先运行「启动管理员前后端.bat」或 python server/server.py`);
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 401 && path !== "/api/admin/login") {

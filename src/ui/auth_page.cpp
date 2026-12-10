@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QUrl>
@@ -14,6 +15,7 @@
 
 #include "app_icons.h"
 #include "app_theme.h"
+#include "local_backend.h"
 #include "motion.h"
 #include "remote_store.h"
 #include "services/user_service.h"
@@ -351,10 +353,19 @@ QWidget* AuthPage::createLoginForm() {
     webAdminBtn->setToolTip(QStringLiteral("在浏览器中打开独立 Web 管理员登录后台（输入特定管理员账号密码进入）"));
     connect(webAdminBtn, &QPushButton::clicked, this, [this]() {
         QString url;
-        if (session_ != nullptr && session_->remoteStore() != nullptr) {
+        if (session_ != nullptr && session_->isRemoteBacked() && session_->remoteStore() != nullptr) {
             url = session_->remoteStore()->config().baseUrl;
+        } else {
+            QString err;
+            if (!LocalBackend::ensureRunning(&url, &err)) {
+                QMessageBox::warning(this, QStringLiteral("无法启动本地后端"), err);
+                return;
+            }
+            if (session_ != nullptr) {
+                session_->connectLocalBackend();
+                refresh();
+            }
         }
-        if (url.isEmpty()) url = travel::net::RemoteConfig::load().baseUrl;
         while (url.endsWith(QLatin1Char('/'))) url.chop(1);
         QDesktopServices::openUrl(QUrl(url + QStringLiteral("/admin")));
     });
@@ -512,10 +523,14 @@ void AuthPage::refresh() {
 
     if (remoteNote_ != nullptr) {
         const bool remote = session_->isRemoteBacked();
-        remoteNote_->setVisible(remote);
-        if (remote) {
+        remoteNote_->setVisible(true);
+        if (remote && session_->remoteStore() != nullptr) {
             remoteNote_->setText(
-                QStringLiteral("账号由服务器托管：口令在服务端校验（PBKDF2），本地只保留画像快照。"));
+                QStringLiteral("在线后端：%1 · 管理员账号 admin / admin123456 · 演示账号 xiaoyu / demo1234")
+                    .arg(session_->remoteStore()->config().baseUrl));
+        } else {
+            remoteNote_->setText(
+                QStringLiteral("演示账号：xiaoyu / demo1234 · 管理员模式：直接输入 admin / admin123456（将自动启动本地后端）"));
         }
     }
 }

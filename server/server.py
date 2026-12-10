@@ -244,6 +244,56 @@ class Store:
             self._conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES('banned_words_seeded', '1')")
 
+        # 首次初始化若库里只有管理员账号，顺手把仓库自带的 12 个演示账号（密码均为 demo1234）
+        # 作为普通用户导入，避免演示账号在服务端无法登录，同时保留专属 admin 管理员的唯一性。
+        demo_seeded = self._conn.execute(
+            "SELECT value FROM meta WHERE key='demo_users_seeded'").fetchone()
+        if demo_seeded is None:
+            csv_path = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "data", "users", "users.csv")
+            if os.path.isfile(csv_path):
+                try:
+                    with open(csv_path, "r", encoding="utf-8") as fh:
+                        for raw_line in fh:
+                            line = raw_line.strip()
+                            if not line or line.startswith("#"):
+                                continue
+                            parts = line.split(",")
+                            if len(parts) < 7:
+                                continue
+                            uname = parts[1].strip()
+                            p_hash = parts[2].strip()
+                            salt = parts[3].strip()
+                            if not uname or uname == admin_name:
+                                continue
+                            if self._conn.execute(
+                                    "SELECT 1 FROM users WHERE name = ?", (uname,)).fetchone():
+                                continue
+                            stored = p_hash if "$" in p_hash else f"fnv1a1024${p_hash}"
+                            cur = self._conn.execute(
+                                "INSERT INTO users(name, password_hash, salt, role, status,"
+                                " created_at, updated_at) VALUES(?,?,?,'user','active',?,?)",
+                                (uname, stored, salt, now, now))
+                            new_uid = int(cur.lastrowid)
+                            for tag in (t.strip() for t in parts[4].split("|") if t.strip()):
+                                self._conn.execute(
+                                    "INSERT OR IGNORE INTO user_interests(uid, tag) VALUES(?,?)",
+                                    (new_uid, tag))
+                            for fav in (x.strip() for x in parts[5].split("|") if x.strip().isdigit()):
+                                self._conn.execute(
+                                    "INSERT OR IGNORE INTO user_favorites(uid, poi_uid, created_at)"
+                                    " VALUES(?,?,?)", (new_uid, int(fav), now))
+                            for idx, hist in enumerate(
+                                    x.strip() for x in parts[6].split("|") if x.strip().isdigit()):
+                                self._conn.execute(
+                                    "INSERT OR IGNORE INTO user_history(uid, poi_uid, visited_at)"
+                                    " VALUES(?,?,?)", (new_uid, int(hist), now - idx))
+                except OSError:
+                    pass
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('demo_users_seeded', '1')")
+
     # -- 基础 ------------------------------------------------------------
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:
@@ -1163,9 +1213,13 @@ class Handler(BaseHTTPRequestHandler):
     downloads_dir: str = ""
 
     # -- 工具 ------------------------------------------------------------
-    def log_message(self, fmt, *args):  # 精简日志，带时间戳
-        sys.stderr.write("[%s] %s - %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
-                                             self.address_string(), fmt % args))
+    def log_message(self, fmt, *args):  # 精简日志，带时间戳（兼容 pythonw 无 stderr 场景）
+        if sys.stderr is not None:
+            try:
+                sys.stderr.write("[%s] %s - %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                                                     self.address_string(), fmt % args))
+            except OSError:
+                pass
 
     def _send(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1897,6 +1951,13 @@ def main() -> int:
     Handler.web_dir = args.web_dir
     Handler.downloads_dir = args.downloads_dir
 
+    def safe_print(msg: str) -> None:
+        if sys.stdout is not None:
+            try:
+                print(msg, flush=True)
+            except OSError:
+                pass
+
     extra_httpd = None
     if args.web_port and args.web_port != args.port:
         try:
@@ -1904,19 +1965,19 @@ def main() -> int:
             extra_httpd.daemon_threads = True
             t = threading.Thread(target=extra_httpd.serve_forever, daemon=True)
             t.start()
-            print("travel_system Web listening on %s:%d" % (args.host, args.web_port), flush=True)
+            safe_print("travel_system Web listening on %s:%d" % (args.host, args.web_port))
         except OSError as exc:
-            print("warning: could not bind web-port %d: %s" % (args.web_port, exc), flush=True)
+            safe_print("warning: could not bind web-port %d: %s" % (args.web_port, exc))
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
-    print("travel_system API listening on %s:%d  db=%s  admin=%s"
-          % (args.host, args.port, args.db, args.admin_user), flush=True)
-    print("Admin Web Console: http://127.0.0.1:%d/admin" % args.port, flush=True)
+    safe_print("travel_system API listening on %s:%d  db=%s  admin=%s"
+               % (args.host, args.port, args.db, args.admin_user))
+    safe_print("Admin Web Console: http://127.0.0.1:%d/admin" % args.port)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\nbye", flush=True)
+        safe_print("\nbye")
     finally:
         httpd.server_close()
         if extra_httpd is not None:

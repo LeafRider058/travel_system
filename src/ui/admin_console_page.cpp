@@ -27,6 +27,7 @@
 #include <QVBoxLayout>
 
 #include "app_theme.h"
+#include "local_backend.h"
 #include "services/user_service.h"
 #include "storage/attraction_catalog.h"
 #include "user_session.h"
@@ -134,7 +135,8 @@ QWidget* AdminConsolePage::createGuardView() {
 
     auto* card = new QFrame(page);
     card->setObjectName(QStringLiteral("AdminGuardCard"));
-    card->setMaximumWidth(520);
+    card->setMinimumWidth(560);
+    card->setMaximumWidth(660);
     card->setStyleSheet(QStringLiteral(
         "QFrame#AdminGuardCard { background:#FFFFFF; border:1px solid %1; border-radius:16px; }")
                             .arg(QString::fromUtf8(line::kHair)));
@@ -167,17 +169,24 @@ QWidget* AdminConsolePage::createGuardView() {
 
     auto* btnRow = new QHBoxLayout();
     btnRow->setSpacing(10);
-    guardLoginBtn_ = new QPushButton(QStringLiteral("🔐 去登录管理员账号"), card);
+    auto* bootBtn = new QPushButton(QStringLiteral("🚀 启动本地后端"), card);
+    bootBtn->setCursor(Qt::PointingHandCursor);
+    bootBtn->setMinimumHeight(38);
+    connect(bootBtn, &QPushButton::clicked, this, &AdminConsolePage::onStartLocalBackend);
+
+    guardLoginBtn_ = new QPushButton(QStringLiteral("🔐 管理员登录"), card);
+    guardLoginBtn_->setProperty("role", "secondary");
     guardLoginBtn_->setCursor(Qt::PointingHandCursor);
     guardLoginBtn_->setMinimumHeight(38);
     connect(guardLoginBtn_, &QPushButton::clicked, this, &AdminConsolePage::loginRequested);
 
-    auto* webBtn = new QPushButton(QStringLiteral("🌐 打开 Web 管理后台"), card);
+    auto* webBtn = new QPushButton(QStringLiteral("🌐 Web 管理后台"), card);
     webBtn->setProperty("role", "secondary");
     webBtn->setCursor(Qt::PointingHandCursor);
     webBtn->setMinimumHeight(38);
     connect(webBtn, &QPushButton::clicked, this, &AdminConsolePage::onOpenWebAdmin);
 
+    btnRow->addWidget(bootBtn);
     btnRow->addWidget(guardLoginBtn_);
     btnRow->addWidget(webBtn);
     btnRow->addStretch(1);
@@ -1499,13 +1508,39 @@ void AdminConsolePage::onTestModeration() {
     }
 }
 
+void AdminConsolePage::onStartLocalBackend() {
+    if (session_ == nullptr) return;
+    QString err;
+    if (!session_->connectLocalBackend(&err)) {
+        QMessageBox::warning(this, QStringLiteral("启动本地后端失败"), err);
+        return;
+    }
+    // 已连接本地后端，但当前身份若尚未通过服务端登录获取 Bearer 令牌，则跳登录页完成管理员校验
+    travel::net::RemoteStore* store = nullptr;
+    if (ensureAdminRemote(&store)) {
+        refreshAll();
+    } else {
+        QMessageBox::information(
+            this, QStringLiteral("本地后端已启动"),
+            QStringLiteral("本地后端服务已就绪（http://127.0.0.1:8710）。\n"
+                           "请在登录页输入管理员账号（默认 admin / admin123456）完成身份校验即可进入。"));
+        emit loginRequested();
+    }
+}
+
 void AdminConsolePage::onOpenWebAdmin() {
     QString baseUrl;
-    if (session_ != nullptr && session_->remoteStore() != nullptr) {
+    if (session_ != nullptr && session_->isRemoteBacked() && session_->remoteStore() != nullptr) {
         baseUrl = session_->remoteStore()->config().baseUrl;
-    }
-    if (baseUrl.isEmpty()) {
-        baseUrl = travel::net::RemoteConfig::load().baseUrl;
+    } else {
+        QString err;
+        if (!LocalBackend::ensureRunning(&baseUrl, &err)) {
+            QMessageBox::warning(this, QStringLiteral("无法启动本地后端"), err);
+            return;
+        }
+        if (session_ != nullptr) {
+            session_->connectLocalBackend();
+        }
     }
     while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
     QDesktopServices::openUrl(QUrl(baseUrl + QStringLiteral("/admin")));

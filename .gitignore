@@ -111,6 +111,7 @@ runtime_data/
 aigc_output/
 temp/
 shots/
+server/data/
 data/diaries.tdat
 *.avi
 *.lnk

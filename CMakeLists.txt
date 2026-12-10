@@ -207,6 +207,8 @@ if(TS_BUILD_GUI)
             src/ui/map_quality.h
             src/ui/remote_store.cpp
             src/ui/remote_store.h
+            src/ui/local_backend.cpp
+            src/ui/local_backend.h
             src/ui/vector_tile.cpp
             src/ui/vector_tile.h
             src/ui/map_style.cpp

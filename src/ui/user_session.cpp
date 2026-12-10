@@ -10,6 +10,7 @@
 #include <QSettings>
 #include <QUuid>
 
+#include "local_backend.h"
 #include "remote_store.h"
 #include "services/user_service.h"
 #include "storage/user_store.h"
@@ -152,6 +153,43 @@ void UserSession::clearFailure(const QString& name) {
     lockedUntil_.remove(key);
 }
 
+bool UserSession::connectLocalBackend(QString* error) {
+    if (remote_ == nullptr) {
+        if (error != nullptr) *error = QStringLiteral("服务器通道未初始化");
+        return false;
+    }
+    QString baseUrl;
+    QString err;
+    if (!LocalBackend::ensureRunning(&baseUrl, &err)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+
+    travel::net::RemoteConfig cfg = remote_->config();
+    cfg.baseUrl = baseUrl;
+    cfg.enabled = true;
+    remote_->setConfig(cfg);
+    travel::net::RemoteStore::setGlobalOverride(baseUrl);
+    remoteBacked_ = true;
+
+    // 同步服务端公开用户摘要到本地内存视图（保证注册重名提示与列表与服务端一致）
+    QVector<travel::net::RemoteUserSummary> summaries;
+    if (users_ != nullptr && remote_->listUsers(&summaries)) {
+        users_->clear();
+        for (const auto& s : summaries) {
+            ts::ArrayList<std::string> tags;
+            for (const QString& t : s.interests) tags.pushBack(t.toStdString());
+            users_->upsertProfile(
+                s.uid, s.name.toStdString(), tags, ts::ArrayList<int>(), ts::ArrayList<int>(),
+                s.role == QStringLiteral("admin") ? ts::UserRole::kAdmin : ts::UserRole::kUser);
+        }
+    }
+
+    emit remoteBackendChanged(true, baseUrl);
+    emit usersChanged();
+    return true;
+}
+
 bool UserSession::login(const QString& name, const QString& password, QString* error,
                         int* outRemaining) {
     const QString user = name.trimmed();
@@ -162,6 +200,27 @@ bool UserSession::login(const QString& name, const QString& password, QString* e
         }
         if (outRemaining != nullptr) *outRemaining = 0;
         return false;
+    }
+
+    // 离线模式下用户输入「admin」（或本地后端已在 127.0.0.1:8710 运行但尚未连接）时，
+    // 自动拉起/接入本地后端，确保输入 admin / admin123456 开箱即用进入完整管理员模式。
+    if (!remoteBacked_ && remote_ != nullptr && users_ != nullptr &&
+        users_->findByName(user.toStdString()) == nullptr) {
+        const QString envAdmin = qEnvironmentVariable("TS_ADMIN_USER", QStringLiteral("admin")).trimmed();
+        const bool isAdminLogin = (user.compare(QStringLiteral("admin"), Qt::CaseInsensitive) == 0) ||
+                                  (!envAdmin.isEmpty() && user == envAdmin);
+        if (isAdminLogin || LocalBackend::isRunning()) {
+            QString bootErr;
+            if (connectLocalBackend(&bootErr)) {
+                // 已切换为 remoteBacked_ = true，继续走下方服务端 PBKDF2 校验
+            } else if (user == QLatin1String("admin") && password == QLatin1String("admin123456")) {
+                // 极端无 Python 环境兜底：仅在内存中补建 admin 管理员，不改写 data/users/users.csv
+                int adminUid = -1;
+                if (users_->registerUser("admin", "admin123456", &adminUid) == ts::UserResult::Ok) {
+                    users_->setRole(adminUid, ts::UserRole::kAdmin);
+                }
+            }
+        }
     }
 
     int uid = -1;

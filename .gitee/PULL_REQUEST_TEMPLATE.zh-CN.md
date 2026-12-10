@@ -1,26 +1,23 @@
 ### 相关的Issue
 
-新增全栈管理员模式（独立 Web 管理后台 + Qt 桌面端原生管理控制台 + Python/SQLite 管理员治理后端）。
+修复管理员账号（`admin / admin123456`）在默认离线模式下登录失败、未自动启动本地后端、演示账号在服务端缺失以及 `file:///` 直开 Web 后台报错的问题。
 
 ### 原因（目的、解决的问题等）
 
-提供需要特定管理员账号密码校验才能进入的完整前后端管理员模式，实现读取用户完整数据、账号封禁/禁言/解封、评论封禁屏蔽/恢复/彻底删除、评论区违禁词设置与实时拦截打码、全站违规扫描与操作审计日志等治理能力。
+确保无论用户直接双击桌面快捷方式、点击 Web 管理后台，还是双击 `启动管理员前后端.bat`，输入 `admin / admin123456` 或演示账号 `xiaoyu / demo1234` 都能一步成功登录并进入完整可用的前后端管理员模式。
 
 ### 描述（做了什么，变更了什么）
 
-1. **后端数据库与 `/api/admin/*` 治理 API**（`server/schema.sql`、`server/server.py`、`server/deploy.sh`）：
-   - 自动初始化默认管理员账号（`admin` / `admin123456`，支持 `--admin-user` / `--admin-password` 及环境变量覆盖），新增 `POST /api/admin/login` 专属鉴权入口（普通用户 403 拒绝）；
-   - 升级 `users`（`status`/`ban_reason`/`ban_until`/`last_login_at`）与 `diary_comments`（`author_uid`/`status`/`moderation_reason`/`moderated_by`/`moderated_at`），新增 `banned_words` 与 `admin_audit_logs` 表及旧库无损迁移逻辑；
-   - 实现账号封禁（立刻阻断已有 Token 与新登录）、禁言（阻断发评/发游记）、到期自动解封、深度读取用户档案、评论封禁屏蔽/恢复/级联删除、违禁词库 CRUD（`block` 禁止发布 / `mask` 替换 `***` + 防插空格绕过）、全站存量评论违禁词扫描、审计日志与 JSON 快照导出。
-2. **独立 Web 管理后台前端**（`server/web/admin.html`、`server/web/admin.css`、`server/web/admin.js`、`server/web/index.html`）：
-   - 零外部依赖响应式单页控制台（`/admin`），含专属管理员登录门禁、运营概览、用户列表与完整数据侧滑抽屉、封禁/禁言弹窗、评论审核与一键扫描、违禁词管理与实时测试器、游记管理及审计日志。
-3. **Qt 6 桌面客户端原生管理员模式与实时审核联动**（`src/ui/remote_store.{h,cpp}`、`src/ui/diary_main_window.cpp`、`include/ui/diary_main_window.h`、`src/ui/admin_console_page.{h,cpp}`、`src/ui/unified_app_window.{h,cpp}`、`src/ui/app_icons.h`、`src/ui/auth_page.cpp`、`src/ui/main.cpp`、`CMakeLists.txt`）：
-   - 扩展 `RemoteStore` 全部管理员 REST 接口与精准错误透传；评论/游记提交先过服务端禁言与违禁词校验，被拒提示真实原因且不污染本地；前台优雅渲染被管理员屏蔽的评论；
-   - 新增原生 `AdminConsolePage` 四大管理板块，并在侧栏为管理员动态解锁专属 **「🛡 管理后台」**（非管理员自动隐藏与拦截），同时在登录页与管理页提供一键直达 Web 管理后台入口。
-4. **自动化测试与文档**（`tests/test_admin_backend.py`、`docs/18_admin_console.md`）。
+1. **新增本地后端自动探测与静默拉起模块**（`src/ui/local_backend.{h,cpp}`、`CMakeLists.txt`）：
+   - 自动校验并跳过 `C:\Python27\python.exe` 与 WindowsApps 假存根，定位真实 Python 3.10+（Windows 下自动使用 `pythonw.exe` 无黑框静默启动 `server/server.py`）；
+   - `server/server.py` 兼容 `pythonw.exe` 无 stdout/stderr 场景，并在首次建库时自动导入 `data/users/users.csv` 中的 12 个演示账号（`xiaoyu` 等，口令 `demo1234` 保持可用，且普通用户角色不越权管理员）。
+2. **无缝升级登录与双端同步**（`src/ui/user_session.{h,cpp}`、`src/ui/member_b_main_window.cpp`、`src/ui/diary_main_window.cpp`、`src/ui/auth_page.cpp`、`src/ui/admin_console_page.{h,cpp}`）：
+   - 离线态下输入 `admin / admin123456` 或点击「🛡 Web 管理后台」时自动拉起并切换至 `http://127.0.0.1:8710`，实时同步用户表与游记库并直接进入管理员模式；
+   - 修复 Web 管理后台 `server/web/admin.js` 在 `file:///` 打开时的默认接口地址与中文错误提示；
+   - 优化 `AdminConsolePage` 引导卡片宽度与按钮文案，避免文字截断，并新增根目录一键启动脚本 `启动管理员前后端.bat`；在 `.gitignore` 中忽略 `server/data/` 运行时库文件。
 
 ### 测试用例（新增、改动、可能影响的功能）
 
-1. `tests/test_admin_backend.py` 全栈后端端到端验收 **9/9 PASS**。
-2. `cmake --build build --parallel` 全目标零警告零错误，`ctest` **7/7 (100% PASS)**。
-3. `remote_check.exe` 服务器存储往返自检 **PASS**；桌面端 `--login=admin:admin123456 --page=7` 浅色/深色实景截图验收通过。
+1. `tests/test_admin_backend.py` 全部 **9/9 PASS**（新增验证 `xiaoyu / demo1234` 正常登录且访问 `/api/admin/login` 返回 403）。
+2. `ctest` 全部 **7/7 (100% PASS)**（`data/users/users.csv` 与 `test_member_b` 保持 100% 兼容）。
+3. 零配置（不传 `--server`，未预启后端）实测 `travel_system.exe --forget-login --login=admin:admin123456 --page=7` 成功自动拉起本地后端、校验通过并完整渲染 13 名用户与管理控制台。

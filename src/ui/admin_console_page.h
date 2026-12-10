@@ -92,6 +92,7 @@ private:
     void onTestModeration();
 
     // 快捷入口
+    void onStartLocalBackend();
     void onOpenWebAdmin();
 
     UserSession* session_ = nullptr;
