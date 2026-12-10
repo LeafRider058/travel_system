@@ -16,6 +16,7 @@
 #include <QTextBrowser>
 #include <QTextEdit>
 #include <QTimer>
+#include <QUrl>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,9 @@ private slots:
     void onFullTextSearch();
     void onDiaryRowChanged(int row);
     void onSubmitRating();
+    // 评论区的点赞 / 点踩 / 回复：富文本里用 href 承载动作，点中后回到这里处理
+    void onCommentAnchorClicked(const QUrl& url);
+    void onCancelReply();
 
     void onAddImage();
     void onAddVideo();
@@ -79,6 +83,12 @@ private:
     void populateDiaryFeed(const std::vector<DiaryEntry>& entries);
     void updateCategoryPillStyles();
     void showDiaryDetail(const DiaryEntry& entry);
+    // 评论区 HTML：顶层点评 + 楼中楼回复 + 赞踩按钮，单独抽出来便于找到样式
+    QString buildCommentsHtml(const DiaryEntry& entry) const;
+    QString currentVoterName() const;   // 当前以谁的身份点赞/回复
+    void refreshDetailKeepingScroll();  // 投票后原地重绘，滚动位置不跳
+    void setReplyTarget(int commentId, const QString& authorName);
+    void updateReplyBar();
     void refreshAigcDiarySelector();
     void saveRepository();
 
@@ -103,6 +113,10 @@ private:
     bool ensureServerSession(QString* outName);
     int selectedUserId_ = -1;    // 服务器会话对应的 uid（离线模式为 -1）
     QString selectedUserName_;   // 该 uid 的用户名，用作新日记的作者
+    // 当前这份日记数据是按哪个 uid 的视角拉回来的。
+    // 登录前后「我投过什么票」完全不同，换了身份就得重新拉一次，
+    // 否则赞踩选中态要等下次启动才对。
+    int fetchedViewerUid_ = -2;
 
     // 顶部用户栏
     QComboBox* userCombo_ = nullptr;
@@ -126,6 +140,12 @@ private:
     QTextBrowser* detailBrowser_ = nullptr;
     QLineEdit* commentInput_ = nullptr;
     QDoubleSpinBox* rateSpin_ = nullptr;
+    // 回复模式提示条：正在回复谁、可取消。隐藏时完全不占高度。
+    QWidget* replyBar_ = nullptr;
+    QLabel* replyLabel_ = nullptr;
+    QPushButton* replyCancelBtn_ = nullptr;
+    int replyTargetId_ = 0;          // 0 = 普通点评；非 0 = 回复该条评论
+    QString replyTargetAuthor_;
     QTabWidget* mainTabs_ = nullptr;
 
     // Tab 2: 撰写与无损压缩

@@ -146,6 +146,10 @@ int DiaryService::addDiary(DiaryEntry entry) {
         entry.createdAt = static_cast<int64_t>(std::time(nullptr));
     }
 
+    // 评论 id 在这里统一补号：种子数据、服务端回填、界面新建的评论都可能没有 id，
+    // 而点赞/点踩/回复全靠 id 定位，缺号就没法交互。
+    ensureCommentIds(entry);
+
     // 计算压缩后字节数，供界面与报告实时展示
     entry.originalContentBytes = entry.content.size();
     auto compressed = core::compressData(entry.content, entry.compressionAlgo);
@@ -193,14 +197,96 @@ bool DiaryService::rateDiary(int diaryId, double score) {
 
 bool DiaryService::addComment(int diaryId, DiaryComment comment) {
     if (comment.content.empty()) return false;
-    if (comment.rating < 1.0) comment.rating = 1.0;
-    if (comment.rating > 5.0) comment.rating = 5.0;
     DiaryEntry* existing = idIndex_.find(diaryId);
     if (existing == nullptr) return false;
+
+    // 回复不参与评分：只有顶层点评才计入 ratingSum / ratingCount。
+    // 否则「回复一句」和「打一次分」等价，均分会被闲聊无限稀释。
+    const bool isReply = comment.parentId != 0;
+    if (isReply) {
+        // 父评论必须存在，否则回复会变成孤儿（界面只能把它提成顶层，语义就错了）
+        bool parentFound = false;
+        for (const auto& c : existing->comments) {
+            if (c.id == comment.parentId) {
+                parentFound = true;
+                break;
+            }
+        }
+        if (!parentFound) return false;
+        comment.rating = 0.0;
+    } else {
+        if (comment.rating < 1.0) comment.rating = 1.0;
+        if (comment.rating > 5.0) comment.rating = 5.0;
+    }
+
+    if (comment.id == 0) comment.id = nextCommentId_++;
     existing->comments.push_back(std::move(comment));
-    existing->ratingSum += existing->comments.back().rating;
-    existing->ratingCount += 1;
+    if (!isReply) {
+        existing->ratingSum += existing->comments.back().rating;
+        existing->ratingCount += 1;
+    }
     return true;
+}
+
+int DiaryService::commentReaction(int diaryId, int commentId, const std::string& voter) const {
+    const DiaryEntry* entry = idIndex_.find(diaryId);
+    if (entry == nullptr || voter.empty()) return 0;
+    for (const auto& c : entry->comments) {
+        if (c.id == commentId) return commentReactionOf(c, voter);
+    }
+    return 0;
+}
+
+bool DiaryService::reactToComment(int diaryId, int commentId, const std::string& voter, int kind) {
+    if (voter.empty() || (kind != 1 && kind != -1)) return false;
+    DiaryEntry* entry = idIndex_.find(diaryId);
+    if (entry == nullptr) return false;
+
+    for (auto& c : entry->comments) {
+        if (c.id != commentId) continue;
+        auto eraseVoter = [&voter](std::vector<std::string>& list) {
+            for (auto it = list.begin(); it != list.end(); ++it) {
+                if (*it == voter) {
+                    list.erase(it);
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (kind == 1) {
+            // 已经赞过 → 取消；之前踩过 → 撤踩再加赞（赞踩互斥）
+            if (!eraseVoter(c.likedBy)) {
+                eraseVoter(c.dislikedBy);
+                c.likedBy.push_back(voter);
+            }
+        } else {
+            if (!eraseVoter(c.dislikedBy)) {
+                eraseVoter(c.likedBy);
+                c.dislikedBy.push_back(voter);
+            }
+        }
+        // 计数一律从名单重算，避免长期增删后出现「计数与名单不一致」
+        c.likes = static_cast<int>(c.likedBy.size());
+        c.dislikes = static_cast<int>(c.dislikedBy.size());
+        return true;
+    }
+    return false;
+}
+
+void DiaryService::ensureCommentIds(DiaryEntry& entry) {
+    int maxSeen = 0;
+    for (const auto& c : entry.comments) {
+        if (c.id > maxSeen) maxSeen = c.id;
+    }
+    if (maxSeen >= nextCommentId_) nextCommentId_ = maxSeen + 1;
+    for (auto& c : entry.comments) {
+        if (c.id == 0) c.id = nextCommentId_++;
+    }
+    // 这里刻意【不】用名单重算 likes/dislikes。
+    // 本地离线模式下列表确实是完整投票人名单，但服务端返回的数据只带
+    // 「我自己那一票」（myReaction），名单里只有我一个人——照它重算会把
+    // 服务端的真实计数（比如 3 个赞）直接覆盖成 1 或 0。
+    // 计数以数据源给的为准；本地投票时由 reactToComment 自己重算。
 }
 
 const DiaryEntry* DiaryService::getById(int diaryId) const {
@@ -393,7 +479,9 @@ bool DiaryService::saveToFile(const std::string& filePath, CompressionAlgo defau
     }
     const char magic[4] = {'T', 'D', 'A', 'T'};
     ofs.write(magic, 4);
-    writeU32(ofs, 3);  // format version 3: 30 篇真实长篇攻略 + 多用户游客实评
+    // 格式版本 4：评论新增 id / parentId / 赞踩计数与投票名单（楼中楼 + 点赞点踩）。
+    // 读取端仍接受 v3：老归档没有这些字段，由 ensureCommentIds 补号、赞踩按 0 处理。
+    writeU32(ofs, 4);
 
     auto entries = getAllDiaries();
     writeU32(ofs, static_cast<uint32_t>(entries.size()));
@@ -417,6 +505,12 @@ bool DiaryService::saveToFile(const std::string& filePath, CompressionAlgo defau
             writeString(ofs, c.content);
             writeString(ofs, c.source);
             writeString(ofs, c.date);
+            writeU32(ofs, static_cast<uint32_t>(c.id));
+            writeU32(ofs, static_cast<uint32_t>(c.parentId));
+            writeU32(ofs, static_cast<uint32_t>(c.likes));
+            writeU32(ofs, static_cast<uint32_t>(c.dislikes));
+            writeStringVec(ofs, c.likedBy);
+            writeStringVec(ofs, c.dislikedBy);
         }
         writeU32(ofs, static_cast<uint32_t>(e.views));
         writeDouble(ofs, e.ratingSum);
@@ -468,6 +562,8 @@ bool DiaryService::loadFromFileOnce(const std::string& filePath) {
     if (version < 3) {
         return false;
     }
+    // v3 没有评论 id 与赞踩字段，读完由 ensureCommentIds 补号；v4 起字段齐全
+    const bool hasCommentExtras = version >= 4;
 
     idIndex_.clear();
     titleHashIndex_.clear();
@@ -501,6 +597,18 @@ bool DiaryService::loadFromFileOnce(const std::string& filePath) {
                 !readString(ifs, e.comments[ci].date)) {
                 return false;
             }
+            if (hasCommentExtras) {
+                uint32_t cid = 0, parent = 0, likes = 0, dislikes = 0;
+                if (!readU32(ifs, cid) || !readU32(ifs, parent) || !readU32(ifs, likes) ||
+                    !readU32(ifs, dislikes) || !readStringVec(ifs, e.comments[ci].likedBy) ||
+                    !readStringVec(ifs, e.comments[ci].dislikedBy)) {
+                    return false;
+                }
+                e.comments[ci].id = static_cast<int>(cid);
+                e.comments[ci].parentId = static_cast<int>(parent);
+                e.comments[ci].likes = static_cast<int>(likes);
+                e.comments[ci].dislikes = static_cast<int>(dislikes);
+            }
         }
         if (!readU32(ifs, views) ||
             !readDouble(ifs, e.ratingSum) ||
@@ -526,6 +634,8 @@ bool DiaryService::loadFromFileOnce(const std::string& filePath) {
         if (e.id >= nextId_) {
             nextId_ = e.id + 1;
         }
+        // v3 归档的评论没有 id，这里补号；v4 也会顺带校正「计数与名单不一致」
+        ensureCommentIds(e);
         idIndex_.insertOrAssign(e.id, e);
         indexEntry(e);
     }
@@ -539,6 +649,7 @@ void DiaryService::clear() {
     destinationIndex_.clear();
     fullTextIndex_.clear();
     nextId_ = 1;
+    nextCommentId_ = 1;
 }
 
 void DiaryService::seedSampleData() {

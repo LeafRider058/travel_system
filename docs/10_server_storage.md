@@ -73,11 +73,21 @@ Qt 客户端 (travel_system.exe)
 | `diaries` | `id` | `title`、`author_id`、`author_name`、`destination`、`source_info`、`content`、`views`、`rating_sum`、`rating_count`、`created_at`、`compression_algo`、`original_bytes`、`compressed_bytes` | `id` 与客户端 `DiaryEntry.id` 对齐，便于迁移与回读 |
 | `diary_tags` | (`diary_id`,`tag`) | — | 标签 |
 | `diary_media` | `id` AUTOINCREMENT | `diary_id`、`kind`（`image`/`video`）、`path` | 媒体路径 |
-| `diary_comments` | `id` AUTOINCREMENT | `diary_id`、`author`、`rating`、`content`、`source`、`date` | 游客点评 |
+| `diary_comments` | `id` AUTOINCREMENT | `diary_id`、`author`、`rating`、`content`、`source`、`date`、`parent_id` | 游客点评；`parent_id`＝0 为顶层点评，非 0 表示回复该评论（只一层楼） |
+| `comment_reactions` | (`comment_id`,`uid`) | `kind`（1 赞 / -1 踩）、`created_at` | 评论点赞点踩。主键含 uid 保证**一人一票**，删除评论级联清理 |
 | `meta` | `key` | `value` | 版本号等元信息 |
 
 `schema.sql` 中同时设置 `PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`，
 所有子表对主表 `ON DELETE CASCADE`。
+
+**旧库升级（赞踩与楼中楼是后加的）**：`Store.__init__` 先跑 `schema.sql`，再跑 `_migrate()`。
+旧库的 `diary_comments` 没有 `parent_id`，`_migrate()` 会补一列（默认 0，即历史点评全部视为顶层），
+然后再建 `idx_comments_parent`。
+
+> 踩过的坑：最初把 `CREATE INDEX ... ON diary_comments(parent_id)` 写在 `schema.sql` 里，
+> 而 `executescript` 跑在 `_migrate()` **之前**，旧库还没有这一列，直接
+> `sqlite3.OperationalError: no such column: parent_id`，服务连启动都起不来。
+> 索引这类依赖新列的语句必须放在「补列之后」。
 
 ### 2.3 接口清单
 
@@ -96,7 +106,8 @@ Qt 客户端 (travel_system.exe)
 | DELETE | `/api/diaries/<id>` | **Bearer** | 删除日记 |
 | POST | `/api/diaries/<id>/view` | 否 | 浏览量 +1（公开计数） |
 | POST | `/api/diaries/<id>/rate` | **Bearer** | 打分（1.0–5.0） |
-| POST | `/api/diaries/<id>/comments` | **Bearer** | 发表点评 |
+| POST | `/api/diaries/<id>/comments` | **Bearer** | 发表点评 / 回复（带 `parentId`），返回新评论 `id` |
+| POST | `/api/diaries/<id>/comments/<cid>/react` | **Bearer** | 评论点赞点踩，`{"kind":"like"|"dislike"|"none"}`，返回最新 `{likes,dislikes,myReaction}` |
 | POST | `/api/users/import` | 否（迁移通道） | 批量导入旧 CSV 账号，保留原摘要 |
 | POST | `/api/diaries/import` | 否（迁移通道） | 批量导入旧 `.tdat` 日记，保留原 id |
 

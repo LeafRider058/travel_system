@@ -286,7 +286,8 @@ travel_system/
 │   ├── 13_app_settings.md            # settings page and local preferences: splash policy, UI scale, shortcuts
 │   ├── 14_ui_redesign.md             # UI redesign: deep-sea → aurora theme and token system
 │   ├── 15_dark_mode.md               # Dual theme: light softening, dark mode, semantic colour rewriting
-│   └── 16_performance.md             # Responsiveness: streaming chat, tile governance, faster startup
+│   ├── 16_performance.md             # Responsiveness: streaming chat, tile governance, faster startup
+│   └── 17_comment_reactions.md       # Comment like/dislike and one-level replies: anchor pills, one vote per user
 ├── data/
 │   ├── README.md                     # field dictionary, provenance, reproduction
 │   ├── raw/                          # attraction pipeline: SPARQL → enrich → CSV (471 rows)
@@ -486,6 +487,21 @@ screen settles (yielding the event loop between pages), so every page switch is 
 gained LRU eviction (cap 8000 tiles, pruned to 70% when exceeded) instead of growing without bound.
 Design, the five control experiments and pitfalls: [docs/16_performance.md](docs/16_performance.md).
 
+### 8.9 Likes, dislikes and replies on diary reviews
+
+Every review in the diary detail view carries **👍 / 👎 / reply** pills:
+
+- **One vote per user**: tapping the same pill again cancels it, tapping the opposite one moves the vote
+  (like and dislike are mutually exclusive); an account is required, with an inline prompt when missing;
+- **Replies**: tapping "reply" shows "replying to @someone" above the input (cancellable). Replies hang under
+  the top-level review as a single-level thread and **do not count as a rating** (only top-level reviews feed
+  the average score);
+- **Counts and "how I voted" persist**: offline into `data/diaries.tdat` (archive raised to v4, v3 files still
+  readable with comment ids auto-assigned), online into the server `comment_reactions` table.
+
+The pills are rich-text anchors; `build/bin/anchor_probe.exe` verifies they are actually clickable.
+Design, the four pitfalls and the server migration: [docs/17_comment_reactions.md](docs/17_comment_reactions.md).
+
 ---
 
 ## 9. Tests and Verification
@@ -498,7 +514,7 @@ ctest --test-dir build --output-on-failure   # run all seven CTest targets
 | :--- | :--- | :--- |
 | `ts_tests` | directed graph / shortest path / A\* / ALT bounds / layered graph / three TSP algorithms / permission model | **149 passed, 0 failed** |
 | `test_member_b` | Trie / inverted index / hash / three Top-K algorithms / nearby / multi-user / attraction import | **3,282 passed, 0 failed** |
-| `test_member_c` | hash table, skip list, KMP / BMH / AC, Huffman / LZ77, diary service end to end | 5 groups PASS + 10 benchmarks |
+| `test_member_c` | hash table, skip list, KMP / BMH / AC, Huffman / LZ77, diary service end to end, comment like/dislike and one-level reply persistence (own counter, works under Release) | 6 groups PASS + 10 benchmarks |
 | `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation, stitch-origin alignment, long edges crossing tiles, network extraction (closed loops / dashed-trail bridging / patch stitching / hairpin bends), unique scenic coordinates | **100 passed, 0 failed** |
 | `ts_theme_tests` | Semantic colour mapping for both themes, idempotency guard, round-trip stability | **all passed** |
 | `test_llm_api` | request/response protocol for 17 LLM providers; SSE delta parsing for all three shapes, stream/non-stream request parity, reply cache with failures never cached, retryable-status rules | **17 groups PASS** |
@@ -591,6 +607,7 @@ test(vector-tile): cover graphKey cache invalidation
 | [14 UI visual redesign](docs/14_ui_redesign.md) | Deep-sea → aurora theme, design tokens, self-painted panels, control rules, per-page roll-out | ✅ |
 | [15 Dual theme: light softening and dark mode](docs/15_dark_mode.md) | Semantic colour rewriting, idempotence guard, event interception, rich-text and map blind spots, 10 pitfalls | ✅ |
 | [16 Responsiveness](docs/16_performance.md) | Streaming chat over three SSE protocols, reply cache, exponential backoff, tile LRU, startup 1654 → 985 ms | ✅ |
+| [17 Comment like / dislike / reply](docs/17_comment_reactions.md) | Rich-text anchor pills, one vote per user with like-dislike exclusion, one-level threads, server migration pitfalls, four bugs | ✅ |
 | [data/README.md](data/README.md) | Provenance and licensing, field dictionary, coverage and known gaps | ✅ |
 
 ---

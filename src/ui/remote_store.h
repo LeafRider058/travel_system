@@ -100,6 +100,10 @@ public:
     bool bumpViews(int diaryId, int* views, QString* error = nullptr);
     bool rateDiary(int diaryId, double score, QString* error = nullptr);
     bool addComment(int diaryId, const travel::DiaryComment& comment, QString* error = nullptr);
+    // 给评论点赞/点踩。kind: 1 赞、-1 踩、0 取消。
+    // 服务端保证一人一票、赞踩互斥，返回该评论最新计数与「我」的票。
+    bool reactComment(int diaryId, int commentId, int kind, int* outLikes, int* outDislikes,
+                      int* outMyReaction, QString* error = nullptr);
 
     // ---- 统计（迁移判定用）----
     bool stats(int* userCount, int* diaryCount, QString* error = nullptr);
@@ -117,6 +121,10 @@ public:
     // login() / registerUser() 成功后会设置；selectSession() 用于切换已登录账号。
     int sessionUid() const { return sessionUid_; }
     void setSessionUid(int uid) { sessionUid_ = uid; }
+    // 当前会话用户名。服务端只回「我投过什么票」这一位信息（myReaction），
+    // 需要把它还原成本地那套「投票名单」表示，所以得知道我是谁。
+    QString viewerName() const { return viewerName_; }
+    void setViewerName(const QString& name) { viewerName_ = name; }
 
 private:
     // authUid >= 0 时附带 `Authorization: Bearer <该用户的 token>`。
@@ -133,6 +141,7 @@ private:
     QNetworkAccessManager manager_;
     QHash<int, QString> tokens_;
     int sessionUid_ = -1;
+    QString viewerName_;
 };
 
 }  // namespace travel::net

@@ -97,10 +97,27 @@ CREATE TABLE IF NOT EXISTS diary_comments (
     content    TEXT    NOT NULL DEFAULT '',
     source     TEXT    NOT NULL DEFAULT '',
     date       TEXT    NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    -- 0 = 顶层点评；非 0 = 回复 diagry_comments.id（楼中楼，只一层）
+    parent_id  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_comments_diary ON diary_comments(diary_id);
+-- 注意：parent_id 的索引不写在这里。本脚本在 _migrate() 之前执行，而旧库的
+-- diary_comments 还没有 parent_id 列——把索引写在这会让整个建库脚本报
+-- "no such column: parent_id"，服务直接起不来。该索引在 server.py::_migrate()
+-- 里补完列之后再创建。
+
+-- 评论点赞 / 点踩：一人一票，赞踩互斥。
+-- 单独建表而不是在 diary_comments 上累加计数，是为了能判重、能取消、
+-- 也才能在返回数据时算出「当前登录用户投过什么票」。
+CREATE TABLE IF NOT EXISTS comment_reactions (
+    comment_id INTEGER NOT NULL REFERENCES diary_comments(id) ON DELETE CASCADE,
+    uid        INTEGER NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    kind       INTEGER NOT NULL,           -- 1 = 赞，-1 = 踩
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (comment_id, uid)
+);
 
 -- ---------------------------------------------------------------------------
 -- 元数据（服务端版本、最后迁移时间等）

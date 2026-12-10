@@ -21,6 +21,12 @@ public:
     bool recordView(int diaryId);
     bool rateDiary(int diaryId, double score);  // score in [1.0, 5.0]
     bool addComment(int diaryId, DiaryComment comment);
+    // 给某条评论点赞/点踩。kind: +1 赞、-1 踩。
+    // 同一用户对同一评论只能有一票：再点同向＝取消，点反向＝自动撤掉另一票。
+    // voter 为空（未登录）直接返回 false，由调用方提示先登录。
+    bool reactToComment(int diaryId, int commentId, const std::string& voter, int kind);
+    // 某条评论上「我」的票：+1 / -1 / 0，界面据此画选中态
+    int commentReaction(int diaryId, int commentId, const std::string& voter) const;
     const DiaryEntry* getById(int diaryId) const;
     std::vector<DiaryEntry> getAllDiaries() const;
     size_t count() const noexcept { return idIndex_.size(); }
@@ -67,6 +73,9 @@ private:
     bool loadFromFileOnce(const std::string& filePath);
 
     int nextId_ = 1;
+    int nextCommentId_ = 1;  // 评论 id 发号器（只需在单篇日记内唯一，全局递增更省事）
+    // 给没有 id 的评论（旧归档、种子数据、服务端未带 id）补号
+    void ensureCommentIds(DiaryEntry& entry);
     ds::HashTable<int, DiaryEntry> idIndex_;
     ds::HashTable<std::string, int> titleHashIndex_;
     ds::SkipList<std::string, int> titleSkipIndex_;

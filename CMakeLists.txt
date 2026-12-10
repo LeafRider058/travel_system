@@ -375,6 +375,13 @@ if(TS_BUILD_GUI)
             Qt6::Gui
             Qt6::Network
         )
+
+        # 富文本「伪按钮」手动验收工具：验证锚点点击真的会发出 anchorClicked。
+        # 不进 ctest——需要 GUI 平台插件，且它测的是交互而不是数据逻辑。
+        add_executable(anchor_probe tests/anchor_probe.cpp)
+        target_link_libraries(anchor_probe PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+        set_target_properties(anchor_probe PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
         set_target_properties(stream_probe PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 

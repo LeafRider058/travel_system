@@ -155,6 +155,17 @@ class Store:
             # 旧库第一个账号视为管理员，避免升级后没人能管理用户表
             self._conn.execute(
                 "UPDATE users SET role = 'admin' WHERE uid = (SELECT MIN(uid) FROM users)")
+        # 评论楼中楼：旧库的 diary_comments 没有 parent_id，补一列默认 0（即全部视为顶层）
+        ccols = {row["name"] for row in self._conn.execute("PRAGMA table_info(diary_comments)")}
+        if ccols and "parent_id" not in ccols:
+            self._conn.execute(
+                "ALTER TABLE diary_comments ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0")
+        if ccols:
+            # 索引必须等列补齐之后再建。schema.sql 是 executescript 先跑的，
+            # 那里若直接 CREATE INDEX ... (parent_id)，旧库会报 no such column。
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_comments_parent"
+                " ON diary_comments(parent_id)")
 
     # -- 基础 ------------------------------------------------------------
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -338,14 +349,33 @@ class Store:
             "  ORDER BY visited_at DESC LIMIT ?)", (uid, uid, HISTORY_LIMIT))
 
     # -- 日记 ------------------------------------------------------------
-    def _diary_payload(self, row: sqlite3.Row) -> dict:
+    def _diary_payload(self, row: sqlite3.Row, viewer_uid: int | None = None) -> dict:
         did = int(row["id"])
         tags = [r["tag"] for r in
                 self._q("SELECT tag FROM diary_tags WHERE diary_id = ?", (did,))]
         media = self._q("SELECT kind, path FROM diary_media WHERE diary_id = ? ORDER BY id", (did,))
         comments = self._q(
-            "SELECT author, rating, content, source, date FROM diary_comments"
+            "SELECT id, author, rating, content, source, date, parent_id FROM diary_comments"
             " WHERE diary_id = ? ORDER BY id", (did,))
+        # 赞踩计数与「我看到的那一票」一次性聚合取回，避免每条评论各查两次库。
+        # myReaction 只有带了有效 token 才有意义（游客全是 0）。
+        like_rows = self._q(
+            "SELECT comment_id, COUNT(*) c FROM comment_reactions WHERE kind = 1"
+            " AND comment_id IN (SELECT id FROM diary_comments WHERE diary_id = ?)"
+            " GROUP BY comment_id", (did,))
+        dislike_rows = self._q(
+            "SELECT comment_id, COUNT(*) c FROM comment_reactions WHERE kind = -1"
+            " AND comment_id IN (SELECT id FROM diary_comments WHERE diary_id = ?)"
+            " GROUP BY comment_id", (did,))
+        likes = {int(r["comment_id"]): int(r["c"]) for r in like_rows}
+        dislikes = {int(r["comment_id"]): int(r["c"]) for r in dislike_rows}
+        mine = {}
+        if viewer_uid is not None:
+            for r in self._q(
+                    "SELECT comment_id, kind FROM comment_reactions WHERE uid = ?"
+                    " AND comment_id IN (SELECT id FROM diary_comments WHERE diary_id = ?)",
+                    (int(viewer_uid), did)):
+                mine[int(r["comment_id"])] = int(r["kind"])
         return {
             "id": did, "title": row["title"], "authorId": row["author_id"],
             "authorName": row["author_name"], "destination": row["destination"],
@@ -353,9 +383,13 @@ class Store:
             "tags": tags,
             "imagePaths": [m["path"] for m in media if m["kind"] == "image"],
             "videoPaths": [m["path"] for m in media if m["kind"] == "video"],
-            "comments": [{"author": c["author"], "rating": float(c["rating"]),
+            "comments": [{"id": int(c["id"]), "parentId": int(c["parent_id"]),
+                          "author": c["author"], "rating": float(c["rating"]),
                           "content": c["content"], "source": c["source"],
-                          "date": c["date"]} for c in comments],
+                          "date": c["date"],
+                          "likes": likes.get(int(c["id"]), 0),
+                          "dislikes": dislikes.get(int(c["id"]), 0),
+                          "myReaction": mine.get(int(c["id"]), 0)} for c in comments],
             "views": int(row["views"]), "ratingSum": float(row["rating_sum"]),
             "ratingCount": int(row["rating_count"]),
             "createdAt": int(row["created_at"]),
@@ -364,8 +398,8 @@ class Store:
             "compressedContentBytes": int(row["compressed_bytes"]),
         }
 
-    def list_diaries(self) -> list[dict]:
-        return [self._diary_payload(r) for r in
+    def list_diaries(self, viewer_uid: int | None = None) -> list[dict]:
+        return [self._diary_payload(r, viewer_uid) for r in
                 self._q("SELECT * FROM diaries ORDER BY id")]
 
     def upsert_diary(self, d: dict) -> int:
@@ -407,11 +441,30 @@ class Store:
 
         # 评论允许客户端整体覆盖（日记是单一作者的聚合对象）
         self._x("DELETE FROM diary_comments WHERE diary_id = ?", (did,))
+        # 分两趟写：先落顶层点评并记下「客户端 id → 数据库 id」，
+        # 再按这个映射回填回复的 parent_id。
+        # 一趟写完的话 reply 引用的是客户端那边的本地 id，插进库就对不上了，
+        # 界面会把所有回复都当成孤儿提成顶层。
+        id_map: dict[int, int] = {}
+        pending_replies: list[tuple[int, int]] = []
         for c in d.get("comments", []):
-            self._x("INSERT INTO diary_comments(diary_id, author, rating, content, source,"
-                    " date, created_at) VALUES(?,?,?,?,?,?,?)",
-                    (did, c.get("author", ""), float(c.get("rating", 5.0)),
-                     c.get("content", ""), c.get("source", ""), c.get("date", ""), now))
+            cur = self._x(
+                "INSERT INTO diary_comments(diary_id, author, rating, content, source,"
+                " date, created_at, parent_id) VALUES(?,?,?,?,?,?,?,0)",
+                (did, c.get("author", ""), float(c.get("rating", 0.0)),
+                 c.get("content", ""), c.get("source", ""), c.get("date", ""), now))
+            new_id = int(cur.lastrowid)
+            old_id = int(c.get("id") or 0)
+            if old_id > 0:
+                id_map[old_id] = new_id
+            parent_old = int(c.get("parentId") or 0)
+            if parent_old > 0:
+                pending_replies.append((new_id, parent_old))
+        for new_id, parent_old in pending_replies:
+            parent_new = id_map.get(parent_old, 0)
+            if parent_new > 0:
+                self._x("UPDATE diary_comments SET parent_id = ? WHERE id = ?",
+                        (parent_new, new_id))
         return did
 
     def delete_diary(self, did: int) -> bool:
@@ -433,12 +486,50 @@ class Store:
     def add_comment(self, did: int, c: dict) -> bool:
         if not self._q("SELECT 1 FROM diaries WHERE id = ?", (did,)):
             return False
-        self._x("INSERT INTO diary_comments(diary_id, author, rating, content, source, date,"
-                " created_at) VALUES(?,?,?,?,?,?,?)",
-                (did, c.get("author", ""), float(c.get("rating", 5.0)),
-                 c.get("content", ""), c.get("source", ""), c.get("date", ""),
-                 int(time.time())))
+        # 回复必须指向同一篇日记下已存在的评论，否则 parent_id 会指向别处
+        parent_id = int(c.get("parentId") or 0)
+        if parent_id > 0 and not self._q(
+                "SELECT 1 FROM diary_comments WHERE id = ? AND diary_id = ?",
+                (parent_id, did)):
+            return False
+        cur = self._x("INSERT INTO diary_comments(diary_id, author, rating, content, source,"
+                      " date, created_at, parent_id) VALUES(?,?,?,?,?,?,?,?)",
+                      (did, c.get("author", ""), float(c.get("rating", 0.0)),
+                       c.get("content", ""), c.get("source", ""), c.get("date", ""),
+                       int(time.time()), parent_id))
+        c["id"] = int(cur.lastrowid)  # 回传给客户端，便于紧接着点赞/回复
         return True
+
+    def react_comment(self, did: int, cid: int, uid: int, kind: int) -> int | None:
+        """给评论点赞/点踩。kind: 1 赞、-1 踩、0 取消。
+
+        与客户端同一套语义：再点同向＝取消，点反向＝自动撤掉另一票。
+        返回该评论当前状态下「这个用户」的票（+1/-1/0）；评论不属于该日记返回 None。
+        """
+        if not self._q("SELECT 1 FROM diary_comments WHERE id = ? AND diary_id = ?", (cid, did)):
+            return None
+        current = self._q(
+            "SELECT kind FROM comment_reactions WHERE comment_id = ? AND uid = ?", (cid, uid))
+        cur_kind = int(current[0]["kind"]) if current else 0
+        target = 0 if kind == cur_kind else kind
+        if target == 0:
+            self._x("DELETE FROM comment_reactions WHERE comment_id = ? AND uid = ?", (cid, uid))
+        else:
+            self._x(
+                "INSERT INTO comment_reactions(comment_id, uid, kind, created_at)"
+                " VALUES(?,?,?,?) ON CONFLICT(comment_id, uid)"
+                " DO UPDATE SET kind = excluded.kind, created_at = excluded.created_at",
+                (cid, uid, target, int(time.time())))
+        return target
+
+    def comment_reaction_counts(self, cid: int) -> tuple[int, int]:
+        likes = int(self._q(
+            "SELECT COUNT(*) c FROM comment_reactions WHERE comment_id = ? AND kind = 1",
+            (cid,))[0]["c"])
+        dislikes = int(self._q(
+            "SELECT COUNT(*) c FROM comment_reactions WHERE comment_id = ? AND kind = -1",
+            (cid,))[0]["c"])
+        return likes, dislikes
 
     def stats(self) -> dict:
         return {
@@ -805,7 +896,9 @@ class Handler(BaseHTTPRequestHandler):
 
         # GET /api/diaries
         if method == "GET" and route == ["diaries"]:
-            return {"diaries": store.list_diaries()}
+            # 带 token 时可按查看者算出「我投过什么票」；游客传 None，全部为 0
+            viewer = self._auth_uid(required=False)
+            return {"diaries": store.list_diaries(viewer)}
 
         # POST /api/diaries  （整条 upsert）
         if method == "POST" and route == ["diaries"]:
@@ -843,9 +936,26 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             if method == "POST" and rest == ["comments"]:
                 self._auth_uid()
-                if not store.add_comment(did, self._read_json()):
-                    raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
-                return {"ok": True}
+                body = self._read_json()
+                if not store.add_comment(did, body):
+                    raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在或父评论不存在")
+                return {"ok": True, "id": int(body.get("id", 0))}
+            # POST /api/diaries/<id>/comments/<cid>/react  {"kind": "like"|"dislike"|"none"}
+            if (method == "POST" and len(rest) == 3 and rest[0] == "comments"
+                    and rest[1].isdigit() and rest[2] == "react"):
+                uid = self._auth_uid()
+                cid = int(rest[1])
+                kind_text = str(self._read_json().get("kind", "")).strip().lower()
+                kind_map = {"like": 1, "dislike": -1, "none": 0, "cancel": 0}
+                if kind_text not in kind_map:
+                    raise ApiError(HTTPStatus.BAD_REQUEST,
+                                   "kind 需为 like / dislike / none")
+                reaction = store.react_comment(did, cid, int(uid), kind_map[kind_text])
+                if reaction is None:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "评论不存在")
+                likes, dislikes = store.comment_reaction_counts(cid)
+                return {"ok": True, "myReaction": reaction,
+                        "likes": likes, "dislikes": dislikes}
 
         raise ApiError(HTTPStatus.NOT_FOUND, "未知接口：%s /%s" % (method, "/".join(route)))
 

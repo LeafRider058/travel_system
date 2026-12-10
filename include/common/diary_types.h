@@ -31,12 +31,78 @@ enum class DiarySortMode : uint8_t {
 };
 
 struct DiaryComment {
-    std::string author;
-    double rating = 5.0;
+    // 前 5 个字段是历史字段，顺序不能动：seedSampleData() 里 30 篇预置点评
+    // 用 `{"作者", 4.5, "正文", "来源", "日期"}` 这种聚合初始化写死了位置。
+    // 新增字段一律追加到末尾，靠默认值补全，老代码不用改。
+    std::string author;  // 展示用昵称
+    double rating = 5.0; // 回复不参与评分，此时为 0
     std::string content;
     std::string source;  // 如：携程游客点评 / 马蜂窝游记评论 / 本站用户
     std::string date;
+
+    int id = 0;          // 评论 id（同一篇日记内唯一），供点赞/点踩/回复定位
+    int parentId = 0;    // 0 = 顶层点评；非 0 = 对某条评论的回复（楼中楼，只一层）
+    int likes = 0;       // 点赞数（与 likedBy.size() 保持一致）
+    int dislikes = 0;    // 点踩数
+    // 谁点过赞/点过踩。
+    // 为什么存名字而不是只存计数：① 一人一票必须能判重；② 再点同向要能取消；
+    // ③ 赞与踩互斥，切换时得知道该撤哪一票。演示规模（十几个账号）下
+    // 用 vector 直接落盘比另建映射表简单得多，也不会出现计数与名单不同步。
+    std::vector<std::string> likedBy;
+    std::vector<std::string> dislikedBy;
 };
+
+// 「我」对这条评论投过什么票：+1 赞、-1 踩、0 未投。
+inline int commentReactionOf(const DiaryComment& c, const std::string& voter) {
+    if (voter.empty()) return 0;
+    for (const auto& v : c.likedBy) {
+        if (v == voter) return 1;
+    }
+    for (const auto& v : c.dislikedBy) {
+        if (v == voter) return -1;
+    }
+    return 0;
+}
+
+// 楼中楼结构：一条顶层点评 + 它下面按时间排的回复
+struct CommentThread {
+    DiaryComment root;
+    std::vector<DiaryComment> replies;
+};
+
+// 把扁平的评论列表组装成「顶层 + 回复」两层结构。
+// 找不到父评论的孤儿回复（父被删、或跨端数据不一致）提升为顶层，
+// 否则它会从界面上彻底消失——用户会以为自己的回复没发出去。
+inline std::vector<CommentThread> buildCommentThreads(const std::vector<DiaryComment>& comments) {
+    std::vector<CommentThread> threads;
+    std::vector<const DiaryComment*> orphans;
+    for (const auto& c : comments) {
+        if (c.parentId == 0) {
+            CommentThread t;
+            t.root = c;
+            threads.push_back(std::move(t));
+        }
+    }
+    for (const auto& c : comments) {
+        if (c.parentId == 0) continue;
+        bool attached = false;
+        for (auto& t : threads) {
+            if (t.root.id == c.parentId) {
+                t.replies.push_back(c);
+                attached = true;
+                break;
+            }
+        }
+        if (!attached) orphans.push_back(&c);
+    }
+    for (const auto* c : orphans) {
+        CommentThread t;
+        t.root = *c;
+        t.root.parentId = 0;
+        threads.push_back(std::move(t));
+    }
+    return threads;
+}
 
 struct DiaryEntry {
     int id = 0;

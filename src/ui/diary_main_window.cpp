@@ -28,11 +28,249 @@
 #include "aigc/llm_client.h"
 #include "app_theme.h"
 #include "core/compression.h"
+#include <QScrollBar>  // 点赞后恢复滚动位置（detailBrowser_->verticalScrollBar()）
 #include "motion.h"
 #include "services/user_service.h"
 #include "user_session.h"
 
 namespace travel::ui {
+
+namespace {
+
+// 评论区里一个「按钮」长这样：富文本没有真正的按钮，只能用带 href 的锚点伪装。
+// 选中态换底色而不是换图标——图标一换，用户会以为点错了东西。
+QString commentPill(const QString& href, const QString& label, bool active,
+                    const char* activeBg, const char* activeFg) {
+    const char* bg = active ? activeBg : "#f1f5f9";
+    const char* fg = active ? activeFg : "#475569";
+    return QStringLiteral(
+               "<a href='%1' style='text-decoration:none;'>"
+               "<span style='background:%2;color:%3;padding:2px 9px;border-radius:9px;"
+               "font-size:12px;font-weight:600;'>%4</span></a>")
+        .arg(href, QString::fromLatin1(bg), QString::fromLatin1(fg), label);
+}
+
+}  // namespace
+
+QString DiaryMainWindow::currentVoterName() const {
+    // 离线模式以左侧用户栏里的账号身份投票（users.csv 用户名唯一）；
+    // 服务器模式投票本身要令牌，这里返回的名字只用于界面判断「我赞过没有」。
+    const QString fromCombo =
+        userCombo_ != nullptr ? userCombo_->currentText().section(' ', 0, 0).trimmed() : QString();
+    if (!selectedUserName_.isEmpty()) return selectedUserName_;
+    if (!fromCombo.isEmpty()) return fromCombo;
+    return QString();
+}
+
+QString DiaryMainWindow::buildCommentsHtml(const DiaryEntry& entry) const {
+    if (entry.comments.empty()) return QString();
+
+    const QString voter = currentVoterName();
+    const std::string voterStd = voter.toStdString();
+    const auto threads = buildCommentThreads(entry.comments);
+    const int topCount = static_cast<int>(threads.size());
+
+    QString html = QString(
+                       "<p style='margin-top:18px;margin-bottom:4px;font-size:14px;font-weight:bold;"
+                       "color:#0f172a;'>💬 真实游客评价与避坑点评（%1 条主评 · %2 条回复）</p>"
+                       "<p style='margin-top:0;margin-bottom:10px;font-size:11.5px;color:#64748b;'>"
+                       "点 👍 / 👎 表态，点「回复」可以追问细节</p>")
+                       .arg(topCount)
+                       .arg(static_cast<int>(entry.comments.size()) - topCount);
+
+    auto renderComment = [&](const DiaryComment& c, bool isReply) {
+        const int mine = commentReactionOf(c, voterStd);
+        const QString ratingHtml = isReply
+                                       ? QString()
+                                       : QStringLiteral(
+                                             "<span style='color:#d97706;font-weight:bold;'>★ %1</span> ")
+                                             .arg(QString::number(c.rating, 'f', 1));
+        QString block = QString(
+                            "<table width='100%%' cellspacing='0' cellpadding='%1' bgcolor='%2'"
+                            " style='border:1px solid #e2e8f0;margin-bottom:7px;'>"
+                            "<tr><td>"
+                            "<span style='font-weight:bold;color:#1e3a8a;'>%3</span> %4"
+                            "<span style='font-size:11px;color:#64748b;'>· %5 · %6</span><br/>"
+                            "<span style='font-size:%7px;color:#334155;line-height:1.6;'>%8</span><br/>"
+                            "%9")
+                            .arg(isReply ? "7" : "9")
+                            .arg(isReply ? "#f8fafc" : "#ffffff")
+                            .arg(QString::fromStdString(c.author).toHtmlEscaped())
+                            .arg(ratingHtml)
+                            .arg(QString::fromStdString(c.source).toHtmlEscaped())
+                            .arg(QString::fromStdString(c.date).toHtmlEscaped())
+                            .arg(isReply ? "12.5" : "13")
+                            .arg(QString::fromStdString(c.content).toHtmlEscaped())
+                            .arg(QStringLiteral("<span style='font-size:0;'> </span>"));
+
+        // 操作行：赞 / 踩 / 回复
+        QString actions = commentPill(QStringLiteral("react:like:%1").arg(c.id),
+                                      QStringLiteral("👍 %1").arg(c.likes), mine == 1,
+                                      "#dbeafe", "#1d4ed8");
+        actions += QStringLiteral("&nbsp;");
+        actions += commentPill(QStringLiteral("react:dislike:%1").arg(c.id),
+                               QStringLiteral("👎 %1").arg(c.dislikes), mine == -1,
+                               "#fee2e2", "#b91c1c");
+        actions += QStringLiteral("&nbsp;");
+        // 回复回复时，挂到同一个主评下面（只做一层楼，不再无限缩进），
+        // 由 setReplyTarget 把目标改回主评 id 并带上 @被回复人。
+        actions += commentPill(QStringLiteral("reply:%1").arg(c.id),
+                               QStringLiteral("回复"), false, "#e0f2fe", "#0369a1");
+
+        block += QStringLiteral("<table cellspacing='0' cellpadding='0'><tr><td>%1</td></tr></table>")
+                     .arg(actions);
+        block += QStringLiteral("</td></tr></table>");
+        return block;
+    };
+
+    for (const auto& t : threads) {
+        html += renderComment(t.root, false);
+        if (t.replies.empty()) continue;
+        // 楼中楼：左侧留一道竖线，视觉上挂在主评下面，不用再缩进太多
+        QString replies;
+        for (const auto& r : t.replies) {
+            replies += renderComment(r, true);
+        }
+        html += QStringLiteral(
+                    "<table width='100%' cellspacing='0' cellpadding='0'><tr>"
+                    "<td width='26'></td>"
+                    "<td style='border-left:2px solid #cbd5e1;padding-left:8px;'>%1</td>"
+                    "</tr></table>")
+                    .arg(replies);
+    }
+    return html;
+}
+
+void DiaryMainWindow::refreshDetailKeepingScroll() {
+    if (selectedDiaryId_ < 0) return;
+    const DiaryEntry* latest = diaryService_.getById(selectedDiaryId_);
+    if (latest == nullptr) return;
+    if (detailBrowser_ == nullptr) {
+        showDiaryDetail(*latest);
+        return;
+    }
+    // setHtml 会把文档重置到顶部；点赞后视线被拽回开头是不能接受的，
+    // 所以记住滚动值，等文档重新排版完再恢复。
+    const int scroll = detailBrowser_->verticalScrollBar()->value();
+    showDiaryDetail(*latest);
+    QTimer::singleShot(0, this, [this, scroll]() {
+        if (detailBrowser_ != nullptr) detailBrowser_->verticalScrollBar()->setValue(scroll);
+    });
+}
+
+void DiaryMainWindow::setReplyTarget(int commentId, const QString& authorName) {
+    replyTargetId_ = commentId;
+    replyTargetAuthor_ = authorName;
+    updateReplyBar();
+}
+
+void DiaryMainWindow::updateReplyBar() {
+    if (replyBar_ == nullptr || replyLabel_ == nullptr) return;
+    const bool replying = replyTargetId_ != 0;
+    replyBar_->setVisible(replying);
+    if (replying) {
+        replyLabel_->setText(QStringLiteral("正在回复 @%1").arg(replyTargetAuthor_));
+        if (commentInput_ != nullptr) {
+            commentInput_->setPlaceholderText(
+                QStringLiteral("回复 @%1：补充你的追问或实测反馈…").arg(replyTargetAuthor_));
+            commentInput_->setFocus();
+        }
+    } else if (commentInput_ != nullptr) {
+        commentInput_->setPlaceholderText(
+            QStringLiteral("写下你的真实游览评价或避坑建议（可选）..."));
+    }
+}
+
+void DiaryMainWindow::onCancelReply() {
+    setReplyTarget(0, QString());
+}
+
+void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
+    if (selectedDiaryId_ < 0) return;
+    const QString href = url.toString();
+    const QStringList parts = href.split(QLatin1Char(':'));
+    if (parts.size() < 3) return;
+    const QString action = parts.at(0);
+    bool ok = false;
+    const int commentId = parts.at(2).toInt(&ok);
+    if (!ok || commentId == 0) return;
+
+    const DiaryEntry* entry = diaryService_.getById(selectedDiaryId_);
+    if (entry == nullptr) return;
+    const DiaryComment* target = nullptr;
+    for (const auto& c : entry->comments) {
+        if (c.id == commentId) {
+            target = &c;
+            break;
+        }
+    }
+    if (target == nullptr) return;
+
+    if (action == QStringLiteral("reply")) {
+        // 回复一条回复时，仍挂到它所属的主评上（只做一层楼），并注明回复谁
+        const int rootId = target->parentId != 0 ? target->parentId : target->id;
+        QString who = QString::fromStdString(target->author);
+        if (target->parentId != 0) {
+            for (const auto& c : entry->comments) {
+                if (c.id == target->parentId) {
+                    who = QStringLiteral("%1 › %2")
+                              .arg(QString::fromStdString(c.author), who);
+                    break;
+                }
+            }
+        }
+        setReplyTarget(rootId, who);
+        return;
+    }
+
+    const int kind = (action == QStringLiteral("react"))
+                         ? parts.at(1).toInt()
+                         : 0;
+    if (kind != 1 && kind != -1) return;
+
+    const QString voter = currentVoterName();
+    if (voter.isEmpty()) {
+        QMessageBox::information(this, "需要身份", "请先在顶部选择或登录一个账号再点赞。");
+        return;
+    }
+    if (remoteReady_) {
+        // 服务器模式下投票是共享数据，必须落到服务端；
+        // 先确保会话有效，失败就提示，绝不本地改完假装成功。
+        QString name = voter;
+        if (!ensureServerSession(&name)) {
+            QMessageBox::information(this, "需要登录", "点赞需要先登录服务器账号。");
+            return;
+        }
+        auto* store = activeRemote();
+        int likes = 0, dislikes = 0, mine = 0;
+        QString err;
+        if (store == nullptr ||
+            !store->reactComment(selectedDiaryId_, commentId, kind, &likes, &dislikes, &mine,
+                                 &err)) {
+            QMessageBox::warning(this, "点赞失败", err.isEmpty() ? "服务器未响应" : err);
+            return;
+        }
+        // 把服务端权威计数写回本地对象，界面直接照着渲染
+        if (DiaryEntry* mutableEntry = const_cast<DiaryEntry*>(diaryService_.getById(selectedDiaryId_))) {
+            for (auto& c : mutableEntry->comments) {
+                if (c.id != commentId) continue;
+                c.likes = likes;
+                c.dislikes = dislikes;
+                c.likedBy.clear();
+                c.dislikedBy.clear();
+                if (mine == 1) c.likedBy.push_back(name.toStdString());
+                if (mine == -1) c.dislikedBy.push_back(name.toStdString());
+                break;
+            }
+        }
+    } else {
+        if (!diaryService_.reactToComment(selectedDiaryId_, commentId, voter.toStdString(), kind)) {
+            return;
+        }
+        saveRepository();
+    }
+    refreshDetailKeepingScroll();
+}
 
 namespace {
 
@@ -301,6 +539,8 @@ void DiaryMainWindow::syncSessionIdentity() {
         selectedUserId_ = me->uid;
         selectedUserName_ = QString::fromStdString(me->name);
         if (auto* store = activeRemote()) {
+            // 投票名单要跟界面用同一个身份字符串，否则「我赞过」永远算不出来
+            store->setViewerName(selectedUserName_);
             if (!store->tokenFor(me->uid).isEmpty()) {
                 store->setSessionUid(me->uid);
             }
@@ -320,6 +560,15 @@ void DiaryMainWindow::syncSessionIdentity() {
                 tags << QString::fromStdString(me->interestTags[i]);
             }
             interestInput_->setText(tags.join(QStringLiteral(",")));
+        }
+        // 换身份后「我投过什么票」全变了，用新身份重新拉一次；
+        // 不刷新的话已点赞的评论仍显示未投票，用户会以为自己那一票丢了。
+        if (remoteReady_ && fetchedViewerUid_ != me->uid &&
+            (activeRemote() == nullptr || !activeRemote()->tokenFor(me->uid).isEmpty())) {
+            fetchedViewerUid_ = me->uid;
+            loadDiariesFromServer();
+            onRefreshRecommend();
+            refreshAigcDiarySelector();
         }
     } else {
         selectedUserId_ = -1;
@@ -344,6 +593,7 @@ bool DiaryMainWindow::ensureServerSession(QString* outName) {
                 store->setSessionUid(me->uid);
                 selectedUserId_ = me->uid;
                 selectedUserName_ = QString::fromStdString(me->name);
+                store->setViewerName(selectedUserName_);
                 if (outName != nullptr) *outName = selectedUserName_;
                 return true;
             }
@@ -684,7 +934,36 @@ QWidget* DiaryMainWindow::createCommunityTab() {
     detailBrowser_->setPlaceholderText("点击左侧任意旅游攻略卡片查看完整路线、避坑建议与真实游客评价...");
     detailBrowser_->setStyleSheet(QStringLiteral(
         "QTextBrowser { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:6px; }"));
+    // 评论区里的 👍/👎/回复 是带 href 的锚点。默认点锚点会当成外链处理
+    // （要么弹浏览器，要么什么都不做），必须关掉 openLinks 自己接管。
+    detailBrowser_->setOpenLinks(false);
+    detailBrowser_->setOpenExternalLinks(false);
+    connect(detailBrowser_, &QTextBrowser::anchorClicked, this,
+            &DiaryMainWindow::onCommentAnchorClicked);
     rightLayout->addWidget(detailBrowser_, 1);
+
+    // 回复模式提示条：平常完全隐藏，点「回复」才出现
+    replyBar_ = new QWidget();
+    auto* replyRow = new QHBoxLayout(replyBar_);
+    replyRow->setContentsMargins(10, 4, 10, 4);
+    replyRow->setSpacing(8);
+    replyLabel_ = new QLabel();
+    ThemeManager::instance().setSheet(
+        replyLabel_, QStringLiteral("QLabel { color:#1d4ed8; font-size:12px; font-weight:600; }"));
+    replyRow->addWidget(replyLabel_);
+    replyRow->addStretch(1);
+    replyCancelBtn_ = new QPushButton(QStringLiteral("取消回复"));
+    replyCancelBtn_->setCursor(Qt::PointingHandCursor);
+    // 走主题登记：这些 hex 会在深色模式下被换算，直接 setStyleSheet 不会
+    ThemeManager::instance().setSheet(
+        replyCancelBtn_,
+        QStringLiteral("QPushButton { background:#f1f5f9; color:#475569; border:1px solid #e2e8f0;"
+                       "border-radius:8px; padding:2px 10px; font-size:12px; }"
+                       "QPushButton:hover { background:#e2e8f0; }"));
+    connect(replyCancelBtn_, &QPushButton::clicked, this, &DiaryMainWindow::onCancelReply);
+    replyRow->addWidget(replyCancelBtn_);
+    replyBar_->setVisible(false);
+    rightLayout->addWidget(replyBar_);
 
     auto* rateBar = new QHBoxLayout();
     rateBar->setSpacing(7);
@@ -1140,26 +1419,7 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
         mediaHtml += "</div>";
     }
 
-    QString commentsHtml;
-    if (!e.comments.empty()) {
-        commentsHtml = "<p style='margin-top:16px;margin-bottom:8px;font-size:14px;font-weight:bold;color:#0f172a;'>"
-                       "💬 真实游客评价与避坑点评（" + QString::number(e.comments.size()) + " 条）</p>";
-        for (const auto& c : e.comments) {
-            commentsHtml += QString(
-                "<table width='100%' cellspacing='0' cellpadding='9' bgcolor='#f8fafc' style='border:1px solid #e2e8f0;margin-bottom:7px;'>"
-                "<tr><td>"
-                "<span style='font-weight:bold;color:#1e3a8a;'>%1</span> "
-                "<span style='color:#d97706;font-weight:bold;'>★ %2</span> "
-                "<span style='font-size:11px;color:#64748b;'>· %3 · %4</span><br/>"
-                "<span style='font-size:13px;color:#334155;line-height:1.6;'>%5</span>"
-                "</td></tr></table>")
-                .arg(QString::fromStdString(c.author).toHtmlEscaped())
-                .arg(QString::number(c.rating, 'f', 1))
-                .arg(QString::fromStdString(c.source).toHtmlEscaped())
-                .arg(QString::fromStdString(c.date).toHtmlEscaped())
-                .arg(QString::fromStdString(c.content).toHtmlEscaped());
-        }
-    }
+    const QString commentsHtml = buildCommentsHtml(e);
 
     const QString sourceBadge = e.sourceInfo.empty()
                                     ? QStringLiteral("本站游客原创分享")
@@ -1372,6 +1632,9 @@ void DiaryMainWindow::onSubmitRating() {
     bool ok = false;
     DiaryComment submitted;  // 服务器模式下需要把同一条点评发给服务端
     bool submittedComment = false;
+    // 处于回复模式时，这条内容是回复而不是新点评：不参与评分、不弹发布成功框
+    const int replyTo = replyTargetId_;
+    const bool isReply = replyTo != 0;
 
     // 服务器模式下评分/点评要带 token，先确保已登录
     QString commentAuthor = userCombo_->currentText().section(' ', 0, 0);
@@ -1383,15 +1646,21 @@ void DiaryMainWindow::onSubmitRating() {
     if (!commentText.isEmpty()) {
         DiaryComment c;
         c.author = commentAuthor.toStdString();
-        c.rating = score;
+        c.rating = isReply ? 0.0 : score;
+        c.parentId = replyTo;
         c.content = commentText.toStdString();
-        c.source = "本站用户真实点评";
+        c.source = isReply ? "本站用户回复" : "本站用户真实点评";
         c.date = QDate::currentDate().toString("yyyy-MM-dd").toStdString();
         submitted = c;
         submittedComment = true;
         ok = diaryService_.addComment(selectedDiaryId_, std::move(c));
         commentInput_->clear();
+        if (ok) setReplyTarget(0, QString());  // 回复发出去就退出回复模式
     } else {
+        if (isReply) {
+            QMessageBox::information(this, "提示", "回复内容不能为空。");
+            return;
+        }
         ok = diaryService_.rateDiary(selectedDiaryId_, score);
     }
     // 服务器模式：点评/评分立即写回服务器，换机或重启后不会丢
@@ -1421,13 +1690,25 @@ void DiaryMainWindow::onSubmitRating() {
             if (const DiaryEntry* latest = diaryService_.getById(keepId)) {
                 showDiaryDetail(*latest);
             }
-            QMessageBox::information(
-                this, "评价已发布",
-                synced
-                    ? QString("已提交 %1 分评价！当前均分：%2").arg(score).arg(updated->averageRating(), 0, 'f', 2)
-                    : QString("评价已保存本地（当前均分 %1），但同步服务器失败：%2")
-                          .arg(updated->averageRating(), 0, 'f', 2)
-                          .arg(syncError));
+            if (isReply) {
+                // 回复是高频轻动作，弹模态框会打断阅读（而且回复本来就不改均分）
+                if (statusBadge_ != nullptr && !synced) {
+                    statusBadge_->setToolTip(remoteStatus_);
+                }
+                if (!synced) {
+                    QMessageBox::warning(this, "同步失败",
+                                         QStringLiteral("回复已存本地，但同步服务器失败：%1")
+                                             .arg(syncError));
+                }
+            } else {
+                QMessageBox::information(
+                    this, "评价已发布",
+                    synced
+                        ? QString("已提交 %1 分评价！当前均分：%2").arg(score).arg(updated->averageRating(), 0, 'f', 2)
+                        : QString("评价已保存本地（当前均分 %1），但同步服务器失败：%2")
+                              .arg(updated->averageRating(), 0, 'f', 2)
+                              .arg(syncError));
+            }
         }
     }
 }

@@ -495,7 +495,10 @@ bool RemoteStore::fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* er
     QByteArray body;
     int status = 0;
     QString err;
-    if (!request("GET", "/api/diaries", QByteArray(), &status, &body, &err)) {
+    // 带上令牌：服务端据此给每条评论附 myReaction（我投过赞还是踩）。
+    // 不带的话游客视角全是 0，界面就永远画不出选中态。
+    // request() 内部只在真的有 token 时才加 Authorization 头，未登录也安全。
+    if (!request("GET", "/api/diaries", QByteArray(), &status, &body, &err, -1, sessionUid_)) {
         if (error != nullptr) *error = err;
         return false;
     }
@@ -527,11 +530,22 @@ bool RemoteStore::fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* er
         for (const QJsonValue& c : obj.value("comments").toArray()) {
             const QJsonObject item = c.toObject();
             travel::DiaryComment comment;
+            comment.id = item.value("id").toInt();
+            comment.parentId = item.value("parentId").toInt();
             comment.author = item.value("author").toString().toStdString();
-            comment.rating = item.value("rating").toDouble(5.0);
+            comment.rating = item.value("rating").toDouble(0.0);
             comment.content = item.value("content").toString().toStdString();
             comment.source = item.value("source").toString().toStdString();
             comment.date = item.value("date").toString().toStdString();
+            comment.likes = item.value("likes").toInt();
+            comment.dislikes = item.value("dislikes").toInt();
+            // 「我投过什么票」只有带令牌读取时服务端才算得出来，游客拿到的是 0。
+            // 本地用投票名单表达同一件事，这里把服务端的结论还原成名单，
+            // 让离线与服务端两条路的界面逻辑完全一致。
+            const int mine = item.value("myReaction").toInt();
+            const std::string viewer = viewerName_.toStdString();
+            if (!viewer.empty() && mine == 1) comment.likedBy.push_back(viewer);
+            if (!viewer.empty() && mine == -1) comment.dislikedBy.push_back(viewer);
             entry.comments.push_back(comment);
         }
         entry.views = obj.value("views").toInt();
@@ -567,6 +581,10 @@ bool RemoteStore::pushDiary(const travel::DiaryEntry& entry, int* outId, QString
     QJsonArray comments;
     for (const travel::DiaryComment& comment : entry.comments) {
         QJsonObject item;
+        // 带上客户端 id 与 parentId：服务端整体覆盖评论时靠前者重建「旧 id → 新 id」映射，
+        // 再据此回填回复关系；不带的话所有回复都会掉成顶层。
+        item.insert("id", comment.id);
+        item.insert("parentId", comment.parentId);
         item.insert("author", QString::fromStdString(comment.author));
         item.insert("rating", comment.rating);
         item.insert("content", QString::fromStdString(comment.content));
@@ -658,6 +676,8 @@ bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, Q
     payload.insert("content", QString::fromStdString(comment.content));
     payload.insert("source", QString::fromStdString(comment.source));
     payload.insert("date", QString::fromStdString(comment.date));
+    // 0 表示顶层点评；非 0 是回复的父评论 id（服务端会校验父评论属于同一篇日记）
+    payload.insert("parentId", comment.parentId);
 
     QByteArray body;
     int status = 0;
@@ -671,6 +691,44 @@ bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, Q
         if (error != nullptr) *error = QStringLiteral("发表评论失败（HTTP %1）").arg(status);
         return false;
     }
+    return true;
+}
+
+bool RemoteStore::reactComment(int diaryId, int commentId, int kind, int* outLikes,
+                               int* outDislikes, int* outMyReaction, QString* error) {
+    // 「取消」用一个显式的 none 表示：服务端照 kind 与已有记录比对来定目标状态，
+    // 客户端不需要先知道自己当前投的是赞还是踩，避免两次请求之间状态被别处改掉。
+    QString kindText = QStringLiteral("none");
+    if (kind == 1) {
+        kindText = QStringLiteral("like");
+    } else if (kind == -1) {
+        kindText = QStringLiteral("dislike");
+    }
+    QJsonObject payload;
+    payload.insert("kind", kindText);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST",
+                 QStringLiteral("/api/diaries/%1/comments/%2/react").arg(diaryId).arg(commentId),
+                 patchJson(payload), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = (status == 401)
+                         ? QStringLiteral("点赞需要先登录服务器账号")
+                         : QStringLiteral("点赞失败（HTTP %1）").arg(status);
+        }
+        return false;
+    }
+    // 服务端回最新计数，界面直接用它，不再自己猜加减一
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (outLikes != nullptr) *outLikes = obj.value("likes").toInt();
+    if (outDislikes != nullptr) *outDislikes = obj.value("dislikes").toInt();
+    if (outMyReaction != nullptr) *outMyReaction = obj.value("myReaction").toInt();
     return true;
 }
 

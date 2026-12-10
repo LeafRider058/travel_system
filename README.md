@@ -285,7 +285,8 @@ travel_system/
 │   ├── 13_app_settings.md            # 设置页与本机偏好：开屏三档、界面缩放、快捷键
 │   ├── 14_ui_redesign.md             # 界面视觉重设计：深海 → 极光主题与 token 体系
 │   ├── 15_dark_mode.md               # 双主题：浅色柔化、深色模式与语义感知颜色换算
-│   └── 16_performance.md             # 响应性优化：流式对话、瓦片治理、启动提速
+│   ├── 16_performance.md             # 响应性优化：流式对话、瓦片治理、启动提速
+│   └── 17_comment_reactions.md       # 评论点赞点踩与楼中楼回复：锚点伪按钮、一人一票
 ├── data/
 │   ├── README.md                     # 字段字典、来源与许可、复现命令
 │   ├── raw/                          # 景点数据三阶段产物：SPARQL → 富化 → CSV（471 行）
@@ -481,6 +482,19 @@ TRAVEL_TRACE_STARTUP=1 ./build/bin/travel_system.exe --no-splash   # 冷启动�
 瓦片磁盘缓存加了 LRU 淘汰（上限 8000 张，超出删到 70%），不再无限增长。
 设计、五轮对照实验与踩坑见 [docs/16_performance.md](docs/16_performance.md)。
 
+### 8.9 游记点评的点赞、点踩与回复
+
+日记详情里的每条游客点评下方都有 **👍 / 👎 / 回复** 三个小按钮：
+
+- **一人一票**：再点同向即取消，点反向自动撤掉另一票（赞踩互斥）；未选账号时提示先登录；
+- **回复**：点「回复」后输入框上方出现「正在回复 @某人」，可随时取消；回复挂在主评下形成一层楼中楼，
+  且**不参与打分**（只有顶层点评计入均分）；
+- **计数与「我投过什么票」都持久化**：离线存进 `data/diaries.tdat`（归档升到 v4，旧 v3 文件仍可读、自动补评论 id），
+  联网读写服务器 `comment_reactions` 表。
+
+界面用的是「富文本锚点当按钮」，并配了探针 `build/bin/anchor_probe.exe` 验证锚点真的可点。
+设计、四个坑与服务端迁移见 [docs/17_comment_reactions.md](docs/17_comment_reactions.md)。
+
 ---
 
 ## 九、测试与验证
@@ -493,7 +507,7 @@ ctest --test-dir build --output-on-failure   # 一次跑完 7 个 CTest 目标
 | :--- | :--- | :--- |
 | `ts_tests` | 有向图 / 最短路 / A\* / ALT 下界 / 分层图 / TSP 三算法 / 权限模型 | **149 passed, 0 failed** |
 | `test_member_b` | Trie / 倒排 / 哈希 / Top-K 三算法 / 周边查询 / 多用户 / 真实景点导入 | **3 282 项通过，0 失败** |
-| `test_member_c` | 哈希表、跳表、KMP / BMH / AC、Huffman / LZ77、日记服务端到端 | 5 组 PASS + 10 项基准 |
+| `test_member_c` | 哈希表、跳表、KMP / BMH / AC、Huffman / LZ77、日记服务端到端、评论点赞点踩与楼中楼持久化（自带计数器，Release 下同样有效） | 6 组 PASS + 10 项基准 |
 | `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效、拼图原点对齐、跨瓦片长边道路、路网提取（闭合环路 / 虚线步道桥接 / 片区缝合 / 盘山急弯）、景区坐标唯一性 | **100 项通过，0 失败** |
 | `ts_theme_tests` | 双主题语义颜色换算、幂等守卫、切换往返稳定性 | **all passed** |
 | `test_llm_api` | 17 家大模型提供商的鉴权、请求体与响应解析；三家 SSE 增量解析、流式/非流式请求体一致性、回复缓存与失败不缓存、可重试状态判定 | **17 组 PASS** |
@@ -585,6 +599,7 @@ test(vector-tile): 补充 graphKey 缓存失效断言
 | [14 界面视觉重设计](docs/14_ui_redesign.md) | 深海 → 极光主题、设计 token、自绘底板、控件规范与各页落点 | ✅ |
 | [15 双主题：浅色柔化与深色模式](docs/15_dark_mode.md) | 语义感知颜色换算、幂等守卫、事件拦截、富文本与地图盲区、10 个坑 | ✅ |
 | [16 响应性优化](docs/16_performance.md) | 流式对话与 SSE 三家协议、回复缓存、指数退避重试、瓦片 LRU、启动提速 1654→985 ms | ✅ |
+| [17 评论点赞 / 点踩 / 回复](docs/17_comment_reactions.md) | 富文本锚点伪按钮、一人一票与赞踩互斥、楼中楼一层、服务端迁移坑、四个 bug | ✅ |
 | [data/README.md](data/README.md) | 数据来源与许可、字段字典、覆盖率与已知缺口 | ✅ |
 
 ---
