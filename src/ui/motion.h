@@ -64,6 +64,17 @@ void switchStack(QStackedWidget* stack, QWidget* page, Axis axis = Axis::Vertica
 // 动效关闭时等价于 setVisible(expanded)。
 void setExpanded(QWidget* panel, bool expanded);
 
+// ---- 轻提示（淡入淡出浮层 Toast）--------------------------------------------
+// 替代生硬的模态 QMessageBox::information：在窗口顶部居中轻盈浮入，停留 holdMs 后
+// 淡出销毁，全程对鼠标透明，不打断用户继续阅读或输入。
+enum class ToastTone {
+    Success,  // 翠绿成功反馈（评论/回复/发帖成功）
+    Info,     // 科技蓝轻提示（引导/状态反馈）
+    Warning,  // 琥珀提醒（含敏感词打码等）
+};
+void showToast(QWidget* host, const QString& text, ToastTone tone = ToastTone::Success,
+               int holdMs = 2400);
+
 // ---- 弹窗 ------------------------------------------------------------------
 // 顶层弹窗淡出后再 done(result)。弹窗淡入由 install() 的全局导演自动处理。
 void closeDialog(QDialog* dialog, int result);

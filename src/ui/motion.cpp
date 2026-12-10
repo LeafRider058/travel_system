@@ -969,4 +969,186 @@ void ToggleSwitch::paintEvent(QPaintEvent*) {
     }
 }
 
+// ===========================================================================
+// 轻提示（淡入淡出浮层 Toast）
+// ===========================================================================
+namespace {
+
+class FloatingToast : public QWidget {
+public:
+    FloatingToast(QWidget* host, const QString& text, ToastTone tone, int holdMs)
+        : QWidget(host), text_(text), tone_(tone), holdMs_(qMax(900, holdMs)) {
+        setObjectName(QStringLiteral("motion_floating_toast"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+
+        QFont f = font();
+        f.setPixelSize(13);
+        f.setWeight(QFont::DemiBold);
+        setFont(f);
+
+        const QFontMetrics fm(f);
+        const int maxTextW = qMax(220, host->width() - 120);
+        const QRect br = fm.boundingRect(QRect(0, 0, maxTextW, 120), Qt::TextWordWrap, text_);
+        const int pillW = qMin(maxTextW + 54, br.width() + 54);
+        const int pillH = qMax(40, br.height() + 20);
+        // 四周留出阴影边距
+        resize(pillW + 24, pillH + 24);
+
+        host->installEventFilter(this);
+        reposition();
+        show();
+        raise();
+
+        if (!enabled() || !onScreen(host)) {
+            opacity_ = 1.0;
+            offsetY_ = 0.0;
+            update();
+            QTimer::singleShot(holdMs_, this, &QObject::deleteLater);
+            return;
+        }
+
+        // 1) 淡入 + 轻盈滑落到位（260ms OutCubic）
+        auto* enterAnim = new QVariantAnimation(this);
+        enterAnim->setDuration(kBase);
+        enterAnim->setEasingCurve(easeOut());
+        enterAnim->setStartValue(0.0);
+        enterAnim->setEndValue(1.0);
+        connect(enterAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+            const qreal t = v.toReal();
+            opacity_ = t;
+            offsetY_ = -12.0 * (1.0 - t);
+            update();
+        });
+        connect(enterAnim, &QVariantAnimation::finished, this, [this]() {
+            opacity_ = 1.0;
+            offsetY_ = 0.0;
+            update();
+            // 2) 停留后平滑淡出并微幅上浮（260ms InOutCubic）
+            QTimer::singleShot(holdMs_, this, [this]() {
+                auto* exitAnim = new QVariantAnimation(this);
+                exitAnim->setDuration(kBase);
+                exitAnim->setEasingCurve(easeInOut());
+                exitAnim->setStartValue(1.0);
+                exitAnim->setEndValue(0.0);
+                connect(exitAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+                    const qreal t = v.toReal();
+                    opacity_ = t;
+                    offsetY_ = -10.0 * (1.0 - t);
+                    update();
+                });
+                connect(exitAnim, &QVariantAnimation::finished, this, &QObject::deleteLater);
+                exitAnim->start(QAbstractAnimation::DeleteWhenStopped);
+            });
+        });
+        enterAnim->start(QAbstractAnimation::DeleteWhenStopped);
+    }
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override {
+        if (obj == parentWidget() && event->type() == QEvent::Resize) {
+            reposition();
+        }
+        return QWidget::eventFilter(obj, event);
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setOpacity(qBound<qreal>(0.0, opacity_, 1.0));
+
+        const QRectF pill = QRectF(rect()).adjusted(12.0, 12.0 + offsetY_, -12.0, -12.0 + offsetY_);
+        const qreal radius = qMin(pill.height() / 2.0, 18.0);
+
+        // 柔和双层阴影
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(15, 23, 42, 26));
+        p.drawRoundedRect(pill.translated(0.0, 4.0).adjusted(-2.0, -1.0, 2.0, 3.0), radius + 2.0, radius + 2.0);
+        p.setBrush(QColor(15, 23, 42, 42));
+        p.drawRoundedRect(pill.translated(0.0, 2.0), radius, radius);
+
+        QColor bg;
+        QColor border;
+        QColor accent;
+        QString glyph;
+        switch (tone_) {
+            case ToastTone::Success:
+                bg = QColor(6, 78, 59, 240);
+                border = QColor(52, 211, 153, 140);
+                accent = QColor(52, 211, 153);
+                glyph = QStringLiteral("✓");
+                break;
+            case ToastTone::Warning:
+                bg = QColor(120, 53, 15, 240);
+                border = QColor(251, 191, 36, 150);
+                accent = QColor(251, 191, 36);
+                glyph = QStringLiteral("!");
+                break;
+            case ToastTone::Info:
+            default:
+                bg = QColor(15, 23, 42, 238);
+                border = QColor(56, 189, 248, 130);
+                accent = QColor(56, 189, 248);
+                glyph = QStringLiteral("i");
+                break;
+        }
+
+        p.setBrush(bg);
+        p.setPen(QPen(border, 1.0));
+        p.drawRoundedRect(pill, radius, radius);
+
+        // 左侧圆润状态徽章
+        const qreal badgeD = 20.0;
+        const QRectF badge(pill.left() + 14.0, pill.center().y() - badgeD / 2.0, badgeD, badgeD);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawEllipse(badge);
+
+        QFont gf = font();
+        gf.setPixelSize(12);
+        gf.setWeight(QFont::Bold);
+        p.setFont(gf);
+        p.setPen(QColor(15, 23, 42));
+        p.drawText(badge, Qt::AlignCenter, glyph);
+
+        // 提示正文
+        const QRectF textRect(badge.right() + 10.0, pill.top() + 4.0,
+                              pill.right() - badge.right() - 26.0, pill.height() - 8.0);
+        p.setFont(font());
+        p.setPen(QColor(248, 250, 252));
+        p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap, text_);
+    }
+
+private:
+    void reposition() {
+        if (QWidget* host = parentWidget()) {
+            const int x = (host->width() - width()) / 2;
+            const int y = 18;
+            move(qMax(0, x), y);
+        }
+    }
+
+    QString text_;
+    ToastTone tone_;
+    int holdMs_ = 2400;
+    qreal opacity_ = 0.0;
+    qreal offsetY_ = -12.0;
+};
+
+}  // namespace
+
+void showToast(QWidget* host, const QString& text, ToastTone tone, int holdMs) {
+    if (host == nullptr || text.trimmed().isEmpty()) return;
+    QWidget* target = host->window() != nullptr ? host->window() : host;
+    // 若同窗口已有正在展示的 Toast，先优雅清理，避免叠影
+    const auto existing = target->findChildren<QWidget*>(
+        QStringLiteral("motion_floating_toast"), Qt::FindDirectChildrenOnly);
+    for (QWidget* old : existing) {
+        old->hide();
+        old->deleteLater();
+    }
+    new FloatingToast(target, text, tone, holdMs);
+}
+
 }  // namespace travel::ui::motion

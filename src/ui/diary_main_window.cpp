@@ -1872,17 +1872,17 @@ void DiaryMainWindow::onDiaryRowChanged(int row) {
 
 void DiaryMainWindow::onSubmitRating() {
     if (selectedDiaryId_ < 0) {
-        QMessageBox::information(this, "提示", "请先在左侧选择一篇旅游游记。");
+        motion::showToast(this, QStringLiteral("请先在左侧选择一篇旅游游记"), motion::ToastTone::Info);
         return;
     }
     const double score = rateSpin_->value();
     const QString commentText = commentInput_ ? commentInput_->text().trimmed() : QString();
-    // 处于回复模式时，这条内容是回复而不是新点评：不参与评分、不弹发布成功框
+    // 处于回复模式时，这条内容是回复而不是新点评：不参与评分
     const int replyTo = replyTargetId_;
     const bool isReply = replyTo != 0;
 
     if (commentText.isEmpty() && isReply) {
-        QMessageBox::information(this, "提示", "回复内容不能为空。");
+        motion::showToast(this, QStringLiteral("回复内容不能为空"), motion::ToastTone::Info);
         return;
     }
 
@@ -1964,22 +1964,35 @@ void DiaryMainWindow::onSubmitRating() {
             }
             if (const DiaryEntry* latest = diaryService_.getById(keepId)) {
                 showDiaryDetail(*latest);
+                if (!commentText.isEmpty() && detailBrowser_ != nullptr) {
+                    if (QScrollBar* sb = detailBrowser_->verticalScrollBar()) {
+                        sb->setValue(sb->maximum());
+                    }
+                }
             }
             if (isReply) {
                 if (filteredByServer) {
-                    QMessageBox::information(this, QStringLiteral("回复已发布（敏感词已打码）"),
-                                             QStringLiteral("回复已发布，触发打码规则的敏感词已自动替换为 ***。"));
+                    motion::showToast(
+                        this,
+                        QStringLiteral("回复已发送 · 触发规则的敏感词已自动打码"),
+                        motion::ToastTone::Warning, 3000);
+                } else {
+                    motion::showToast(this, QStringLiteral("回复已发送，已实时同步至云端"),
+                                      motion::ToastTone::Success, 2200);
                 }
             } else {
-                const QString extra = filteredByServer
-                                          ? QStringLiteral("\n（提示：部分敏感词已自动替换为 ***）")
-                                          : QString();
-                QMessageBox::information(
-                    this, QStringLiteral("评价已发布"),
-                    QStringLiteral("已提交 %1 分评价！当前均分：%2%3")
-                        .arg(score)
-                        .arg(updated->averageRating(), 0, 'f', 2)
-                        .arg(extra));
+                const QString msg =
+                    filteredByServer
+                        ? QStringLiteral("评价已发布（%1 分 · 均分 %2），部分敏感词已自动打码")
+                              .arg(score, 0, 'f', 1)
+                              .arg(updated->averageRating(), 0, 'f', 2)
+                        : QStringLiteral("评价已发布 · %1 分（当前均分 %2）")
+                              .arg(score, 0, 'f', 1)
+                              .arg(updated->averageRating(), 0, 'f', 2);
+                motion::showToast(this, msg,
+                                  filteredByServer ? motion::ToastTone::Warning
+                                                   : motion::ToastTone::Success,
+                                  filteredByServer ? 3000 : 2400);
             }
         }
     }
@@ -2088,19 +2101,15 @@ void DiaryMainWindow::onPublishDiary() {
 
     refreshAigcDiarySelector();
     onRefreshRecommend();
-    const QString targetDesc =
-        remoteReady_
-            ? activeRemote()->config().baseUrl
-            : QString::fromStdString(storagePath_);
-    const QString extra = filteredByServer
-                              ? QStringLiteral("\n（提示：部分敏感词已自动替换为 ***）")
-                              : QString();
-    QMessageBox::information(this, QStringLiteral("发布成功"),
-                             QStringLiteral("日记 #%1 已通过 %2 无损压缩并保存到 %3！%4")
-                                 .arg(newId)
-                                 .arg(compressAlgoCombo_->currentText())
-                                 .arg(targetDesc)
-                                 .arg(extra));
+    const QString toastMsg =
+        filteredByServer
+            ? QStringLiteral("游记 #%1 已发布并同步云端（部分敏感词已自动打码）").arg(newId)
+            : QStringLiteral("游记 #%1 已通过 %2 压缩并同步至云端")
+                  .arg(newId)
+                  .arg(compressAlgoCombo_->currentText());
+    motion::showToast(this, toastMsg,
+                      filteredByServer ? motion::ToastTone::Warning : motion::ToastTone::Success,
+                      3000);
 }
 
 void DiaryMainWindow::refreshAigcDiarySelector() {
