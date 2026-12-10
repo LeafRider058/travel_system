@@ -1,0 +1,72 @@
+# 管理员模式前后端说明（Web 管理后台 + Qt 桌面端控制台 + 后端治理 API）
+
+> 本文记录「智游 · 个性化旅游系统」全栈管理员模式的设计与使用方式。
+> 管理员输入特定账号密码通过权限校验后，可在 **独立 Web 管理后台（`/admin`）** 或 **Qt 桌面端原生管理控制台** 进入管理员模式，统一完成全站用户数据读取、账号封禁/禁言、评论封禁屏蔽/删除、评论区违禁词配置与审计追溯。
+
+---
+
+## 一、默认管理员账号与启动方式
+
+### 1.1 启动后端服务（同时提供 REST API 与独立 Web 管理后台）
+
+```bash
+python3 server/server.py --host 0.0.0.0 --port 8710 --db server/data/travel.db
+```
+
+- **默认管理员账号**：`admin`
+- **默认管理员密码**：`admin123456`
+- **自定义管理员账号与口令**：支持启动参数或环境变量覆盖，首次启动自动写入 SQLite（PBKDF2-HMAC-SHA256 12 万轮加盐摘要，无明文存储）：
+  - 命令行：`--admin-user <用户名> --admin-password <密码>`
+  - 环境变量：`TS_ADMIN_USER` / `TS_ADMIN_PASSWORD`
+
+### 1.2 双端进入管理员模式
+
+1. **独立 Web 管理后台前端**：浏览器访问 `http://<服务器地址>:8710/admin`（本地调试为 `http://127.0.0.1:8710/admin`），在专属管理员登录页输入管理员账号密码即可进入。普通用户账号登录该入口会被服务端严格拒绝（HTTP 403）。
+2. **Qt 6 桌面客户端原生管理后台**：在客户端登录页输入管理员账号密码登录，侧栏将自动解锁专属 **「🛡 管理后台」** 模块（快捷键 `Ctrl+7`，命令行验收参数 `--page=7`）；退出登录或切换为普通用户时侧栏入口自动隐藏并离开管理页。
+
+---
+
+## 二、数据库表与升级策略（`server/schema.sql` & `server/server.py`）
+
+- `users` 新增治理字段：`status`（`active` / `muted` / `banned`）、`ban_reason`、`ban_until`（0 为永久，否则为到期 Unix 时间戳，到期自动解封）、`last_login_at`。
+- `diary_comments` 新增审核字段：`author_uid`、`status`（`normal` / `hidden`）、`moderation_reason`、`moderated_by`、`moderated_at`。
+- 新增 `banned_words` 表：记录评论区违禁词、`mode`（`block` 禁止发布 / `mask` 自动替换为 `***`）、`category`、`hit_count`、`created_by`、`created_at`（首次初始化预置 8 条常见广告/诈骗示范违禁词）。
+- 新增 `admin_audit_logs` 表：完整记录管理员登录、封禁/禁言/解封、评论屏蔽/恢复/删除、违禁词增删改、数据导出等操作日志。
+- 旧库启动时由 `Store._migrate()` 自动 `ALTER TABLE` 补齐缺失列并建索引，兼容既有 SQLite 数据零破坏升级。
+
+---
+
+## 三、管理员专属后端 API（`/api/admin/*`）
+
+除 `/api/admin/login` 外，其余接口均强制校验 Bearer Token 且 `role == 'admin'`，普通用户访问一律返回 `HTTP 403`：
+
+| 方法 | 路径 | 功能 |
+| :--- | :--- | :--- |
+| POST | `/api/admin/login` | 管理员专属登录（严格校验 `role == 'admin'`） |
+| GET | `/api/admin/me` | 校验当前管理员会话 |
+| GET | `/api/admin/dashboard` | 全站运营概览（用户/封禁/禁言/游记/评论/屏蔽/违禁词命中/高频违禁词/近期日志） |
+| GET | `/api/admin/users` | 搜索与筛选全站用户（`?q=&status=&role=`） |
+| GET | `/api/admin/users/<uid>` | **深度读取任意用户完整数据**（基本资料、兴趣标签、收藏列表、浏览足迹、全部游记、全部评论） |
+| POST | `/api/admin/users/<uid>/ban` | **封禁 / 禁言 / 解封账号**（支持永久或按小时限时；封禁立即令已有 Token 与重新登录失效，禁言拦截发评/发游记） |
+| POST | `/api/admin/users/<uid>/role` | 提升管理员 / 降级普通用户（保护至少保留一名管理员） |
+| POST | `/api/admin/users/<uid>/reset-password` | 重置任意用户密码 |
+| DELETE | `/api/admin/users/<uid>` | 永久删除账号 |
+| GET | `/api/admin/comments` | 搜索与筛选全站评论（管理员可见原文及命中违禁词标记） |
+| POST | `/api/admin/comments/<cid>/status` | **封禁屏蔽（`hidden`）或恢复展示（`normal`）评论**；屏蔽后前台自动显示占位提示 |
+| DELETE | `/api/admin/comments/<cid>` | **彻底删除评论及其楼中楼回复与赞踩** |
+| POST | `/api/admin/comments/scan` | **全站存量评论违禁词扫描**（`preview` 预览 / `hide` 批量屏蔽 / `mask` 批量打码） |
+| GET / POST | `/api/admin/banned-words` | 查看 / 批量新增评论区违禁词 |
+| PUT / DELETE | `/api/admin/banned-words/<wid>` | 切换拦截/打码策略、修改分类或删除违禁词 |
+| POST | `/api/admin/banned-words/test` | 违禁词引擎实时检测模拟器（支持忽略大小写与插空格/零宽字符绕过） |
+| GET / DELETE | `/api/admin/diaries` / `/api/admin/diaries/<id>` | 全站游记列表检索与删除 |
+| GET | `/api/admin/logs` | 管理员操作审计日志查询 |
+| GET | `/api/admin/export` | 一键导出平台运营数据 JSON 快照 |
+
+---
+
+## 四、测试与验收结果
+
+1. **全栈后端自动化测试（`tests/test_admin_backend.py`）**：9/9 场景全部通过（Web 资源可达、管理员登录鉴权、普通用户 403 越权拦截、深度读取用户数据、账号封禁即时失效与解封、账号禁言拦截发评/游记、违禁词防插空格绕过拦截与打码、评论屏蔽/恢复/全站扫描/级联删除、审计日志与数据导出）。
+2. **核心 C++ 与 UI 单元测试（`ctest`）**：7/7 全部 100% PASS。
+3. **客户端协议自检（`remote_check`）**：端到端往返校验全部通过。
+4. **桌面端浅色/深色实景截图验收**：`travel_system.exe --login=admin:admin123456 --page=7` 正常渲染管理后台、KPI 统计、用户封禁状态表与侧栏专属入口。

@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
                                    QStringLiteral("启动后以指定账号登录（演示/验收用）：用户名:口令"),
                                    QStringLiteral("user:password"));
     QCommandLineOption pageOption(QStringLiteral("page"),
-                                  QStringLiteral("直达页面：主窗口 0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 AI / 5 个人中心 / 6 设置；memberb 模式下为 Tab 序号"),
+                                  QStringLiteral("直达页面：主窗口 0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 AI / 5 个人中心 / 6 设置 / 7 管理后台；memberb 模式下为 Tab 序号"),
                                   QStringLiteral("index"));
     QCommandLineOption authTabOption(QStringLiteral("auth"),
                                      QStringLiteral("登录页初始标签：login（默认）或 register（截图/验收用）"),
@@ -341,22 +341,26 @@ int main(int argc, char** argv) {
     // 这段时间屏幕上是开屏的深色底，而不是一片桌面。
     travel::ui::UnifiedAppWindow unifiedWindow;
     ts::startupMark("主窗口构造完成（含各页面首次载入）");
-    if (parser.isSet(pageOption)) {
+    bool loginPassed = true;
+    if (!loginUser.isEmpty()) {
+        // 走完整的登录校验：本地模式校验摘要，服务器模式由服务端校验。
+        // 失败时留在登录页并显示行内错误，不再额外切换页面（那会清掉错误状态）。
+        loginPassed = unifiedWindow.loginForDemo(loginUser, loginPassword, parser.isSet(rememberOption));
+    }
+    if (loginPassed && parser.isSet(pageOption)) {
         bool ok = false;
         const int page = parser.value(pageOption).toInt(&ok);
         if (ok) {
             // 6 = 个人中心内部的设置页（本机偏好），导航仍高亮「个人中心」
+            // 7 = 管理员专属控制中心（需先登录管理员账号）
             if (page == 6) {
                 unifiedWindow.showSettingsPage();
+            } else if (page == 7) {
+                unifiedWindow.showAdminPage();
             } else {
                 unifiedWindow.switchToPage(page);
             }
         }
-    }
-    if (!loginUser.isEmpty()) {
-        // 走完整的登录校验：本地模式校验摘要，服务器模式由服务端校验。
-        // 失败时留在登录页并显示行内错误，不再额外切换页面（那会清掉错误状态）。
-        unifiedWindow.loginForDemo(loginUser, loginPassword, parser.isSet(rememberOption));
     }
     if (parser.isSet(authTabOption) &&
         parser.value(authTabOption).compare(QStringLiteral("register"), Qt::CaseInsensitive) == 0) {

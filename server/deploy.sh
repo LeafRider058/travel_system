@@ -49,10 +49,13 @@ else
     SCP=(scp)
 fi
 
-echo "==> 同步服务端文件到 ${TARGET}:${REMOTE_DIR}"
-"${SSH[@]}" "${SSH_OPTS[@]}" "$TARGET" "mkdir -p '${REMOTE_DIR}/data' && chmod 700 '${REMOTE_DIR}/data'"
+echo "==> 同步服务端文件与 Web 管理后台到 ${TARGET}:${REMOTE_DIR}"
+"${SSH[@]}" "${SSH_OPTS[@]}" "$TARGET" "mkdir -p '${REMOTE_DIR}/data' '${REMOTE_DIR}/web' && chmod 700 '${REMOTE_DIR}/data'"
 "${SCP[@]}" "${SCP_OPTS[@]}" "$ROOT/server/server.py" "$ROOT/server/schema.sql" \
     "${TARGET}:${REMOTE_DIR}/"
+if [ -d "$ROOT/server/web" ]; then
+    "${SCP[@]}" -r "${SCP_OPTS[@]}" "$ROOT/server/web/." "${TARGET}:${REMOTE_DIR}/web/"
+fi
 "${SCP[@]}" "${SCP_OPTS[@]}" "$ROOT/server/travel-system.service" \
     "${TARGET}:/etc/systemd/system/${SERVICE_NAME}"
 

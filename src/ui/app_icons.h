@@ -72,7 +72,7 @@ inline QIcon makeAppWindowIcon() {
     return icon;
 }
 
-enum class NavIconKind { Home, Discover, RouteMap, DiaryAi, AiChat, User };
+enum class NavIconKind { Home, Discover, RouteMap, DiaryAi, AiChat, User, AdminShield };
 
 // 圆形渐变头像：首字母 + 按 uid 轮换的配色（不依赖任何外部图片）
 inline QPixmap makeUserAvatarPixmap(const QString& name, int size, int uid) {
@@ -204,6 +204,21 @@ inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 23
         shoulders.cubicTo(10.5, 23.5, 15.0, 21.2, 20.0, 21.2);
         shoulders.cubicTo(25.0, 21.2, 29.5, 23.5, 30.5, 31.5);
         p.drawPath(shoulders);
+    } else if (kind == NavIconKind::AdminShield) {
+        // 管理员控制台：盾牌 + 金色对勾
+        QPainterPath shield;
+        shield.moveTo(20, 7.5);
+        shield.lineTo(31, 11.5);
+        shield.lineTo(31, 20.5);
+        shield.cubicTo(31, 27.0, 25.8, 31.2, 20, 33.5);
+        shield.cubicTo(14.2, 31.2, 9, 27.0, 9, 20.5);
+        shield.lineTo(9, 11.5);
+        shield.closeSubpath();
+        p.drawPath(shield);
+        QPen checkPen(QColor(253, 224, 71), 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(checkPen);
+        p.drawLine(QPointF(15.2, 20.4), QPointF(18.6, 23.8));
+        p.drawLine(QPointF(18.6, 23.8), QPointF(25.2, 16.6));
     } else {
         // 日记书页 + AI 星光
         p.drawRoundedRect(QRectF(9, 8, 22, 24), 3.5, 3.5);

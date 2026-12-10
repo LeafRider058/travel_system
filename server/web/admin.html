@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智游 · 管理员控制台 — 用户治理 · 评论审核 · 违禁词管理</title>
+  <link rel="stylesheet" href="/admin.css" />
+</head>
+<body>
+  <!-- ========== 1. 管理员专属登录门 ========== -->
+  <section id="loginView" class="login-stage">
+    <div class="login-glow glow-a"></div>
+    <div class="login-glow glow-b"></div>
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="brand-shield">🛡</span>
+        <div>
+          <h1>智游 · 管理员控制台</h1>
+          <p>TravelAI Governance &amp; Moderation Center</p>
+        </div>
+      </div>
+
+      <div class="login-notice">
+        <strong>安全提示：</strong>本入口仅限拥有 <code>admin</code> 角色的管理员账号登录，普通用户将被服务端拒绝（HTTP 403）。
+      </div>
+
+      <form id="adminLoginForm" class="login-form" autocomplete="off">
+        <div class="field">
+          <label for="loginUsername">管理员账号</label>
+          <input id="loginUsername" type="text" placeholder="请输入管理员用户名（默认 admin）" required />
+        </div>
+
+        <div class="field">
+          <label for="loginPassword">管理员密码</label>
+          <div class="pwd-wrap">
+            <input id="loginPassword" type="password" placeholder="请输入管理员密码" required />
+            <button type="button" id="togglePwdBtn" class="eye-btn" title="显示/隐藏密码">显示</button>
+          </div>
+        </div>
+
+        <details class="advanced-server">
+          <summary>高级：自定义后端接口地址（默认同源）</summary>
+          <div class="field" style="margin-top:8px;">
+            <input id="serverBaseInput" type="url" placeholder="留空默认当前站点，如 http://127.0.0.1:8710" />
+          </div>
+        </details>
+
+        <div id="loginError" class="form-error hidden"></div>
+
+        <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-block">
+          验证并进入管理员模式
+        </button>
+      </form>
+
+      <div class="login-footer">
+        <span>默认初始化管理员：<code>admin</code> / <code>admin123456</code>（可通过服务端环境变量修改）</span>
+        <a href="/" class="back-home">← 返回智游官网</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 2. 管理员主工作台 ========== -->
+  <div id="appView" class="admin-shell hidden">
+    <aside class="sidebar">
+      <div class="side-brand">
+        <span class="brand-shield sm">🛡</span>
+        <div>
+          <strong>智游管理后台</strong>
+          <small>Admin Mode</small>
+        </div>
+      </div>
+
+      <div class="admin-profile">
+        <div class="admin-avatar" id="adminAvatar">A</div>
+        <div class="admin-meta">
+          <div id="adminNameLabel" class="admin-name">admin</div>
+          <div class="admin-role-tag">● 超级管理员</div>
+        </div>
+      </div>
+
+      <nav class="side-nav" id="sideNav">
+        <button class="nav-item active" data-view="dashboard"><span>📊</span> 运营总览</button>
+        <button class="nav-item" data-view="users"><span>👥</span> 用户数据与封禁</button>
+        <button class="nav-item" data-view="comments"><span>💬</span> 评论审核与封禁</button>
+        <button class="nav-item" data-view="words"><span>🚫</span> 评论区违禁词</button>
+        <button class="nav-item" data-view="diaries"><span>📝</span> 游记内容管理</button>
+        <button class="nav-item" data-view="logs"><span>📜</span> 审计日志</button>
+      </nav>
+
+      <div class="side-bottom">
+        <button id="exportJsonBtn" class="btn btn-ghost-dark btn-block">⬇ 导出运营数据 JSON</button>
+        <div class="side-links">
+          <a href="/">🌐 返回官网</a>
+          <button id="logoutBtn" class="link-danger">退出登录</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div>
+          <h2 id="viewTitle">运营总览</h2>
+          <p id="viewSubtitle">实时掌握用户活跃、封禁状态、评论审核与违禁词拦截情况</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="live-pill" id="livePill"><i class="dot"></i> 后端已连接</span>
+          <button id="refreshAllBtn" class="btn btn-secondary">↻ 刷新数据</button>
+        </div>
+      </header>
+
+      <div class="content-area">
+        <!-- View 1: Dashboard -->
+        <section id="view-dashboard" class="view-pane active">
+          <div class="kpi-grid" id="kpiGrid"></div>
+
+          <div class="dash-two-col">
+            <div class="panel">
+              <div class="panel-head">
+                <h3>🔥 高频命中违禁词 Top 8</h3>
+                <button class="btn btn-sm btn-secondary" data-jump="words">管理词库 →</button>
+              </div>
+              <div id="topWordsList" class="mini-list"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h3>📜 最近管理员审计记录</h3>
+                <button class="btn btn-sm btn-secondary" data-jump="logs">全部日志 →</button>
+              </div>
+              <div id="recentLogsList" class="mini-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 2: Users -->
+        <section id="view-users" class="view-pane">
+          <div class="toolbar">
+            <input id="userSearchInput" type="search" class="search-input" placeholder="🔍 搜索 UID / 用户名 / 兴趣标签 / 封禁原因..." />
+            <select id="userStatusFilter" class="select-input">
+              <option value="all">全部账号状态</option>
+              <option value="active">正常</option>
+              <option value="muted">已禁言</option>
+              <option value="banned">已封禁</option>
+            </select>
+            <select id="userRoleFilter" class="select-input">
+              <option value="all">全部角色</option>
+              <option value="admin">管理员</option>
+              <option value="user">普通用户</option>
+            </select>
+            <button id="userFilterBtn" class="btn btn-primary">查询</button>
+          </div>
+
+          <div class="panel table-panel">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>UID</th>
+                  <th>用户名与兴趣画像</th>
+                  <th>角色</th>
+                  <th>账号状态</th>
+                  <th>数据统计</th>
+                  <th>最近登录</th>
+                  <th class="col-actions">管理操作</th>
+                </tr>
+              </thead>
+              <tbody id="usersTbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- View 3: Comments -->
+        <section id="view-comments" class="view-pane">
+          <div class="toolbar">
+            <input id="commentSearchInput" type="search" class="search-input" placeholder="🔍 搜索评论正文 / 作者 / 游记标题 / 屏蔽原因..." />
+            <select id="commentStatusFilter" class="select-input">
+              <option value="all">全部评论状态</option>
+              <option value="normal">正常展示</option>
+              <option value="hidden">已封禁屏蔽</option>
+            </select>
+            <button id="commentFilterBtn" class="btn btn-primary">筛选</button>
+            <div class="toolbar-spacer"></div>
+            <button id="scanPreviewBtn" class="btn btn-warn">🔍 全站违禁词扫描</button>
+            <button id="scanHideBtn" class="btn btn-danger">🛡 一键屏蔽违规评论</button>
+            <button id="scanMaskBtn" class="btn btn-secondary">✨ 一键打码替换</button>
+          </div>
+
+          <div id="scanBanner" class="scan-banner hidden"></div>
+
+          <div class="panel table-panel">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID / 所属游记</th>
+                  <th>作者</th>
+                  <th>评论内容与违禁词高亮</th>
+                  <th>互动</th>
+                  <th>状态</th>
+                  <th class="col-actions">审核操作</th>
+                </tr>
+              </thead>
+              <tbody id="commentsTbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- View 4: Banned Words -->
+        <section id="view-words" class="view-pane">
+          <div class="dash-two-col">
+            <div class="panel">
+              <div class="panel-head">
+                <h3>➕ 添加 / 批量导入评论区违禁词</h3>
+              </div>
+              <form id="addWordForm" class="word-form">
+                <textarea id="newWordInput" rows="3" placeholder="输入违禁词，支持换行或逗号分隔一次批量添加多个（如：刷单、代开发票、外挂）" required></textarea>
+                <div class="word-form-row">
+                  <select id="newWordMode" class="select-input">
+                    <option value="block">🚫 拦截禁止发布 (block)</option>
+                    <option value="mask">✨ 自动替换为 *** (mask)</option>
+                  </select>
+                  <select id="newWordCategory" class="select-input">
+                    <option value="广告引流">广告引流</option>
+                    <option value="辱骂攻击">辱骂攻击</option>
+                    <option value="违法违规">违法违规</option>
+                    <option value="政治敏感">政治敏感</option>
+                    <option value="自定义">自定义</option>
+                  </select>
+                  <button type="submit" class="btn btn-primary">保存到词库</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h3>🧪 实时违禁词规则测试器</h3>
+              </div>
+              <div class="word-form">
+                <textarea id="testModInput" rows="3" placeholder="输入模拟用户评论（支持测试插空格绕过，如“刷 单”“傻逼”），立即查看命中结果..."></textarea>
+                <div class="word-form-row">
+                  <button id="runTestModBtn" type="button" class="btn btn-primary">立即检测</button>
+                  <div id="testModResult" class="test-result">等待检测...</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel table-panel" style="margin-top:16px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>违禁词</th>
+                  <th>处理策略（点击切换）</th>
+                  <th>分类</th>
+                  <th>累计命中</th>
+                  <th>创建者</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="wordsTbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- View 5: Diaries -->
+        <section id="view-diaries" class="view-pane">
+          <div class="toolbar">
+            <input id="diarySearchInput" type="search" class="search-input" placeholder="🔍 搜索游记标题 / 目的地 / 作者..." />
+            <button id="diaryFilterBtn" class="btn btn-primary">查询</button>
+          </div>
+          <div class="panel table-panel">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>游记标题与摘要</th>
+                  <th>目的地 / 作者</th>
+                  <th>数据指标</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="diariesTbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- View 6: Audit Logs -->
+        <section id="view-logs" class="view-pane">
+          <div class="toolbar">
+            <select id="logActionFilter" class="select-input">
+              <option value="">全部操作类型</option>
+              <option value="admin_login">管理员登录</option>
+              <option value="ban_user">封禁账号</option>
+              <option value="mute_user">禁言账号</option>
+              <option value="unban_user">解除封禁/禁言</option>
+              <option value="hide_comment">屏蔽评论</option>
+              <option value="restore_comment">恢复评论</option>
+              <option value="delete_comment">删除评论</option>
+              <option value="scan_comments">全站违禁词扫描</option>
+              <option value="add_banned_word">添加违禁词</option>
+              <option value="delete_banned_word">删除违禁词</option>
+              <option value="delete_user">删除账号</option>
+              <option value="delete_diary">删除游记</option>
+            </select>
+            <button id="logFilterBtn" class="btn btn-primary">刷新日志</button>
+          </div>
+          <div class="panel table-panel">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>操作管理员</th>
+                  <th>动作</th>
+                  <th>目标对象</th>
+                  <th>变更详情</th>
+                </tr>
+              </thead>
+              <tbody id="logsTbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- ========== 用户数据深度查阅抽屉 ========== -->
+  <div id="userDrawerBackdrop" class="drawer-backdrop hidden">
+    <aside class="drawer">
+      <div class="drawer-head">
+        <div>
+          <h3 id="drawerTitle">用户数据详情</h3>
+          <p id="drawerSub" class="muted"></p>
+        </div>
+        <button id="closeDrawerBtn" class="icon-close">✕</button>
+      </div>
+      <div id="drawerBody" class="drawer-body"></div>
+    </aside>
+  </div>
+
+  <!-- ========== 封禁 / 禁言弹窗 ========== -->
+  <div id="banModalBackdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="banModalTitle">封禁 / 禁言账号</h3>
+        <button id="closeBanModalBtn" class="icon-close">✕</button>
+      </div>
+      <form id="banModalForm" class="modal-body">
+        <input type="hidden" id="banTargetUid" />
+        <div class="field">
+          <label>处置方式</label>
+          <select id="banStatusSelect" class="select-input full">
+            <option value="banned">🚫 封禁账号（强制踢出，禁止登录与所有接口）</option>
+            <option value="muted">🔇 禁言账号（允许浏览，禁止评论与发游记）</option>
+            <option value="active">✅ 解除处罚（恢复正常状态）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>处罚时长</label>
+          <select id="banDurationSelect" class="select-input full">
+            <option value="0">永久生效</option>
+            <option value="24">24 小时（1 天）</option>
+            <option value="168">168 小时（7 天）</option>
+            <option value="720">720 小时（30 天）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>封禁 / 禁言原因（将直接展示给用户与审计日志）</label>
+          <input id="banReasonInput" type="text" placeholder="如：评论区多次发布广告引流 / 恶意辱骂他人" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="cancelBanModalBtn" class="btn btn-secondary">取消</button>
+          <button type="submit" class="btn btn-danger">确认执行</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast 容器 -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

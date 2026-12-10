@@ -45,7 +45,12 @@ struct RemoteConfig {
 struct RemoteUserInfo {
     int uid = -1;
     QString name;
-    QString role = QStringLiteral("user");  // user / admin
+    QString role = QStringLiteral("user");      // user / admin
+    QString status = QStringLiteral("active");  // active / muted / banned
+    QString banReason;
+    qint64 banUntil = 0;
+    qint64 createdAt = 0;
+    qint64 lastLoginAt = 0;
     QStringList interests;
     QVector<int> favorites;
     QVector<int> history;
@@ -55,10 +60,117 @@ struct RemoteUserInfo {
 struct RemoteUserSummary {
     int uid = -1;
     QString name;
-    QString role = QStringLiteral("user");  // user / admin
+    QString role = QStringLiteral("user");      // user / admin
+    QString status = QStringLiteral("active");  // active / muted / banned
+    QString banReason;
+    qint64 banUntil = 0;
+    qint64 createdAt = 0;
+    qint64 lastLoginAt = 0;
     QStringList interests;
     int favoriteCount = 0;
     int historyCount = 0;
+    int diaryCount = 0;
+    int commentCount = 0;
+};
+
+// ---- 管理员后台模型 ----
+struct AdminDashboardSummary {
+    int totalUsers = 0;
+    int activeUsers = 0;
+    int adminUsers = 0;
+    int bannedUsers = 0;
+    int mutedUsers = 0;
+    int totalDiaries = 0;
+    int totalComments = 0;
+    int hiddenComments = 0;
+    int bannedWordsCount = 0;
+    int bannedWordHits = 0;
+};
+
+struct AdminUserDiaryItem {
+    int id = 0;
+    QString title;
+    QString destination;
+    int views = 0;
+    double avgRating = 0.0;
+    qint64 createdAt = 0;
+};
+
+struct AdminUserCommentItem {
+    int id = 0;
+    int diaryId = 0;
+    QString diaryTitle;
+    QString content;
+    double rating = 0.0;
+    QString date;
+    qint64 createdAt = 0;
+    QString status = QStringLiteral("normal");
+    QString moderationReason;
+    int parentId = 0;
+};
+
+struct AdminUserDetail {
+    RemoteUserInfo profile;
+    QVector<AdminUserDiaryItem> diaries;
+    QVector<AdminUserCommentItem> comments;
+};
+
+struct AdminCommentItem {
+    int id = 0;
+    int diaryId = 0;
+    QString diaryTitle;
+    QString destination;
+    int parentId = 0;
+    QString author;
+    int authorUid = 0;
+    QString authorStatus = QStringLiteral("active");
+    double rating = 0.0;
+    QString content;
+    QString source;
+    QString date;
+    qint64 createdAt = 0;
+    QString status = QStringLiteral("normal");  // normal / hidden
+    QString moderationReason;
+    QString moderatedBy;
+    qint64 moderatedAt = 0;
+    int likes = 0;
+    int dislikes = 0;
+    QStringList matchedBannedWords;
+};
+
+struct AdminBannedWord {
+    int id = 0;
+    QString word;
+    QString mode = QStringLiteral("block");  // block / mask
+    QString category;
+    int hitCount = 0;
+    QString createdBy;
+    qint64 createdAt = 0;
+};
+
+struct AdminAuditLogItem {
+    int id = 0;
+    int adminUid = 0;
+    QString adminName;
+    QString action;
+    QString targetType;
+    QString targetId;
+    QString detail;
+    qint64 createdAt = 0;
+};
+
+struct AdminScanResult {
+    int scanned = 0;
+    int matchedCount = 0;
+    int affectedCount = 0;
+};
+
+struct AdminModerateTestResult {
+    bool blocked = false;
+    bool filtered = false;
+    QStringList blockedWords;
+    QStringList maskedWords;
+    QString filteredText;
 };
 
 class RemoteStore {
@@ -95,15 +207,50 @@ public:
 
     // ---- 日记（社区内容：读取公开，写入需要登录令牌）----
     bool fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* error = nullptr);
-    bool pushDiary(const travel::DiaryEntry& entry, int* outId, QString* error = nullptr);
+    bool pushDiary(const travel::DiaryEntry& entry, int* outId, QString* error = nullptr,
+                   bool* outFiltered = nullptr);
     bool deleteDiary(int diaryId, QString* error = nullptr);
     bool bumpViews(int diaryId, int* views, QString* error = nullptr);
     bool rateDiary(int diaryId, double score, QString* error = nullptr);
-    bool addComment(int diaryId, const travel::DiaryComment& comment, QString* error = nullptr);
+    bool addComment(int diaryId, const travel::DiaryComment& comment, QString* error = nullptr,
+                    QString* outContent = nullptr, int* outCommentId = nullptr,
+                    bool* outFiltered = nullptr);
     // 给评论点赞/点踩。kind: 1 赞、-1 踩、0 取消。
     // 服务端保证一人一票、赞踩互斥，返回该评论最新计数与「我」的票。
     bool reactComment(int diaryId, int commentId, int kind, int* outLikes, int* outDislikes,
                       int* outMyReaction, QString* error = nullptr);
+
+    // ---- 管理员后台接口（均需要管理员登录令牌，由 /api/admin/* 鉴权）----
+    bool adminLogin(const QString& name, const QString& password, int* uid,
+                    QString* error = nullptr);
+    bool adminDashboard(AdminDashboardSummary* out, QString* error = nullptr);
+    bool adminListUsers(QVector<RemoteUserSummary>* out, const QString& query = QString(),
+                        const QString& status = QStringLiteral("all"),
+                        const QString& role = QStringLiteral("all"),
+                        QString* error = nullptr);
+    bool adminFetchUserDetail(int uid, AdminUserDetail* out, QString* error = nullptr);
+    bool adminBanUser(int uid, const QString& status, const QString& reason,
+                      double durationHours = 0.0, QString* error = nullptr);
+    bool adminListComments(QVector<AdminCommentItem>* out, const QString& query = QString(),
+                           const QString& status = QStringLiteral("all"), int diaryId = 0,
+                           QString* error = nullptr);
+    bool adminSetCommentStatus(int commentId, const QString& status, const QString& reason,
+                               QString* error = nullptr);
+    bool adminDeleteComment(int commentId, int* outDeletedCount = nullptr,
+                            QString* error = nullptr);
+    bool adminScanComments(const QString& action, AdminScanResult* out = nullptr,
+                           QString* error = nullptr);
+    bool adminListBannedWords(QVector<AdminBannedWord>* out, QString* error = nullptr);
+    bool adminAddBannedWords(const QStringList& words, const QString& mode,
+                             const QString& category, int* outAdded = nullptr,
+                             QString* error = nullptr);
+    bool adminUpdateBannedWord(int wordId, const QString& mode, const QString& category,
+                               QString* error = nullptr);
+    bool adminDeleteBannedWord(int wordId, QString* error = nullptr);
+    bool adminTestBannedWords(const QString& text, AdminModerateTestResult* out,
+                              QString* error = nullptr);
+    bool adminListLogs(QVector<AdminAuditLogItem>* out, int limit = 100,
+                       const QString& action = QString(), QString* error = nullptr);
 
     // ---- 统计（迁移判定用）----
     bool stats(int* userCount, int* diaryCount, QString* error = nullptr);

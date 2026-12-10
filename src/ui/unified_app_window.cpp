@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include "admin_console_page.h"
 #include "ai_chat_widget.h"
 #include "app_icons.h"
 #include "app_theme.h"
@@ -46,13 +47,14 @@ void UnifiedAppWindow::setupNavigationShortcuts() {
         return rootStack_ != nullptr && rootStack_->currentIndex() != 1;
     };
 
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kPageCount; ++i) {
         auto* shortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+%1").arg(i + 1)), this);
         connect(shortcut, &QShortcut::activated, this, [this, gateClosed, i]() {
             if (gateClosed()) {
                 if (authPage_ != nullptr) authPage_->focusLogin();
                 return;
             }
+            if (i == 6 && (session_ == nullptr || !session_->isAdmin())) return;
             switchToPage(i);
         });
     }
@@ -247,6 +249,21 @@ void UnifiedAppWindow::createPage(int index) {
             }
             break;
 
+        case 6:
+            if (adminPage_ == nullptr) {
+                adminPage_ = new AdminConsolePage(session_, stack_);
+                if (recommendPage_ != nullptr) {
+                    adminPage_->setCatalog(recommendPage_->catalogPtr());
+                }
+                stack_->addWidget(adminPage_);
+                connect(adminPage_, &AdminConsolePage::loginRequested, this,
+                        [this]() { showAuthPage(); });
+                connect(adminPage_, &AdminConsolePage::diariesChanged, this, [this]() {
+                    if (diaryPage_ != nullptr) diaryPage_->reloadDiaries();
+                });
+            }
+            break;
+
         default:
             break;
     }
@@ -255,12 +272,12 @@ void UnifiedAppWindow::createPage(int index) {
 void UnifiedAppWindow::warmUpLazyPages(int next) {
     // 与 createPage() 的索引严格对应，计时报告里不用再回头查表
     static const char* const kPageNames[] = {"首页概览", "景点推荐", "地图导航",
-                                             "旅游日记", "AI 对话", "个人中心"};
-    static_assert(sizeof(kPageNames) / sizeof(kPageNames[0]) == 6,
+                                             "旅游日记", "AI 对话", "个人中心", "管理后台"};
+    static_assert(sizeof(kPageNames) / sizeof(kPageNames[0]) == 7,
                   "页面名表必须和 kPageCount 保持一致");
 
     if (next >= kPageCount) {
-        ts::startupMark("预热完成（六页全部就绪）");
+        ts::startupMark("预热完成（七页全部就绪）");
         // 预热期间若用户没动过界面，这段报告就能确认「每页各花多少毫秒」；
         // 设 TRAVEL_TRACE_STARTUP=1 时才会打印，正常运行零开销。
         ts::StartupTrace::instance().dumpStage("warm-up");
@@ -382,7 +399,8 @@ QWidget* UnifiedAppWindow::createSidebar() {
         {QStringLiteral("  实景地图与导航"), QStringLiteral("旅游中：高德平面/卫星实景、GCJ-02 精准定位与智能寻路"), NavIconKind::RouteMap},
         {QStringLiteral("  旅游日记与 AIGC"), QStringLiteral("旅游后：真实游记与评价社区、无损压缩、大模型 AI 动画"), NavIconKind::DiaryAi},
         {QStringLiteral("  AI 智游对话"), QStringLiteral("兼容 Gemini / Claude / GPT / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 文心 / 本地 Ollama"), NavIconKind::AiChat},
-        {QStringLiteral("  个人中心"), QStringLiteral("账号资料、兴趣画像、收藏足迹，管理员可治理用户"), NavIconKind::User}
+        {QStringLiteral("  个人中心"), QStringLiteral("账号资料、兴趣画像、收藏足迹与本机设置"), NavIconKind::User},
+        {QStringLiteral("  管理后台"), QStringLiteral("管理员专属：读取用户数据、封禁/禁言账号、封禁删除评论、配置违禁词库"), NavIconKind::AdminShield}
     };
 
     navButtons_.clear();
@@ -395,6 +413,10 @@ QWidget* UnifiedAppWindow::createSidebar() {
         btn->setCursor(Qt::PointingHandCursor);
         btn->setMinimumHeight(40);
         btn->setToolTip(items[i].tip);
+        if (i == 6) {
+            // 仅在管理员登录后可见
+            btn->setVisible(false);
+        }
         connect(btn, &QPushButton::clicked, this, [this, i]() { switchToPage(i); });
         vbox2->addWidget(btn);
         navButtons_.append(btn);
@@ -549,23 +571,31 @@ void UnifiedAppWindow::revealHomeOnce() {
 void UnifiedAppWindow::refreshAccountCard() {
     if (accountName_ == nullptr || accountAvatar_ == nullptr) return;
     const ts::UserRecord* me = (session_ != nullptr) ? session_->currentUser() : nullptr;
+    const bool isAdmin = (me != nullptr && me->role == ts::UserRole::kAdmin);
     if (me != nullptr) {
         const QString name = QString::fromStdString(me->name);
         accountAvatar_->setPixmap(
             makeAvatarPixmap(session_->avatarPathFor(me->uid), name, 38, me->uid));
         accountName_->setText(name);
-        const bool admin = me->role == ts::UserRole::kAdmin;
-        accountHint_->setText(admin ? QStringLiteral("管理员 · 个人中心")
-                                    : QStringLiteral("普通用户 · 个人中心"));
+        accountHint_->setText(isAdmin ? QStringLiteral("管理员 · 个人中心")
+                                      : QStringLiteral("普通用户 · 个人中心"));
         accountHint_->setStyleSheet(
-            admin ? QStringLiteral("color:#A78BFA; font-size:10.5px; font-weight:700; border:none; background:transparent;")
-                  : QStringLiteral("color:#7E93AE; font-size:10.5px; border:none; background:transparent;"));
+            isAdmin ? QStringLiteral("color:#A78BFA; font-size:10.5px; font-weight:700; border:none; background:transparent;")
+                    : QStringLiteral("color:#7E93AE; font-size:10.5px; border:none; background:transparent;"));
     } else {
         accountAvatar_->setPixmap(makeUserAvatarPixmap(QString(), 38, 0));
         accountName_->setText(QStringLiteral("游客（未登录）"));
         accountHint_->setText(QStringLiteral("点击登录 / 注册"));
         accountHint_->setStyleSheet(QStringLiteral(
             "color:#7E93AE; font-size:10.5px; border:none; background:transparent;"));
+    }
+
+    // 侧栏「管理后台」入口仅对管理员可见；退出管理员后自动离开管理页
+    if (navButtons_.size() > 6 && navButtons_[6] != nullptr) {
+        navButtons_[6]->setVisible(isAdmin);
+    }
+    if (!isAdmin && stack_ != nullptr && stack_->currentIndex() == 6) {
+        switchToPage(0);
     }
 }
 
@@ -930,6 +960,9 @@ void UnifiedAppWindow::switchToPage(int index) {
     if (!stack_ || index < 0 || index >= kPageCount) return;
     // 页面是懒创建的：切过去之前先把它（以及排在它前面、还没建出来的页）补上
     ensurePage(index);
+    if (index == 6 && adminPage_ != nullptr) {
+        adminPage_->refreshAll();
+    }
     // 任何页面切换都意味着「在主界面里」，顺手把启动门收起来
     if (rootStack_ != nullptr) motion::switchStack(rootStack_, 1, motion::Axis::Fade);
     motion::switchStack(stack_, index, motion::Axis::Vertical);
@@ -940,6 +973,10 @@ void UnifiedAppWindow::switchToPage(int index) {
 void UnifiedAppWindow::showSettingsPage() {
     switchToPage(5);  // 设置挂在个人中心页内，导航高亮仍停在「个人中心」
     if (personalPage_ != nullptr) personalPage_->showSettingsPage();
+}
+
+void UnifiedAppWindow::showAdminPage() {
+    switchToPage(6);
 }
 
 void UnifiedAppWindow::updateNavSelection(int index) {

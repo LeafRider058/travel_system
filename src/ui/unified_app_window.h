@@ -12,6 +12,7 @@ class QLabel;
 
 namespace travel::ui {
 
+class AdminConsolePage;
 class AiChatWidget;
 class AuthPage;
 class DiaryMainWindow;
@@ -31,6 +32,8 @@ public:
     void switchToPage(int index);
     // 直达个人中心里的「设置」页（本机偏好；截图 / 验收用，--page=6）
     void showSettingsPage();
+    // 直达管理员专属控制中心（仅管理员可用，--page=7）
+    void showAdminPage();
     // 当前身份中枢（由成员 B 创建）：供需要读取「谁登录了」的外部入口使用
     UserSession* userSession() const { return session_; }
     // 演示 / 验收用登录：委托成员 B 的完整登录流程（本地或服务器，均校验口令）
@@ -107,10 +110,11 @@ private:
     MainWindow* routePage_ = nullptr;
     DiaryMainWindow* diaryPage_ = nullptr;
     AiChatWidget* aiChatPage_ = nullptr;
+    AdminConsolePage* adminPage_ = nullptr;
 
-    // 页面总数固定为 6（0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 对话 / 5 个人中心），
+    // 页面总数固定为 7（0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 对话 / 5 个人中心 / 6 管理后台），
     // 索引就是 QStackedWidget 的插入顺序。
-    static constexpr int kPageCount = 6;
+    static constexpr int kPageCount = 7;
 };
 
 }  // namespace travel::ui

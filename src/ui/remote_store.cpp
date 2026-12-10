@@ -20,6 +20,7 @@
 #include <QSaveFile>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <cstring>
 
@@ -37,6 +38,12 @@ QString configPath() {
 }
 
 QString trimmed(const QString& text) { return text.trimmed(); }
+
+QString extractServerError(const QByteArray& body, const QString& fallback) {
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    const QString msg = obj.value(QStringLiteral("error")).toString().trimmed();
+    return msg.isEmpty() ? fallback : msg;
+}
 
 }  // namespace
 
@@ -63,9 +70,15 @@ RemoteConfig RemoteConfig::load() {
     }
 
     const QString envUrl = trimmed(QProcessEnvironment::systemEnvironment().value("TS_SERVER_URL"));
-    if (!envUrl.isEmpty()) cfg.baseUrl = envUrl;
+    if (!envUrl.isEmpty()) {
+        cfg.baseUrl = envUrl;
+        cfg.enabled = true;
+    }
 
-    if (!g_overrideUrl.isEmpty()) cfg.baseUrl = g_overrideUrl;
+    if (!g_overrideUrl.isEmpty()) {
+        cfg.baseUrl = g_overrideUrl;
+        cfg.enabled = true;
+    }
 
     while (cfg.baseUrl.endsWith('/')) cfg.baseUrl.chop(1);
     if (cfg.timeoutMs < 500) cfg.timeoutMs = 500;
@@ -135,6 +148,8 @@ bool RemoteStore::request(const QByteArray& verb,
         reply = manager_.get(req);
     } else if (verb == "POST") {
         reply = manager_.post(req, body);
+    } else if (verb == "PUT") {
+        reply = manager_.put(req, body);
     } else if (verb == "DELETE") {
         reply = manager_.deleteResource(req);
     } else {
@@ -286,11 +301,18 @@ bool RemoteStore::listUsers(QVector<RemoteUserSummary>* out, QString* error) {
         summary.uid = item.value("uid").toInt(-1);
         summary.name = item.value("name").toString();
         summary.role = item.value("role").toString(QStringLiteral("user"));
+        summary.status = item.value("status").toString(QStringLiteral("active"));
+        summary.banReason = item.value("banReason").toString();
+        summary.banUntil = static_cast<qint64>(item.value("banUntil").toDouble());
+        summary.createdAt = static_cast<qint64>(item.value("createdAt").toDouble());
+        summary.lastLoginAt = static_cast<qint64>(item.value("lastLoginAt").toDouble());
         for (const QJsonValue& tag : item.value("interests").toArray()) {
             summary.interests.append(tag.toString());
         }
         summary.favoriteCount = item.value("favoriteCount").toInt();
         summary.historyCount = item.value("historyCount").toInt();
+        summary.diaryCount = item.value("diaryCount").toInt();
+        summary.commentCount = item.value("commentCount").toInt();
         out->append(summary);
     }
     return true;
@@ -324,6 +346,11 @@ bool RemoteStore::fetchUser(int uid, RemoteUserInfo* out, QString* error) {
     out->uid = user.value("uid").toInt(-1);
     out->name = user.value("name").toString();
     out->role = user.value("role").toString(QStringLiteral("user"));
+    out->status = user.value("status").toString(QStringLiteral("active"));
+    out->banReason = user.value("banReason").toString();
+    out->banUntil = static_cast<qint64>(user.value("banUntil").toDouble());
+    out->createdAt = static_cast<qint64>(user.value("createdAt").toDouble());
+    out->lastLoginAt = static_cast<qint64>(user.value("lastLoginAt").toDouble());
     out->interests.clear();
     for (const QJsonValue& tag : user.value("interests").toArray()) out->interests.append(tag.toString());
     out->favorites.clear();
@@ -572,7 +599,8 @@ bool RemoteStore::fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* er
     return true;
 }
 
-bool RemoteStore::pushDiary(const travel::DiaryEntry& entry, int* outId, QString* error) {
+bool RemoteStore::pushDiary(const travel::DiaryEntry& entry, int* outId, QString* error,
+                            bool* outFiltered) {
     QJsonObject payload;
     payload.insert("id", entry.id);
     payload.insert("title", QString::fromStdString(entry.title));
@@ -623,10 +651,13 @@ bool RemoteStore::pushDiary(const travel::DiaryEntry& entry, int* outId, QString
     }
     const QJsonObject obj = QJsonDocument::fromJson(body).object();
     if (status != 200) {
-        if (error != nullptr) *error = obj.value("error").toString(QStringLiteral("保存日记失败"));
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("保存日记失败（HTTP %1）").arg(status));
+        }
         return false;
     }
     if (outId != nullptr) *outId = obj.value("id").toInt(entry.id);
+    if (outFiltered != nullptr) *outFiltered = obj.value("filtered").toBool(false);
     return true;
 }
 
@@ -640,7 +671,9 @@ bool RemoteStore::deleteDiary(int diaryId, QString* error) {
         return false;
     }
     if (status != 200) {
-        if (error != nullptr) *error = QStringLiteral("删除日记失败（HTTP %1）").arg(status);
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("删除日记失败（HTTP %1）").arg(status));
+        }
         return false;
     }
     return true;
@@ -675,13 +708,16 @@ bool RemoteStore::rateDiary(int diaryId, double score, QString* error) {
         return false;
     }
     if (status != 200) {
-        if (error != nullptr) *error = QStringLiteral("评分失败（HTTP %1）").arg(status);
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("评分失败（HTTP %1）").arg(status));
+        }
         return false;
     }
     return true;
 }
 
-bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, QString* error) {
+bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, QString* error,
+                             QString* outContent, int* outCommentId, bool* outFiltered) {
     QJsonObject payload;
     payload.insert("author", QString::fromStdString(comment.author));
     payload.insert("rating", comment.rating);
@@ -700,9 +736,18 @@ bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, Q
         return false;
     }
     if (status != 200) {
-        if (error != nullptr) *error = QStringLiteral("发表评论失败（HTTP %1）").arg(status);
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("发表评论失败（HTTP %1）").arg(status));
+        }
         return false;
     }
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (outCommentId != nullptr) *outCommentId = obj.value("id").toInt(0);
+    if (outContent != nullptr) {
+        const QString returned = obj.value("content").toString();
+        *outContent = returned.isEmpty() ? QString::fromStdString(comment.content) : returned;
+    }
+    if (outFiltered != nullptr) *outFiltered = obj.value("filtered").toBool(false);
     return true;
 }
 
@@ -858,6 +903,518 @@ bool RemoteStore::importDiaries(const std::vector<travel::DiaryEntry>& entries, 
         return false;
     }
     if (imported != nullptr) *imported = obj.value("imported").toInt();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 管理员后台接口（/api/admin/*）
+// ---------------------------------------------------------------------------
+bool RemoteStore::adminLogin(const QString& name, const QString& password, int* uid,
+                             QString* error) {
+    QJsonObject payload;
+    payload.insert("name", name);
+    payload.insert("password", password);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/admin/login", patchJson(payload), &status, &body, &err)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("管理员登录失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    const int gotUid = obj.value("uid").toInt(-1);
+    if (uid != nullptr) *uid = gotUid;
+    const QString token = obj.value("token").toString();
+    if (!token.isEmpty() && gotUid > 0) {
+        tokens_.insert(gotUid, token);
+        sessionUid_ = gotUid;
+    }
+    return true;
+}
+
+bool RemoteStore::adminDashboard(AdminDashboardSummary* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/admin/dashboard", QByteArray(), &status, &body, &err, -1,
+                 sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取运营概览失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    const QJsonObject s = QJsonDocument::fromJson(body).object().value("summary").toObject();
+    out->totalUsers = s.value("totalUsers").toInt();
+    out->activeUsers = s.value("activeUsers").toInt();
+    out->adminUsers = s.value("adminUsers").toInt();
+    out->bannedUsers = s.value("bannedUsers").toInt();
+    out->mutedUsers = s.value("mutedUsers").toInt();
+    out->totalDiaries = s.value("totalDiaries").toInt();
+    out->totalComments = s.value("totalComments").toInt();
+    out->hiddenComments = s.value("hiddenComments").toInt();
+    out->bannedWordsCount = s.value("bannedWordsCount").toInt();
+    out->bannedWordHits = s.value("bannedWordHits").toInt();
+    return true;
+}
+
+bool RemoteStore::adminListUsers(QVector<RemoteUserSummary>* out, const QString& query,
+                                 const QString& statusFilter, const QString& roleFilter,
+                                 QString* error) {
+    QUrlQuery q;
+    if (!query.trimmed().isEmpty()) q.addQueryItem(QStringLiteral("q"), query.trimmed());
+    if (!statusFilter.isEmpty() && statusFilter != QLatin1String("all")) {
+        q.addQueryItem(QStringLiteral("status"), statusFilter);
+    }
+    if (!roleFilter.isEmpty() && roleFilter != QLatin1String("all")) {
+        q.addQueryItem(QStringLiteral("role"), roleFilter);
+    }
+    QString path = QStringLiteral("/api/admin/users");
+    const QString encoded = q.toString(QUrl::FullyEncoded);
+    if (!encoded.isEmpty()) path += QLatin1Char('?') + encoded;
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", path, QByteArray(), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取用户列表失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray users = QJsonDocument::fromJson(body).object().value("users").toArray();
+    for (const QJsonValue& value : users) {
+        const QJsonObject item = value.toObject();
+        RemoteUserSummary u;
+        u.uid = item.value("uid").toInt(-1);
+        u.name = item.value("name").toString();
+        u.role = item.value("role").toString(QStringLiteral("user"));
+        u.status = item.value("status").toString(QStringLiteral("active"));
+        u.banReason = item.value("banReason").toString();
+        u.banUntil = static_cast<qint64>(item.value("banUntil").toDouble());
+        u.createdAt = static_cast<qint64>(item.value("createdAt").toDouble());
+        u.lastLoginAt = static_cast<qint64>(item.value("lastLoginAt").toDouble());
+        for (const QJsonValue& tag : item.value("interests").toArray()) {
+            u.interests.append(tag.toString());
+        }
+        u.favoriteCount = item.value("favoriteCount").toInt();
+        u.historyCount = item.value("historyCount").toInt();
+        u.diaryCount = item.value("diaryCount").toInt();
+        u.commentCount = item.value("commentCount").toInt();
+        out->append(u);
+    }
+    return true;
+}
+
+bool RemoteStore::adminFetchUserDetail(int uid, AdminUserDetail* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", QStringLiteral("/api/admin/users/%1").arg(uid), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取用户档案失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    const QJsonObject u = QJsonDocument::fromJson(body).object().value("user").toObject();
+    out->profile = RemoteUserInfo{};
+    out->profile.uid = u.value("uid").toInt(-1);
+    out->profile.name = u.value("name").toString();
+    out->profile.role = u.value("role").toString(QStringLiteral("user"));
+    out->profile.status = u.value("status").toString(QStringLiteral("active"));
+    out->profile.banReason = u.value("banReason").toString();
+    out->profile.banUntil = static_cast<qint64>(u.value("banUntil").toDouble());
+    out->profile.createdAt = static_cast<qint64>(u.value("createdAt").toDouble());
+    out->profile.lastLoginAt = static_cast<qint64>(u.value("lastLoginAt").toDouble());
+    for (const QJsonValue& v : u.value("interests").toArray()) out->profile.interests.append(v.toString());
+    for (const QJsonValue& v : u.value("favorites").toArray()) out->profile.favorites.append(v.toInt());
+    for (const QJsonValue& v : u.value("history").toArray()) out->profile.history.append(v.toInt());
+
+    out->diaries.clear();
+    for (const QJsonValue& v : u.value("diaries").toArray()) {
+        const QJsonObject d = v.toObject();
+        AdminUserDiaryItem item;
+        item.id = d.value("id").toInt();
+        item.title = d.value("title").toString();
+        item.destination = d.value("destination").toString();
+        item.views = d.value("views").toInt();
+        item.avgRating = d.value("avgRating").toDouble();
+        item.createdAt = static_cast<qint64>(d.value("createdAt").toDouble());
+        out->diaries.append(item);
+    }
+
+    out->comments.clear();
+    for (const QJsonValue& v : u.value("comments").toArray()) {
+        const QJsonObject c = v.toObject();
+        AdminUserCommentItem item;
+        item.id = c.value("id").toInt();
+        item.diaryId = c.value("diaryId").toInt();
+        item.diaryTitle = c.value("diaryTitle").toString();
+        item.content = c.value("content").toString();
+        item.rating = c.value("rating").toDouble();
+        item.date = c.value("date").toString();
+        item.createdAt = static_cast<qint64>(c.value("createdAt").toDouble());
+        item.status = c.value("status").toString(QStringLiteral("normal"));
+        item.moderationReason = c.value("moderationReason").toString();
+        item.parentId = c.value("parentId").toInt();
+        out->comments.append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::adminBanUser(int uid, const QString& statusTarget, const QString& reason,
+                               double durationHours, QString* error) {
+    QJsonObject payload;
+    payload.insert("status", statusTarget);
+    payload.insert("reason", reason);
+    payload.insert("durationHours", durationHours);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/admin/users/%1/ban").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("更新封禁状态失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::adminListComments(QVector<AdminCommentItem>* out, const QString& query,
+                                    const QString& statusFilter, int diaryId, QString* error) {
+    QUrlQuery q;
+    if (!query.trimmed().isEmpty()) q.addQueryItem(QStringLiteral("q"), query.trimmed());
+    if (!statusFilter.isEmpty() && statusFilter != QLatin1String("all")) {
+        q.addQueryItem(QStringLiteral("status"), statusFilter);
+    }
+    if (diaryId > 0) q.addQueryItem(QStringLiteral("diaryId"), QString::number(diaryId));
+    QString path = QStringLiteral("/api/admin/comments");
+    const QString encoded = q.toString(QUrl::FullyEncoded);
+    if (!encoded.isEmpty()) path += QLatin1Char('?') + encoded;
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", path, QByteArray(), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取评论列表失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray arr = QJsonDocument::fromJson(body).object().value("comments").toArray();
+    for (const QJsonValue& value : arr) {
+        const QJsonObject c = value.toObject();
+        AdminCommentItem item;
+        item.id = c.value("id").toInt();
+        item.diaryId = c.value("diaryId").toInt();
+        item.diaryTitle = c.value("diaryTitle").toString();
+        item.destination = c.value("destination").toString();
+        item.parentId = c.value("parentId").toInt();
+        item.author = c.value("author").toString();
+        item.authorUid = c.value("authorUid").toInt();
+        item.authorStatus = c.value("authorStatus").toString(QStringLiteral("active"));
+        item.rating = c.value("rating").toDouble();
+        item.content = c.value("content").toString();
+        item.source = c.value("source").toString();
+        item.date = c.value("date").toString();
+        item.createdAt = static_cast<qint64>(c.value("createdAt").toDouble());
+        item.status = c.value("status").toString(QStringLiteral("normal"));
+        item.moderationReason = c.value("moderationReason").toString();
+        item.moderatedBy = c.value("moderatedBy").toString();
+        item.moderatedAt = static_cast<qint64>(c.value("moderatedAt").toDouble());
+        item.likes = c.value("likes").toInt();
+        item.dislikes = c.value("dislikes").toInt();
+        for (const QJsonValue& w : c.value("matchedBannedWords").toArray()) {
+            item.matchedBannedWords.append(w.toString());
+        }
+        out->append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::adminSetCommentStatus(int commentId, const QString& targetStatus,
+                                        const QString& reason, QString* error) {
+    QJsonObject payload;
+    payload.insert("status", targetStatus);
+    payload.insert("reason", reason);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/admin/comments/%1/status").arg(commentId),
+                 patchJson(payload), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("更新评论状态失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::adminDeleteComment(int commentId, int* outDeletedCount, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("DELETE", QStringLiteral("/api/admin/comments/%1").arg(commentId), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("删除评论失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (outDeletedCount != nullptr) {
+        *outDeletedCount = QJsonDocument::fromJson(body).object().value("deletedCount").toInt(1);
+    }
+    return true;
+}
+
+bool RemoteStore::adminScanComments(const QString& action, AdminScanResult* out, QString* error) {
+    QJsonObject payload;
+    payload.insert("action", action);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/admin/comments/scan", patchJson(payload), &status, &body, &err,
+                 15000, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("全站评论扫描失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out != nullptr) {
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        out->scanned = obj.value("scanned").toInt();
+        out->matchedCount = obj.value("matchedCount").toInt();
+        out->affectedCount = obj.value("affectedCount").toInt();
+    }
+    return true;
+}
+
+bool RemoteStore::adminListBannedWords(QVector<AdminBannedWord>* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/admin/banned-words", QByteArray(), &status, &body, &err, -1,
+                 sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取违禁词库失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray arr = QJsonDocument::fromJson(body).object().value("words").toArray();
+    for (const QJsonValue& value : arr) {
+        const QJsonObject w = value.toObject();
+        AdminBannedWord item;
+        item.id = w.value("id").toInt();
+        item.word = w.value("word").toString();
+        item.mode = w.value("mode").toString(QStringLiteral("block"));
+        item.category = w.value("category").toString(QStringLiteral("自定义"));
+        item.hitCount = w.value("hitCount").toInt();
+        item.createdBy = w.value("createdBy").toString();
+        item.createdAt = static_cast<qint64>(w.value("createdAt").toDouble());
+        out->append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::adminAddBannedWords(const QStringList& words, const QString& mode,
+                                      const QString& category, int* outAdded, QString* error) {
+    QJsonArray arr;
+    for (const QString& w : words) {
+        if (!w.trimmed().isEmpty()) arr.append(w.trimmed());
+    }
+    QJsonObject payload;
+    payload.insert("words", arr);
+    payload.insert("mode", mode);
+    payload.insert("category", category);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/admin/banned-words", patchJson(payload), &status, &body, &err, -1,
+                 sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("添加违禁词失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (outAdded != nullptr) {
+        *outAdded = QJsonDocument::fromJson(body).object().value("added").toInt();
+    }
+    return true;
+}
+
+bool RemoteStore::adminUpdateBannedWord(int wordId, const QString& mode, const QString& category,
+                                        QString* error) {
+    QJsonObject payload;
+    if (!mode.isEmpty()) payload.insert("mode", mode);
+    if (!category.isEmpty()) payload.insert("category", category);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("PUT", QStringLiteral("/api/admin/banned-words/%1").arg(wordId),
+                 patchJson(payload), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("更新违禁词失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::adminDeleteBannedWord(int wordId, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("DELETE", QStringLiteral("/api/admin/banned-words/%1").arg(wordId), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("删除违禁词失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::adminTestBannedWords(const QString& text, AdminModerateTestResult* out,
+                                       QString* error) {
+    QJsonObject payload;
+    payload.insert("text", text);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/admin/banned-words/test", patchJson(payload), &status, &body, &err,
+                 -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("检测文本失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out != nullptr) {
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        out->blocked = obj.value("blocked").toBool(false);
+        out->filtered = obj.value("filtered").toBool(false);
+        out->filteredText = obj.value("filteredText").toString();
+        out->blockedWords.clear();
+        for (const QJsonValue& v : obj.value("blockedWords").toArray()) {
+            out->blockedWords.append(v.toString());
+        }
+        out->maskedWords.clear();
+        for (const QJsonValue& v : obj.value("maskedWords").toArray()) {
+            out->maskedWords.append(v.toString());
+        }
+    }
+    return true;
+}
+
+bool RemoteStore::adminListLogs(QVector<AdminAuditLogItem>* out, int limit, const QString& action,
+                                QString* error) {
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("limit"), QString::number(qBound(1, limit, 500)));
+    if (!action.trimmed().isEmpty()) q.addQueryItem(QStringLiteral("action"), action.trimmed());
+    const QString path = QStringLiteral("/api/admin/logs?") + q.toString(QUrl::FullyEncoded);
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", path, QByteArray(), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取审计日志失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray arr = QJsonDocument::fromJson(body).object().value("logs").toArray();
+    for (const QJsonValue& value : arr) {
+        const QJsonObject item = value.toObject();
+        AdminAuditLogItem log;
+        log.id = item.value("id").toInt();
+        log.adminUid = item.value("adminUid").toInt();
+        log.adminName = item.value("adminName").toString();
+        log.action = item.value("action").toString();
+        log.targetType = item.value("targetType").toString();
+        log.targetId = item.value("targetId").toString();
+        log.detail = item.value("detail").toString();
+        log.createdAt = static_cast<qint64>(item.value("createdAt").toDouble());
+        out->append(log);
+    }
     return true;
 }
 

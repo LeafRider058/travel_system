@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDate>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
@@ -80,6 +81,23 @@ QString DiaryMainWindow::buildCommentsHtml(const DiaryEntry& entry) const {
                        .arg(static_cast<int>(entry.comments.size()) - topCount);
 
     auto renderComment = [&](const DiaryComment& c, bool isReply) {
+        const QString contentQt = QString::fromStdString(c.content);
+        const bool isHidden = (contentQt == QStringLiteral("[该评论因违规已被管理员屏蔽]"));
+        if (isHidden) {
+            return QString(
+                       "<table width='100%%' cellspacing='0' cellpadding='%1' bgcolor='#fef2f2'"
+                       " style='border:1px dashed #fca5a5;margin-bottom:7px;'>"
+                       "<tr><td>"
+                       "<span style='font-weight:bold;color:#64748b;'>%2</span> "
+                       "<span style='font-size:11px;color:#94a3b8;'>· %3</span><br/>"
+                       "<span style='font-size:12.5px;color:#b91c1c;font-style:italic;'>"
+                       "🚫 该评论因违规已被管理员屏蔽</span>"
+                       "</td></tr></table>")
+                .arg(isReply ? "7" : "9")
+                .arg(QString::fromStdString(c.author).toHtmlEscaped())
+                .arg(QString::fromStdString(c.date).toHtmlEscaped());
+        }
+
         const int mine = commentReactionOf(c, voterStd);
         const QString ratingHtml = isReply
                                        ? QString()
@@ -633,6 +651,14 @@ bool DiaryMainWindow::ensureServerSession(QString* outName) {
     selectedUserName_ = name;
     if (outName != nullptr) *outName = name;
     return true;
+}
+
+void DiaryMainWindow::reloadDiaries() {
+    if (remoteReady_) {
+        loadDiariesFromServer();
+    }
+    onRefreshRecommend();
+    refreshAigcDiarySelector();
 }
 
 // 从服务器拉取全部日记并重建内存索引（tdat 归档不再作为主存储）
@@ -1627,12 +1653,14 @@ void DiaryMainWindow::onSubmitRating() {
     }
     const double score = rateSpin_->value();
     const QString commentText = commentInput_ ? commentInput_->text().trimmed() : QString();
-    bool ok = false;
-    DiaryComment submitted;  // 服务器模式下需要把同一条点评发给服务端
-    bool submittedComment = false;
     // 处于回复模式时，这条内容是回复而不是新点评：不参与评分、不弹发布成功框
     const int replyTo = replyTargetId_;
     const bool isReply = replyTo != 0;
+
+    if (commentText.isEmpty() && isReply) {
+        QMessageBox::information(this, "提示", "回复内容不能为空。");
+        return;
+    }
 
     // 服务器模式下评分/点评要带 token，先确保已登录
     QString commentAuthor = userCombo_->currentText().section(' ', 0, 0);
@@ -1640,6 +1668,11 @@ void DiaryMainWindow::onSubmitRating() {
         QMessageBox::information(this, "需要登录", "提交评分或点评需要先登录服务器账号。");
         return;
     }
+
+    bool ok = false;
+    bool synced = !remoteReady_;
+    bool filteredByServer = false;
+    QString syncError;
 
     if (!commentText.isEmpty()) {
         DiaryComment c;
@@ -1649,31 +1682,46 @@ void DiaryMainWindow::onSubmitRating() {
         c.content = commentText.toStdString();
         c.source = isReply ? "本站用户回复" : "本站用户真实点评";
         c.date = QDate::currentDate().toString("yyyy-MM-dd").toStdString();
-        submitted = c;
-        submittedComment = true;
+
+        // 服务器模式先经服务端违禁词与禁言/封禁校验：被拦截时绝不写入本地，并保留用户输入便于修改
+        if (remoteReady_) {
+            auto* store = activeRemote();
+            QString serverContent;
+            int serverCommentId = 0;
+            synced = store != nullptr &&
+                     store->addComment(selectedDiaryId_, c, &syncError, &serverContent,
+                                       &serverCommentId, &filteredByServer);
+            if (!synced) {
+                QMessageBox::warning(
+                    this, QStringLiteral("评论未能发布"),
+                    syncError.isEmpty() ? QStringLiteral("服务器拒绝了该条评论") : syncError);
+                return;
+            }
+            if (!serverContent.isEmpty()) {
+                c.content = serverContent.toStdString();
+            }
+            if (serverCommentId > 0) {
+                c.id = serverCommentId;
+            }
+        }
+
         ok = diaryService_.addComment(selectedDiaryId_, std::move(c));
         commentInput_->clear();
         if (ok) setReplyTarget(0, QString());  // 回复发出去就退出回复模式
     } else {
-        if (isReply) {
-            QMessageBox::information(this, "提示", "回复内容不能为空。");
-            return;
+        if (remoteReady_) {
+            auto* store = activeRemote();
+            synced = store != nullptr && store->rateDiary(selectedDiaryId_, score, &syncError);
+            if (!synced) {
+                QMessageBox::warning(
+                    this, QStringLiteral("评分未能提交"),
+                    syncError.isEmpty() ? QStringLiteral("服务器拒绝了此次评分") : syncError);
+                return;
+            }
         }
         ok = diaryService_.rateDiary(selectedDiaryId_, score);
     }
-    // 服务器模式：点评/评分立即写回服务器，换机或重启后不会丢
-    QString syncError;
-    bool synced = !remoteReady_;
-    if (ok && remoteReady_) {
-        auto* store = activeRemote();
-        synced = store != nullptr && (submittedComment
-                                          ? store->addComment(selectedDiaryId_, submitted, &syncError)
-                                          : store->rateDiary(selectedDiaryId_, score, &syncError));
-        if (!synced) {
-            remoteStatus_ = QStringLiteral("点评已存本地，但同步服务器失败：%1").arg(syncError);
-            if (statusBadge_ != nullptr) statusBadge_->setToolTip(remoteStatus_);
-        }
-    }
+
     if (ok) {
         if (const DiaryEntry* updated = diaryService_.getById(selectedDiaryId_)) {
             const int keepId = selectedDiaryId_;
@@ -1689,23 +1737,20 @@ void DiaryMainWindow::onSubmitRating() {
                 showDiaryDetail(*latest);
             }
             if (isReply) {
-                // 回复是高频轻动作，弹模态框会打断阅读（而且回复本来就不改均分）
-                if (statusBadge_ != nullptr && !synced) {
-                    statusBadge_->setToolTip(remoteStatus_);
-                }
-                if (!synced) {
-                    QMessageBox::warning(this, "同步失败",
-                                         QStringLiteral("回复已存本地，但同步服务器失败：%1")
-                                             .arg(syncError));
+                if (filteredByServer) {
+                    QMessageBox::information(this, QStringLiteral("回复已发布（敏感词已打码）"),
+                                             QStringLiteral("回复已发布，触发打码规则的敏感词已自动替换为 ***。"));
                 }
             } else {
+                const QString extra = filteredByServer
+                                          ? QStringLiteral("\n（提示：部分敏感词已自动替换为 ***）")
+                                          : QString();
                 QMessageBox::information(
-                    this, "评价已发布",
-                    synced
-                        ? QString("已提交 %1 分评价！当前均分：%2").arg(score).arg(updated->averageRating(), 0, 'f', 2)
-                        : QString("评价已保存本地（当前均分 %1），但同步服务器失败：%2")
-                              .arg(updated->averageRating(), 0, 'f', 2)
-                              .arg(syncError));
+                    this, QStringLiteral("评价已发布"),
+                    QStringLiteral("已提交 %1 分评价！当前均分：%2%3")
+                        .arg(score)
+                        .arg(updated->averageRating(), 0, 'f', 2)
+                        .arg(extra));
             }
         }
     }
@@ -1780,15 +1825,29 @@ void DiaryMainWindow::onPublishDiary() {
     e.views = 1;
     e.compressionAlgo = (compressAlgoCombo_->currentIndex() == 0) ? CompressionAlgo::Huffman : CompressionAlgo::LZ77;
 
-    int newId = diaryService_.addDiary(std::move(e));
-    saveRepository();
-
-    // 服务器模式：把刚发布的日记（含压缩统计）写回服务器
+    // 服务器模式下先校验禁言与违禁词，被拦截则保留内容不落本地
+    int newId = 0;
     QString syncError;
     bool syncedToServer = false;
-    if (const DiaryEntry* published = diaryService_.getById(newId)) {
-        syncedToServer = persistDiaryToServer(*published, &syncError);
+    bool filteredByServer = false;
+    if (remoteReady_) {
+        auto* store = activeRemote();
+        e.originalContentBytes = e.content.size();
+        e.compressedContentBytes = core::compressData(e.content, e.compressionAlgo).size();
+        e.createdAt = static_cast<int64_t>(QDateTime::currentSecsSinceEpoch());
+        syncedToServer = store != nullptr &&
+                         store->pushDiary(e, &newId, &syncError, &filteredByServer);
+        if (!syncedToServer) {
+            QMessageBox::warning(
+                this, QStringLiteral("游记未能发布"),
+                syncError.isEmpty() ? QStringLiteral("服务器拒绝了此次发布") : syncError);
+            return;
+        }
+        loadDiariesFromServer();
+    } else {
+        newId = diaryService_.addDiary(std::move(e));
     }
+    saveRepository();
 
     writeTitleInput_->clear();
     writeDestInput_->clear();
@@ -1802,16 +1861,17 @@ void DiaryMainWindow::onPublishDiary() {
     onRefreshRecommend();
     const QString targetDesc =
         remoteReady_
-            ? (syncedToServer
-                   ? activeRemote()->config().baseUrl
-                   : QStringLiteral("%1（同步服务器失败：%2）")
-                         .arg(QString::fromStdString(storagePath_), syncError))
+            ? activeRemote()->config().baseUrl
             : QString::fromStdString(storagePath_);
-    QMessageBox::information(this, "发布成功",
-                             QString("日记 #%1 已通过 %2 无损压缩并保存到 %3！")
+    const QString extra = filteredByServer
+                              ? QStringLiteral("\n（提示：部分敏感词已自动替换为 ***）")
+                              : QString();
+    QMessageBox::information(this, QStringLiteral("发布成功"),
+                             QStringLiteral("日记 #%1 已通过 %2 无损压缩并保存到 %3！%4")
                                  .arg(newId)
                                  .arg(compressAlgoCombo_->currentText())
-                                 .arg(targetDesc));
+                                 .arg(targetDesc)
+                                 .arg(extra));
 }
 
 void DiaryMainWindow::refreshAigcDiarySelector() {

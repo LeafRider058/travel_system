@@ -2,17 +2,20 @@
 #include "auth_page.h"
 
 #include <QCheckBox>
+#include <QDesktopServices>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QStackedWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include "app_icons.h"
 #include "app_theme.h"
 #include "motion.h"
+#include "remote_store.h"
 #include "services/user_service.h"
 #include "user_session.h"
 
@@ -337,6 +340,25 @@ QWidget* AuthPage::createLoginForm() {
     fillDemoBtn->setToolTip(QStringLiteral("演示账号口令统一为 demo1234，点击只做填入，不会绕过校验"));
     demoRow->addWidget(fillDemoBtn);
     demoRow->addStretch(1);
+    auto* webAdminBtn = new QPushButton(QStringLiteral("🛡 Web 管理后台"), form);
+    webAdminBtn->setFlat(true);
+    webAdminBtn->setCursor(Qt::PointingHandCursor);
+    webAdminBtn->setFixedHeight(22);
+    webAdminBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:transparent; color:#7c3aed; font-size:12px; font-weight:600;"
+        "border:none; padding:0px; }"
+        "QPushButton:hover { text-decoration:underline; }"));
+    webAdminBtn->setToolTip(QStringLiteral("在浏览器中打开独立 Web 管理员登录后台（输入特定管理员账号密码进入）"));
+    connect(webAdminBtn, &QPushButton::clicked, this, [this]() {
+        QString url;
+        if (session_ != nullptr && session_->remoteStore() != nullptr) {
+            url = session_->remoteStore()->config().baseUrl;
+        }
+        if (url.isEmpty()) url = travel::net::RemoteConfig::load().baseUrl;
+        while (url.endsWith(QLatin1Char('/'))) url.chop(1);
+        QDesktopServices::openUrl(QUrl(url + QStringLiteral("/admin")));
+    });
+    demoRow->addWidget(webAdminBtn);
     layout->addLayout(demoRow);
 
     // 回车流转：用户名回车 -> 未填口令则跳口令，否则直接登录；口令回车 -> 登录

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""智游系统 · 服务端 API
+"""智游系统 · 服务端 API & 管理员后台服务
 
 单文件实现，只依赖 Python 3.8+ 标准库（http.server / sqlite3 / hmac / hashlib），
 无需 pip 安装任何东西。设计目标：
 
-  * 存储账号、兴趣画像、收藏、足迹、日记与评论等「需要跨设备共享」的数据；
+  * 存储账号、兴趣画像、收藏、足迹、日记、评论、违禁词库与管理员审计日志；
   * 459 条景点目录、路网拓扑、地图瓦片属于只读静态数据，随客户端分发，不在此库；
-  * 密码永不明文落库：新注册用 PBKDF2-HMAC-SHA256（12 万轮）；
-    旧版客户端迁移过来的账号保留原 FNV-1a 摘要格式，服务端按同算法校验，
-    因此老用户口令无需重置即可继续登录；
-  * 认证用 HMAC-SHA256 签名的无状态 Bearer Token，服务端不存会话表。
+  * 密码永不明文落库：新注册与管理员初始化均用 PBKDF2-HMAC-SHA256（12 万轮）；
+    旧版客户端迁移过来的账号保留原 FNV-1a 摘要格式，服务端按同算法校验；
+  * 认证用 HMAC-SHA256 签名的无状态 Bearer Token，结合实时封禁状态校验；
+  * 内置完整管理员后台（Web `/admin` + `/api/admin/*`）：管理员专属登录、用户数据全量查阅、
+    封禁/禁言/解封、角色与口令治理、评论封禁屏蔽/恢复/彻底删除、违禁词拦截与自动打码、
+    存量评论一键扫描与操作审计日志。
 
 用法：
     python3 server.py --host 0.0.0.0 --port 8710 --db /opt/travel_system/data/travel.db
@@ -46,6 +48,21 @@ MAX_INTERESTS = 12
 NAME_PATTERN = re.compile(r"^[^\s,|\\\"]{1,32}$")
 MIN_PASSWORD_LEN = 4
 
+DEFAULT_ADMIN_USER = os.environ.get("TS_ADMIN_USER", "admin")
+DEFAULT_ADMIN_PASSWORD = os.environ.get("TS_ADMIN_PASSWORD", "admin123456")
+
+DEFAULT_BANNED_WORDS: list[tuple[str, str, str]] = [
+    ("刷单", "block", "广告引流"),
+    ("代开发票", "block", "违法违规"),
+    ("赌博", "block", "违法违规"),
+    ("色情", "block", "违法违规"),
+    ("诈骗", "block", "违法违规"),
+    ("加微信领红包", "block", "广告引流"),
+    ("傻逼", "mask", "辱骂攻击"),
+    ("蠢货", "mask", "辱骂攻击"),
+]
+
+HIDDEN_COMMENT_PLACEHOLDER = "[该评论因违规已被管理员屏蔽]"
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
 
 
@@ -96,6 +113,11 @@ def verify_password(password: str, salt: str, stored: str) -> bool:
     return hmac.compare_digest(legacy_fnv_hash(password, salt), stored)
 
 
+def _normalize_compact(text: str) -> str:
+    """去除空白与零宽字符并转小写，用于识别插空格绕过的违禁词。"""
+    return re.sub(r"[\s\u200b\u200c\u200d\ufeff]+", "", text).lower()
+
+
 # ---------------------------------------------------------------------------
 # Token
 # ---------------------------------------------------------------------------
@@ -114,9 +136,6 @@ class TokenSigner:
         try:
             padded = token + "=" * (-len(token) % 4)
             raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-            # 用第一个点切分：payload 是 ASCII "uid:exp" 不含点，而 MAC 是 32 字节原始
-            # 二进制，约有 1/8 概率自身含有 0x2E，用 rsplit 会从 MAC 内部切开导致
-            # 校验随机失败（实测 12% 偶发 401）。
             payload, mac = raw.split(b".", 1)
             uid_text, exp_text = payload.split(b":")
             expected = hmac.new(self._secret, payload, hashlib.sha256).digest()
@@ -133,7 +152,9 @@ class TokenSigner:
 # 数据库
 # ---------------------------------------------------------------------------
 class Store:
-    def __init__(self, db_path: str):
+    def __init__(self, db_path: str,
+                 admin_user: str = DEFAULT_ADMIN_USER,
+                 admin_password: str = DEFAULT_ADMIN_PASSWORD):
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
@@ -144,28 +165,84 @@ class Store:
             with open(SCHEMA_PATH, "r", encoding="utf-8") as fh:
                 self._conn.executescript(fh.read())
             self._migrate()
+            self._seed_defaults(admin_user, admin_password)
             self._conn.commit()
 
     def _migrate(self) -> None:
-        """把旧库补齐到当前结构（只在缺列时执行，已有数据不动）。"""
+        """把旧库平滑升级到当前结构（只在缺列时执行，已有数据不动）。"""
         cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(users)")}
         if "role" not in cols:
             self._conn.execute(
                 "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
-            # 旧库第一个账号视为管理员，避免升级后没人能管理用户表
             self._conn.execute(
                 "UPDATE users SET role = 'admin' WHERE uid = (SELECT MIN(uid) FROM users)")
-        # 评论楼中楼：旧库的 diary_comments 没有 parent_id，补一列默认 0（即全部视为顶层）
+        if "status" not in cols:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+        if "ban_reason" not in cols:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN ban_reason TEXT NOT NULL DEFAULT ''")
+        if "ban_until" not in cols:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN ban_until INTEGER NOT NULL DEFAULT 0")
+        if "last_login_at" not in cols:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN last_login_at INTEGER NOT NULL DEFAULT 0")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)")
+
         ccols = {row["name"] for row in self._conn.execute("PRAGMA table_info(diary_comments)")}
-        if ccols and "parent_id" not in ccols:
-            self._conn.execute(
-                "ALTER TABLE diary_comments ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0")
         if ccols:
-            # 索引必须等列补齐之后再建。schema.sql 是 executescript 先跑的，
-            # 那里若直接 CREATE INDEX ... (parent_id)，旧库会报 no such column。
+            if "parent_id" not in ccols:
+                self._conn.execute(
+                    "ALTER TABLE diary_comments ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0")
+            if "author_uid" not in ccols:
+                self._conn.execute(
+                    "ALTER TABLE diary_comments ADD COLUMN author_uid INTEGER NOT NULL DEFAULT 0")
+            if "status" not in ccols:
+                self._conn.execute(
+                    "ALTER TABLE diary_comments ADD COLUMN status TEXT NOT NULL DEFAULT 'normal'")
+            if "moderation_reason" not in ccols:
+                self._conn.execute(
+                    "ALTER TABLE diary_comments ADD COLUMN moderation_reason TEXT NOT NULL DEFAULT ''")
+            if "moderated_by" not in ccols:
+                self._conn.execute(
+                    "ALTER TABLE diary_comments ADD COLUMN moderated_by TEXT NOT NULL DEFAULT ''")
+            if "moderated_at" not in ccols:
+                self._conn.execute(
+                    "ALTER TABLE diary_comments ADD COLUMN moderated_at INTEGER NOT NULL DEFAULT 0")
             self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_comments_parent"
-                " ON diary_comments(parent_id)")
+                "CREATE INDEX IF NOT EXISTS idx_comments_parent ON diary_comments(parent_id)")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_comments_status ON diary_comments(status)")
+
+    def _seed_defaults(self, admin_user: str, admin_password: str) -> None:
+        """初始化专属管理员账号与默认违禁词库（幂等，不覆盖管理员手动修改）。"""
+        now = int(time.time())
+        admin_name = (admin_user or "admin").strip()
+        if admin_name and admin_password:
+            row = self._conn.execute(
+                "SELECT uid, role, status FROM users WHERE name = ?", (admin_name,)).fetchone()
+            if row is None:
+                salt, record = make_password_record(admin_password)
+                self._conn.execute(
+                    "INSERT INTO users(name, password_hash, salt, role, status,"
+                    " created_at, updated_at) VALUES(?,?,?,'admin','active',?,?)",
+                    (admin_name, record, salt, now, now))
+            elif row["role"] != "admin" or row["status"] != "active":
+                # 确保专属管理员账号永远拥有管理权限且不会被误封锁死
+                self._conn.execute(
+                    "UPDATE users SET role='admin', status='active', ban_reason='',"
+                    " ban_until=0, updated_at=? WHERE uid=?", (now, int(row["uid"])))
+
+        seeded = self._conn.execute(
+            "SELECT value FROM meta WHERE key='banned_words_seeded'").fetchone()
+        if seeded is None:
+            for word, mode, category in DEFAULT_BANNED_WORDS:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO banned_words(word, mode, category, created_by, created_at)"
+                    " VALUES(?,?,?,'system',?)", (word, mode, category, now))
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('banned_words_seeded', '1')")
 
     # -- 基础 ------------------------------------------------------------
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -178,7 +255,67 @@ class Store:
             self._conn.commit()
             return cur
 
-    # -- 账号 ------------------------------------------------------------
+    # -- 审计日志 ---------------------------------------------------------
+    def log_admin_action(self, admin_uid: int, action: str, target_type: str = "",
+                         target_id: str | int = "", detail: str = "") -> None:
+        rows = self._q("SELECT name FROM users WHERE uid = ?", (admin_uid,))
+        admin_name = rows[0]["name"] if rows else f"uid:{admin_uid}"
+        self._x(
+            "INSERT INTO admin_audit_logs(admin_uid, admin_name, action, target_type,"
+            " target_id, detail, created_at) VALUES(?,?,?,?,?,?,?)",
+            (int(admin_uid), admin_name, action, target_type, str(target_id),
+             detail, int(time.time())))
+
+    def list_audit_logs(self, limit: int = 100, action: str = "") -> list[dict]:
+        limit = max(1, min(500, int(limit)))
+        if action:
+            rows = self._q(
+                "SELECT * FROM admin_audit_logs WHERE action = ? ORDER BY id DESC LIMIT ?",
+                (action, limit))
+        else:
+            rows = self._q(
+                "SELECT * FROM admin_audit_logs ORDER BY id DESC LIMIT ?", (limit,))
+        return [{
+            "id": int(r["id"]),
+            "adminUid": int(r["admin_uid"]),
+            "adminName": r["admin_name"],
+            "action": r["action"],
+            "targetType": r["target_type"],
+            "targetId": r["target_id"],
+            "detail": r["detail"],
+            "createdAt": int(r["created_at"]),
+        } for r in rows]
+
+    # -- 账号与封禁状态 ----------------------------------------------------
+    def resolve_user_status(self, uid: int) -> tuple[str, str, int]:
+        """返回 (status, ban_reason, ban_until)；若临时封禁/禁言已到期则自动解封。"""
+        rows = self._q(
+            "SELECT status, ban_reason, ban_until FROM users WHERE uid = ?", (uid,))
+        if not rows:
+            return "not_found", "", 0
+        row = rows[0]
+        status = row["status"] or "active"
+        reason = row["ban_reason"] or ""
+        until = int(row["ban_until"] or 0)
+        now = int(time.time())
+        if status != "active" and until > 0 and until <= now:
+            self._x(
+                "UPDATE users SET status='active', ban_reason='', ban_until=0,"
+                " updated_at=? WHERE uid=?", (now, uid))
+            return "active", "", 0
+        return status, reason, until
+
+    def format_ban_notice(self, status: str, reason: str, until: int) -> str:
+        prefix = "账号已被封禁，无法登录或操作" if status == "banned" else "账号当前处于禁言状态，无法发表评论或游记"
+        parts = [prefix]
+        if reason:
+            parts.append(f"原因：{reason}")
+        if until > 0:
+            parts.append(f"截止：{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}")
+        else:
+            parts.append("期限：永久")
+        return "（" + "；".join(parts[1:]) + "）" if len(parts) > 1 else prefix
+
     def create_user(self, name: str, password: str) -> tuple[int | None, str]:
         if not NAME_PATTERN.match(name):
             return None, "用户名不合法（1-32 字符，不能含空格、逗号、竖线、引号）"
@@ -188,11 +325,11 @@ class Store:
             return None, "用户名已被占用"
         salt, record = make_password_record(password)
         now = int(time.time())
-        # 第一个注册的账号自动成为管理员（与客户端 ensureDefaultAdmin 语义一致）
         role = "admin" if not self._q("SELECT 1 FROM users LIMIT 1") else "user"
         cur = self._x(
-            "INSERT INTO users(name, password_hash, salt, role, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?)", (name, record, salt, role, now, now))
+            "INSERT INTO users(name, password_hash, salt, role, status, last_login_at,"
+            " created_at, updated_at) VALUES(?,?,?,?,'active',?,?,?)",
+            (name, record, salt, role, now, now, now))
         return int(cur.lastrowid), ""
 
     def import_legacy_user(self, uid: int, name: str, salt: str, password_hash: str,
@@ -221,14 +358,21 @@ class Store:
             self._x("INSERT OR IGNORE INTO user_history(uid, poi_uid, visited_at)"
                     " VALUES(?,?,?)", (uid, poi, now))
 
-    def authenticate(self, name: str, password: str) -> int | None:
-        rows = self._q("SELECT uid, salt, password_hash FROM users WHERE name = ?", (name,))
+    def authenticate(self, name: str, password: str) -> tuple[int | None, str]:
+        """校验用户名与口令；若被封禁则返回 (None, 封禁提示)。"""
+        rows = self._q(
+            "SELECT uid, salt, password_hash FROM users WHERE name = ?", (name,))
         if not rows:
-            return None
+            return None, "用户名或密码错误"
         row = rows[0]
-        if verify_password(password, row["salt"], row["password_hash"]):
-            return int(row["uid"])
-        return None
+        if not verify_password(password, row["salt"], row["password_hash"]):
+            return None, "用户名或密码错误"
+        uid = int(row["uid"])
+        status, reason, until = self.resolve_user_status(uid)
+        if status == "banned":
+            return None, "账号已被封禁" + self.format_ban_notice(status, reason, until)
+        self._x("UPDATE users SET last_login_at = ? WHERE uid = ?", (int(time.time()), uid))
+        return uid, ""
 
     def user_exists(self, uid: int) -> bool:
         return bool(self._q("SELECT 1 FROM users WHERE uid = ?", (uid,)))
@@ -236,6 +380,34 @@ class Store:
     def is_admin(self, uid: int) -> bool:
         rows = self._q("SELECT role FROM users WHERE uid = ?", (uid,))
         return bool(rows and rows[0]["role"] == "admin")
+
+    def user_name(self, uid: int) -> str:
+        rows = self._q("SELECT name FROM users WHERE uid = ?", (uid,))
+        return str(rows[0]["name"]) if rows else ""
+
+    def set_user_ban(self, uid: int, status: str, reason: str = "",
+                     duration_hours: float = 0.0) -> tuple[bool, str]:
+        if status not in ("active", "muted", "banned"):
+            return False, "状态必须为 active / muted / banned"
+        rows = self._q("SELECT role, name FROM users WHERE uid = ?", (uid,))
+        if not rows:
+            return False, "用户不存在"
+        if rows[0]["role"] == "admin" and status == "banned":
+            admins = int(self._q(
+                "SELECT COUNT(*) AS c FROM users WHERE role = 'admin' AND status != 'banned'")[0]["c"])
+            if admins <= 1:
+                return False, "不能封禁最后一名可用管理员"
+        now = int(time.time())
+        if status == "active":
+            ban_until = 0
+            clean_reason = ""
+        else:
+            clean_reason = reason.strip()[:200]
+            ban_until = int(now + float(duration_hours) * 3600) if duration_hours and float(duration_hours) > 0 else 0
+        self._x(
+            "UPDATE users SET status = ?, ban_reason = ?, ban_until = ?, updated_at = ? WHERE uid = ?",
+            (status, clean_reason, ban_until, now, uid))
+        return True, ""
 
     def change_password(self, uid: int, old_password: str, new_password: str) -> tuple[bool, str]:
         if len(new_password) < MIN_PASSWORD_LEN:
@@ -287,7 +459,10 @@ class Store:
         return True, ""
 
     def user_payload(self, uid: int) -> dict | None:
-        rows = self._q("SELECT uid, name, role, created_at FROM users WHERE uid = ?", (uid,))
+        status, ban_reason, ban_until = self.resolve_user_status(uid)
+        rows = self._q(
+            "SELECT uid, name, role, created_at, updated_at, last_login_at"
+            " FROM users WHERE uid = ?", (uid,))
         if not rows:
             return None
         row = rows[0]
@@ -299,26 +474,143 @@ class Store:
         history = [int(r["poi_uid"]) for r in
                    self._q("SELECT poi_uid FROM user_history WHERE uid = ?"
                            " ORDER BY visited_at DESC LIMIT ?", (uid, HISTORY_LIMIT))]
-        return {"uid": int(row["uid"]), "name": row["name"],
-                "role": row["role"] or "user",
-                "createdAt": int(row["created_at"]),
-                "interests": interests, "favorites": favorites, "history": history}
+        return {
+            "uid": int(row["uid"]),
+            "name": row["name"],
+            "role": row["role"] or "user",
+            "status": status,
+            "banReason": ban_reason,
+            "banUntil": ban_until,
+            "createdAt": int(row["created_at"]),
+            "updatedAt": int(row["updated_at"]),
+            "lastLoginAt": int(row["last_login_at"] or 0),
+            "interests": interests,
+            "favorites": favorites,
+            "history": history,
+        }
 
     def list_users(self) -> list[dict]:
-        # 列表页要展示「兴趣标签」与「收藏/足迹条数」，但不应泄露他人收藏明细，
-        # 所以这里只回聚合计数 + 标签名。
+        """公开用户列表摘要（不泄露收藏/足迹明细）。"""
         out = []
         for row in self._q("SELECT uid, name, role FROM users ORDER BY uid"):
             uid = int(row["uid"])
+            status, ban_reason, ban_until = self.resolve_user_status(uid)
             tags = [r["tag"] for r in
                     self._q("SELECT tag FROM user_interests WHERE uid = ? ORDER BY tag", (uid,))]
             favs = self._q("SELECT COUNT(*) AS n FROM user_favorites WHERE uid = ?", (uid,))
             hist = self._q("SELECT COUNT(*) AS n FROM user_history WHERE uid = ?", (uid,))
-            out.append({"uid": uid, "name": row["name"], "role": row["role"] or "user",
-                        "interests": tags,
-                        "favoriteCount": int(favs[0]["n"]) if favs else 0,
-                        "historyCount": int(hist[0]["n"]) if hist else 0})
+            out.append({
+                "uid": uid,
+                "name": row["name"],
+                "role": row["role"] or "user",
+                "status": status,
+                "banReason": ban_reason,
+                "banUntil": ban_until,
+                "interests": tags,
+                "favoriteCount": int(favs[0]["n"]) if favs else 0,
+                "historyCount": int(hist[0]["n"]) if hist else 0,
+            })
         return out
+
+    def admin_list_users(self, q: str = "", status_filter: str = "all",
+                         role_filter: str = "all") -> list[dict]:
+        """管理员视图：包含状态、封禁原因、最近登录、游记与评论数。"""
+        q_low = q.strip().lower()
+        out = []
+        for row in self._q(
+            "SELECT uid, name, role, created_at, updated_at, last_login_at"
+            " FROM users ORDER BY uid"
+        ):
+            uid = int(row["uid"])
+            name = str(row["name"])
+            role = row["role"] or "user"
+            status, ban_reason, ban_until = self.resolve_user_status(uid)
+            if status_filter not in ("", "all") and status != status_filter:
+                continue
+            if role_filter not in ("", "all") and role != role_filter:
+                continue
+            tags = [r["tag"] for r in
+                    self._q("SELECT tag FROM user_interests WHERE uid = ? ORDER BY tag", (uid,))]
+            if q_low:
+                hay = f"{uid} {name} {' '.join(tags)} {ban_reason}".lower()
+                if q_low not in hay:
+                    continue
+            fav_c = int(self._q("SELECT COUNT(*) c FROM user_favorites WHERE uid = ?", (uid,))[0]["c"])
+            hist_c = int(self._q("SELECT COUNT(*) c FROM user_history WHERE uid = ?", (uid,))[0]["c"])
+            diary_c = int(self._q(
+                "SELECT COUNT(*) c FROM diaries WHERE author_name = ? OR author_id = ?",
+                (name, str(uid)))[0]["c"])
+            comm_c = int(self._q(
+                "SELECT COUNT(*) c FROM diary_comments WHERE author_uid = ? OR author = ?",
+                (uid, name))[0]["c"])
+            out.append({
+                "uid": uid,
+                "name": name,
+                "role": role,
+                "status": status,
+                "banReason": ban_reason,
+                "banUntil": ban_until,
+                "createdAt": int(row["created_at"]),
+                "updatedAt": int(row["updated_at"]),
+                "lastLoginAt": int(row["last_login_at"] or 0),
+                "interests": tags,
+                "favoriteCount": fav_c,
+                "historyCount": hist_c,
+                "diaryCount": diary_c,
+                "commentCount": comm_c,
+            })
+        return out
+
+    def admin_user_detail(self, uid: int) -> dict | None:
+        """管理员深度查阅某用户的全部业务数据（画像、收藏明细、足迹时间线、游记、评论）。"""
+        base = self.user_payload(uid)
+        if base is None:
+            return None
+        name = base["name"]
+        fav_rows = self._q(
+            "SELECT poi_uid, created_at FROM user_favorites WHERE uid = ? ORDER BY created_at DESC",
+            (uid,))
+        hist_rows = self._q(
+            "SELECT poi_uid, visited_at FROM user_history WHERE uid = ? ORDER BY visited_at DESC LIMIT ?",
+            (uid, HISTORY_LIMIT))
+        diary_rows = self._q(
+            "SELECT id, title, destination, views, rating_sum, rating_count, created_at"
+            " FROM diaries WHERE author_name = ? OR author_id = ? ORDER BY id DESC",
+            (name, str(uid)))
+        comm_rows = self._q(
+            "SELECT c.id, c.diary_id, d.title AS diary_title, c.content, c.rating,"
+            " c.date, c.created_at, c.status, c.moderation_reason, c.parent_id"
+            " FROM diary_comments c LEFT JOIN diaries d ON d.id = c.diary_id"
+            " WHERE c.author_uid = ? OR c.author = ? ORDER BY c.id DESC",
+            (uid, name))
+        base["favoriteRecords"] = [
+            {"poiUid": int(r["poi_uid"]), "createdAt": int(r["created_at"])} for r in fav_rows
+        ]
+        base["historyRecords"] = [
+            {"poiUid": int(r["poi_uid"]), "visitedAt": int(r["visited_at"])} for r in hist_rows
+        ]
+        base["diaries"] = [{
+            "id": int(r["id"]),
+            "title": r["title"],
+            "destination": r["destination"],
+            "views": int(r["views"]),
+            "avgRating": round(float(r["rating_sum"]) / int(r["rating_count"]), 2)
+                         if int(r["rating_count"]) > 0 else 0.0,
+            "createdAt": int(r["created_at"]),
+        } for r in diary_rows]
+        base["comments"] = [{
+            "id": int(r["id"]),
+            "diaryId": int(r["diary_id"]),
+            "diaryTitle": r["diary_title"] or f"游记#{r['diary_id']}",
+            "content": r["content"],
+            "rating": float(r["rating"]),
+            "date": r["date"],
+            "createdAt": int(r["created_at"]),
+            "status": r["status"] or "normal",
+            "moderationReason": r["moderation_reason"] or "",
+            "parentId": int(r["parent_id"] or 0),
+        } for r in comm_rows]
+        return base
 
     def set_interests(self, uid: int, tags: list[str]) -> list[str]:
         cleaned: list[str] = []
@@ -342,11 +634,113 @@ class Store:
         self._x("INSERT INTO user_history(uid, poi_uid, visited_at) VALUES(?,?,?)"
                 " ON CONFLICT(uid, poi_uid) DO UPDATE SET visited_at=excluded.visited_at",
                 (uid, poi_uid, int(time.time())))
-        # 只保留最近 HISTORY_LIMIT 条
         self._x(
             "DELETE FROM user_history WHERE uid = ? AND poi_uid NOT IN ("
             "  SELECT poi_uid FROM user_history WHERE uid = ?"
             "  ORDER BY visited_at DESC LIMIT ?)", (uid, uid, HISTORY_LIMIT))
+
+    # -- 违禁词库与内容审核引擎 ---------------------------------------------
+    def list_banned_words(self) -> list[dict]:
+        rows = self._q("SELECT * FROM banned_words ORDER BY id DESC")
+        return [{
+            "id": int(r["id"]),
+            "word": r["word"],
+            "mode": r["mode"] or "block",
+            "category": r["category"] or "自定义",
+            "hitCount": int(r["hit_count"] or 0),
+            "createdBy": r["created_by"] or "system",
+            "createdAt": int(r["created_at"] or 0),
+        } for r in rows]
+
+    def add_banned_words(self, words: list[str], mode: str, category: str,
+                         created_by: str) -> tuple[int, list[dict]]:
+        if mode not in ("block", "mask"):
+            mode = "block"
+        cat = (category or "自定义").strip()[:32] or "自定义"
+        now = int(time.time())
+        added = 0
+        items: list[dict] = []
+        for raw in words:
+            w = raw.strip()
+            if not w or len(w) > 64:
+                continue
+            existing = self._q("SELECT id FROM banned_words WHERE word = ?", (w,))
+            if existing:
+                wid = int(existing[0]["id"])
+                self._x("UPDATE banned_words SET mode = ?, category = ? WHERE id = ?",
+                        (mode, cat, wid))
+            else:
+                cur = self._x(
+                    "INSERT INTO banned_words(word, mode, category, created_by, created_at)"
+                    " VALUES(?,?,?,?,?)", (w, mode, cat, created_by, now))
+                wid = int(cur.lastrowid)
+                added += 1
+            items.append({"id": wid, "word": w, "mode": mode, "category": cat})
+        return added, items
+
+    def update_banned_word(self, wid: int, mode: str | None = None,
+                           category: str | None = None, word: str | None = None) -> tuple[bool, str]:
+        rows = self._q("SELECT * FROM banned_words WHERE id = ?", (wid,))
+        if not rows:
+            return False, "违禁词不存在"
+        cur = rows[0]
+        new_word = cur["word"] if word is None else word.strip()
+        new_mode = cur["mode"] if mode is None else mode.strip()
+        new_cat = cur["category"] if category is None else category.strip()[:32]
+        if not new_word:
+            return False, "违禁词不能为空"
+        if new_mode not in ("block", "mask"):
+            return False, "处理策略必须为 block（禁止发布）或 mask（自动替换为 ***）"
+        try:
+            self._x("UPDATE banned_words SET word=?, mode=?, category=? WHERE id=?",
+                    (new_word, new_mode, new_cat or "自定义", wid))
+        except sqlite3.IntegrityError:
+            return False, "该违禁词已存在"
+        return True, ""
+
+    def delete_banned_word(self, wid: int) -> bool:
+        cur = self._x("DELETE FROM banned_words WHERE id = ?", (wid,))
+        return cur.rowcount > 0
+
+    def moderate_text(self, text: str, record_hits: bool = True) -> dict:
+        """对照违禁词库检测文本，返回 {blocked, blockedWords, maskedWords, filteredText}。"""
+        rules = self._q("SELECT id, word, mode FROM banned_words ORDER BY LENGTH(word) DESC")
+        compact_text = _normalize_compact(text)
+        blocked_words: list[str] = []
+        masked_words: list[str] = []
+        hit_ids: list[int] = []
+        filtered = text
+
+        for r in rules:
+            word = str(r["word"])
+            if not word:
+                continue
+            compact_word = _normalize_compact(word)
+            if not compact_word:
+                continue
+            matched = (word.lower() in text.lower()) or (compact_word in compact_text)
+            if not matched:
+                continue
+            hit_ids.append(int(r["id"]))
+            if r["mode"] == "block":
+                blocked_words.append(word)
+            else:
+                masked_words.append(word)
+                # 忽略大小写与中间插空格替换为 ***
+                pattern = r"[\s\u200b]*".join(re.escape(ch) for ch in word)
+                filtered = re.sub(pattern, "***", filtered, flags=re.IGNORECASE)
+
+        if record_hits and hit_ids:
+            for wid in hit_ids:
+                self._x("UPDATE banned_words SET hit_count = hit_count + 1 WHERE id = ?", (wid,))
+
+        return {
+            "blocked": bool(blocked_words),
+            "blockedWords": blocked_words,
+            "maskedWords": masked_words,
+            "filteredText": filtered,
+            "filtered": filtered != text,
+        }
 
     # -- 日记 ------------------------------------------------------------
     def _diary_payload(self, row: sqlite3.Row, viewer_uid: int | None = None) -> dict:
@@ -355,10 +749,9 @@ class Store:
                 self._q("SELECT tag FROM diary_tags WHERE diary_id = ?", (did,))]
         media = self._q("SELECT kind, path FROM diary_media WHERE diary_id = ? ORDER BY id", (did,))
         comments = self._q(
-            "SELECT id, author, rating, content, source, date, parent_id FROM diary_comments"
+            "SELECT id, author, author_uid, rating, content, source, date, parent_id,"
+            " status, moderation_reason FROM diary_comments"
             " WHERE diary_id = ? ORDER BY id", (did,))
-        # 赞踩计数与「我看到的那一票」一次性聚合取回，避免每条评论各查两次库。
-        # myReaction 只有带了有效 token 才有意义（游客全是 0）。
         like_rows = self._q(
             "SELECT comment_id, COUNT(*) c FROM comment_reactions WHERE kind = 1"
             " AND comment_id IN (SELECT id FROM diary_comments WHERE diary_id = ?)"
@@ -376,6 +769,26 @@ class Store:
                     " AND comment_id IN (SELECT id FROM diary_comments WHERE diary_id = ?)",
                     (int(viewer_uid), did)):
                 mine[int(r["comment_id"])] = int(r["kind"])
+        comment_list = []
+        for c in comments:
+            cid = int(c["id"])
+            is_hidden = (c["status"] or "normal") == "hidden"
+            comment_list.append({
+                "id": cid,
+                "parentId": int(c["parent_id"]),
+                "author": c["author"],
+                "authorUid": int(c["author_uid"] or 0),
+                "rating": float(c["rating"]),
+                "content": HIDDEN_COMMENT_PLACEHOLDER if is_hidden else c["content"],
+                "source": c["source"],
+                "date": c["date"],
+                "status": c["status"] or "normal",
+                "hidden": is_hidden,
+                "moderationReason": c["moderation_reason"] or "",
+                "likes": likes.get(cid, 0),
+                "dislikes": dislikes.get(cid, 0),
+                "myReaction": mine.get(cid, 0),
+            })
         return {
             "id": did, "title": row["title"], "authorId": row["author_id"],
             "authorName": row["author_name"], "destination": row["destination"],
@@ -383,13 +796,7 @@ class Store:
             "tags": tags,
             "imagePaths": [m["path"] for m in media if m["kind"] == "image"],
             "videoPaths": [m["path"] for m in media if m["kind"] == "video"],
-            "comments": [{"id": int(c["id"]), "parentId": int(c["parent_id"]),
-                          "author": c["author"], "rating": float(c["rating"]),
-                          "content": c["content"], "source": c["source"],
-                          "date": c["date"],
-                          "likes": likes.get(int(c["id"]), 0),
-                          "dislikes": dislikes.get(int(c["id"]), 0),
-                          "myReaction": mine.get(int(c["id"]), 0)} for c in comments],
+            "comments": comment_list,
             "views": int(row["views"]), "ratingSum": float(row["rating_sum"]),
             "ratingCount": int(row["rating_count"]),
             "createdAt": int(row["created_at"]),
@@ -401,6 +808,36 @@ class Store:
     def list_diaries(self, viewer_uid: int | None = None) -> list[dict]:
         return [self._diary_payload(r, viewer_uid) for r in
                 self._q("SELECT * FROM diaries ORDER BY id")]
+
+    def admin_list_diaries(self, q: str = "") -> list[dict]:
+        q_low = q.strip().lower()
+        out = []
+        for row in self._q("SELECT * FROM diaries ORDER BY id DESC"):
+            did = int(row["id"])
+            if q_low:
+                hay = f"{did} {row['title']} {row['destination']} {row['author_name']}".lower()
+                if q_low not in hay:
+                    continue
+            comm_total = int(self._q(
+                "SELECT COUNT(*) c FROM diary_comments WHERE diary_id = ?", (did,))[0]["c"])
+            comm_hidden = int(self._q(
+                "SELECT COUNT(*) c FROM diary_comments WHERE diary_id = ? AND status = 'hidden'",
+                (did,))[0]["c"])
+            rc = int(row["rating_count"])
+            out.append({
+                "id": did,
+                "title": row["title"],
+                "authorName": row["author_name"],
+                "destination": row["destination"],
+                "views": int(row["views"]),
+                "avgRating": round(float(row["rating_sum"]) / rc, 2) if rc > 0 else 0.0,
+                "ratingCount": rc,
+                "commentCount": comm_total,
+                "hiddenCommentCount": comm_hidden,
+                "createdAt": int(row["created_at"]),
+                "contentPreview": str(row["content"])[:120],
+            })
+        return out
 
     def upsert_diary(self, d: dict) -> int:
         did = int(d.get("id") or 0)
@@ -439,20 +876,18 @@ class Store:
             self._x("INSERT INTO diary_media(diary_id, kind, path) VALUES(?,?,?)",
                     (did, "video", path))
 
-        # 评论允许客户端整体覆盖（日记是单一作者的聚合对象）
         self._x("DELETE FROM diary_comments WHERE diary_id = ?", (did,))
-        # 分两趟写：先落顶层点评并记下「客户端 id → 数据库 id」，
-        # 再按这个映射回填回复的 parent_id。
-        # 一趟写完的话 reply 引用的是客户端那边的本地 id，插进库就对不上了，
-        # 界面会把所有回复都当成孤儿提成顶层。
         id_map: dict[int, int] = {}
         pending_replies: list[tuple[int, int]] = []
         for c in d.get("comments", []):
             cur = self._x(
-                "INSERT INTO diary_comments(diary_id, author, rating, content, source,"
-                " date, created_at, parent_id) VALUES(?,?,?,?,?,?,?,0)",
-                (did, c.get("author", ""), float(c.get("rating", 0.0)),
-                 c.get("content", ""), c.get("source", ""), c.get("date", ""), now))
+                "INSERT INTO diary_comments(diary_id, author, author_uid, rating, content, source,"
+                " date, created_at, parent_id, status, moderation_reason)"
+                " VALUES(?,?,?,?,?,?,?,?,0,?,?)",
+                (did, c.get("author", ""), int(c.get("authorUid") or 0),
+                 float(c.get("rating", 0.0)), c.get("content", ""), c.get("source", ""),
+                 c.get("date", ""), now, c.get("status", "normal") or "normal",
+                 c.get("moderationReason", "")))
             new_id = int(cur.lastrowid)
             old_id = int(c.get("id") or 0)
             if old_id > 0:
@@ -483,29 +918,159 @@ class Store:
                       " rating_count = rating_count + 1 WHERE id = ?", (score, did))
         return cur.rowcount > 0
 
-    def add_comment(self, did: int, c: dict) -> bool:
+    def add_comment(self, did: int, c: dict, author_uid: int = 0) -> bool:
         if not self._q("SELECT 1 FROM diaries WHERE id = ?", (did,)):
             return False
-        # 回复必须指向同一篇日记下已存在的评论，否则 parent_id 会指向别处
         parent_id = int(c.get("parentId") or 0)
         if parent_id > 0 and not self._q(
                 "SELECT 1 FROM diary_comments WHERE id = ? AND diary_id = ?",
                 (parent_id, did)):
             return False
-        cur = self._x("INSERT INTO diary_comments(diary_id, author, rating, content, source,"
-                      " date, created_at, parent_id) VALUES(?,?,?,?,?,?,?,?)",
-                      (did, c.get("author", ""), float(c.get("rating", 0.0)),
-                       c.get("content", ""), c.get("source", ""), c.get("date", ""),
-                       int(time.time()), parent_id))
-        c["id"] = int(cur.lastrowid)  # 回传给客户端，便于紧接着点赞/回复
+        author_name = str(c.get("author", "")).strip()
+        if not author_name and author_uid > 0:
+            author_name = self.user_name(author_uid)
+        cur = self._x(
+            "INSERT INTO diary_comments(diary_id, author, author_uid, rating, content, source,"
+            " date, created_at, parent_id, status) VALUES(?,?,?,?,?,?,?,?,?,'normal')",
+            (did, author_name, int(author_uid), float(c.get("rating", 0.0)),
+             c.get("content", ""), c.get("source", ""),
+             c.get("date", "") or time.strftime("%Y-%m-%d"),
+             int(time.time()), parent_id))
+        c["id"] = int(cur.lastrowid)
         return True
 
-    def react_comment(self, did: int, cid: int, uid: int, kind: int) -> int | None:
-        """给评论点赞/点踩。kind: 1 赞、-1 踩、0 取消。
+    # -- 管理员评论治理 ---------------------------------------------------
+    def admin_list_comments(self, q: str = "", status_filter: str = "all",
+                            diary_id: int = 0) -> list[dict]:
+        sql = (
+            "SELECT c.*, d.title AS diary_title, d.destination AS diary_dest,"
+            " COALESCE(u.uid, c.author_uid, 0) AS resolved_uid,"
+            " COALESCE(u.status, 'active') AS author_status"
+            " FROM diary_comments c"
+            " LEFT JOIN diaries d ON d.id = c.diary_id"
+            " LEFT JOIN users u ON (c.author_uid > 0 AND u.uid = c.author_uid)"
+            "   OR (c.author_uid = 0 AND u.name = c.author)"
+            " ORDER BY c.id DESC"
+        )
+        rows = self._q(sql)
+        q_low = q.strip().lower()
+        out = []
+        for r in rows:
+            cid = int(r["id"])
+            did = int(r["diary_id"])
+            if diary_id > 0 and did != diary_id:
+                continue
+            st = r["status"] or "normal"
+            if status_filter not in ("", "all") and st != status_filter:
+                continue
+            content = str(r["content"] or "")
+            author = str(r["author"] or "")
+            d_title = str(r["diary_title"] or f"游记#{did}")
+            if q_low:
+                hay = f"{cid} {did} {d_title} {author} {content} {r['moderation_reason']}".lower()
+                if q_low not in hay:
+                    continue
+            likes, dislikes = self.comment_reaction_counts(cid)
+            mod = self.moderate_text(content, record_hits=False)
+            matched = mod["blockedWords"] + mod["maskedWords"]
+            out.append({
+                "id": cid,
+                "diaryId": did,
+                "diaryTitle": d_title,
+                "destination": r["diary_dest"] or "",
+                "parentId": int(r["parent_id"] or 0),
+                "author": author,
+                "authorUid": int(r["resolved_uid"] or 0),
+                "authorStatus": r["author_status"] or "active",
+                "rating": float(r["rating"] or 0.0),
+                "content": content,
+                "source": r["source"] or "",
+                "date": r["date"] or "",
+                "createdAt": int(r["created_at"] or 0),
+                "status": st,
+                "moderationReason": r["moderation_reason"] or "",
+                "moderatedBy": r["moderated_by"] or "",
+                "moderatedAt": int(r["moderated_at"] or 0),
+                "likes": likes,
+                "dislikes": dislikes,
+                "matchedBannedWords": matched,
+            })
+        return out
 
-        与客户端同一套语义：再点同向＝取消，点反向＝自动撤掉另一票。
-        返回该评论当前状态下「这个用户」的票（+1/-1/0）；评论不属于该日记返回 None。
-        """
+    def set_comment_status(self, cid: int, status: str, reason: str,
+                           admin_name: str) -> tuple[bool, str]:
+        if status not in ("normal", "hidden"):
+            return False, "评论状态必须为 normal（正常）或 hidden（封禁屏蔽）"
+        rows = self._q("SELECT id FROM diary_comments WHERE id = ?", (cid,))
+        if not rows:
+            return False, "评论不存在"
+        now = int(time.time())
+        clean_reason = "" if status == "normal" else (reason.strip()[:200] or "违反社区评论规范")
+        self._x(
+            "UPDATE diary_comments SET status = ?, moderation_reason = ?,"
+            " moderated_by = ?, moderated_at = ? WHERE id = ?",
+            (status, clean_reason, admin_name, now, cid))
+        return True, ""
+
+    def delete_comment(self, cid: int) -> tuple[bool, int]:
+        """彻底删除指定评论及其楼中楼回复与赞踩，返回 (是否成功, 总删除条数)。"""
+        rows = self._q("SELECT id FROM diary_comments WHERE id = ?", (cid,))
+        if not rows:
+            return False, 0
+        replies = self._q("SELECT id FROM diary_comments WHERE parent_id = ?", (cid,))
+        all_ids = [cid] + [int(r["id"]) for r in replies]
+        for target_id in all_ids:
+            self._x("DELETE FROM diary_comments WHERE id = ?", (target_id,))
+        return True, len(all_ids)
+
+    def scan_comments_with_banned_words(self, action: str, admin_name: str) -> dict:
+        """全站存量评论违禁词扫描：preview（仅预览）/ hide（屏蔽违规）/ mask（打码替换）。"""
+        rows = self._q(
+            "SELECT c.id, c.diary_id, d.title AS diary_title, c.author, c.content, c.status"
+            " FROM diary_comments c LEFT JOIN diaries d ON d.id = c.diary_id"
+            " WHERE c.status = 'normal' ORDER BY c.id DESC")
+        hits = []
+        affected = 0
+        now = int(time.time())
+        for r in rows:
+            cid = int(r["id"])
+            content = str(r["content"] or "")
+            mod = self.moderate_text(content, record_hits=(action != "preview"))
+            matched = mod["blockedWords"] + mod["maskedWords"]
+            if not matched:
+                continue
+            hits.append({
+                "id": cid,
+                "diaryId": int(r["diary_id"]),
+                "diaryTitle": r["diary_title"] or f"游记#{r['diary_id']}",
+                "author": r["author"],
+                "content": content,
+                "matchedWords": matched,
+                "blocked": mod["blocked"],
+                "filteredPreview": mod["filteredText"],
+            })
+            if action == "hide":
+                reason = f"触发违禁词：{'、'.join(matched[:4])}"
+                self._x(
+                    "UPDATE diary_comments SET status='hidden', moderation_reason=?,"
+                    " moderated_by=?, moderated_at=? WHERE id=?",
+                    (reason, admin_name, now, cid))
+                affected += 1
+            elif action == "mask":
+                masked = content
+                for w in matched:
+                    pattern = r"[\s\u200b]*".join(re.escape(ch) for ch in w)
+                    masked = re.sub(pattern, "***", masked, flags=re.IGNORECASE)
+                if masked != content:
+                    self._x(
+                        "UPDATE diary_comments SET content=?, moderation_reason=?,"
+                        " moderated_by=?, moderated_at=? WHERE id=?",
+                        (masked, f"违禁词自动打码：{'、'.join(matched[:4])}", admin_name, now, cid))
+                    affected += 1
+        return {"scanned": len(rows), "matchedCount": len(hits),
+                "affectedCount": affected, "hits": hits}
+
+    def react_comment(self, did: int, cid: int, uid: int, kind: int) -> int | None:
         if not self._q("SELECT 1 FROM diary_comments WHERE id = ? AND diary_id = ?", (cid, did)):
             return None
         current = self._q(
@@ -538,6 +1103,46 @@ class Store:
             "comments": int(self._q("SELECT COUNT(*) c FROM diary_comments")[0]["c"]),
         }
 
+    def admin_dashboard(self) -> dict:
+        # 先触发一次到期封禁刷新，确保统计准确
+        for r in self._q("SELECT uid FROM users WHERE status != 'active' AND ban_until > 0"):
+            self.resolve_user_status(int(r["uid"]))
+        total_users = int(self._q("SELECT COUNT(*) c FROM users")[0]["c"])
+        admin_users = int(self._q("SELECT COUNT(*) c FROM users WHERE role = 'admin'")[0]["c"])
+        banned_users = int(self._q("SELECT COUNT(*) c FROM users WHERE status = 'banned'")[0]["c"])
+        muted_users = int(self._q("SELECT COUNT(*) c FROM users WHERE status = 'muted'")[0]["c"])
+        total_diaries = int(self._q("SELECT COUNT(*) c FROM diaries")[0]["c"])
+        total_comments = int(self._q("SELECT COUNT(*) c FROM diary_comments")[0]["c"])
+        hidden_comments = int(self._q(
+            "SELECT COUNT(*) c FROM diary_comments WHERE status = 'hidden'")[0]["c"])
+        total_words = int(self._q("SELECT COUNT(*) c FROM banned_words")[0]["c"])
+        total_hits = int(self._q("SELECT COALESCE(SUM(hit_count), 0) c FROM banned_words")[0]["c"])
+        top_words = self._q(
+            "SELECT id, word, mode, category, hit_count FROM banned_words"
+            " ORDER BY hit_count DESC, id ASC LIMIT 8")
+        return {
+            "summary": {
+                "totalUsers": total_users,
+                "activeUsers": total_users - banned_users - muted_users,
+                "adminUsers": admin_users,
+                "bannedUsers": banned_users,
+                "mutedUsers": muted_users,
+                "totalDiaries": total_diaries,
+                "totalComments": total_comments,
+                "hiddenComments": hidden_comments,
+                "bannedWordsCount": total_words,
+                "bannedWordHits": total_hits,
+            },
+            "topBannedWords": [{
+                "id": int(r["id"]),
+                "word": r["word"],
+                "mode": r["mode"],
+                "category": r["category"],
+                "hitCount": int(r["hit_count"]),
+            } for r in top_words],
+            "recentLogs": self.list_audit_logs(limit=15),
+        }
+
 
 # ---------------------------------------------------------------------------
 # HTTP 层
@@ -550,7 +1155,7 @@ class ApiError(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "TravelSystemAPI/1.0"
+    server_version = "TravelSystemAPI/2.0"
     store: Store
     signer: TokenSigner
     tile_cache_dir: str = ""
@@ -569,7 +1174,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.end_headers()
         self.wfile.write(body)
 
@@ -592,9 +1197,34 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization", "")
         token = header[7:].strip() if header.startswith("Bearer ") else ""
         uid = self.signer.verify(token) if token else None
-        if uid is None and required:
-            raise ApiError(HTTPStatus.UNAUTHORIZED, "未登录或登录已过期")
+        if uid is None:
+            if required:
+                raise ApiError(HTTPStatus.UNAUTHORIZED, "未登录或登录已过期")
+            return None
+        status, reason, until = self.store.resolve_user_status(uid)
+        if status == "not_found":
+            if required:
+                raise ApiError(HTTPStatus.UNAUTHORIZED, "账号不存在或已被删除")
+            return None
+        if status == "banned":
+            if required:
+                raise ApiError(HTTPStatus.FORBIDDEN,
+                               "账号已被封禁" + self.store.format_ban_notice(status, reason, until))
+            return None
         return uid
+
+    def _require_admin(self) -> int:
+        uid = self._auth_uid(required=True)
+        assert uid is not None
+        if not self.store.is_admin(uid):
+            raise ApiError(HTTPStatus.FORBIDDEN, "需要管理员权限才能访问此接口")
+        return uid
+
+    def _check_not_muted(self, uid: int) -> None:
+        status, reason, until = self.store.resolve_user_status(uid)
+        if status == "muted":
+            raise ApiError(HTTPStatus.FORBIDDEN,
+                           "账号处于禁言状态" + self.store.format_ban_notice(status, reason, until))
 
     def _path_parts(self):
         parsed = urlparse(self.path)
@@ -612,6 +1242,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
 
     def do_DELETE(self):
         self._dispatch("DELETE")
@@ -749,8 +1382,11 @@ class Handler(BaseHTTPRequestHandler):
                               attachment_name=os.path.basename(target), cache_seconds=600)
             return
 
-        # 官网静态资源：/ -> web/index.html
-        rel = parts if parts else ["index.html"]
+        # 管理员独立前端入口：/admin 或 /admin/ -> web/admin.html
+        if parts == ["admin"]:
+            rel = ["admin.html"]
+        else:
+            rel = parts if parts else ["index.html"]
         target = self._safe_join(self.web_dir, rel)
         if not target or not os.path.isfile(target):
             raise ApiError(HTTPStatus.NOT_FOUND, "页面或资源不存在")
@@ -759,20 +1395,18 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype = f"{ctype}; charset=utf-8"
-        cache_sec = 3600 if target.endswith((".png", ".jpg", ".svg", ".ico")) else 120
+        cache_sec = 3600 if target.endswith((".png", ".jpg", ".svg", ".ico")) else 30
         self._stream_file(target, ctype, head_only=head_only, cache_seconds=cache_sec)
 
     def _dispatch(self, method: str):
         try:
             parts, query = self._path_parts()
-            # 非 /api 路径：提供官网静态页面与安装包下载
             if (not parts or parts[0] != "api") and method in ("GET", "HEAD"):
                 self._serve_web_or_download(parts, head_only=(method == "HEAD"))
                 return
             if not parts or parts[0] != "api":
                 raise ApiError(HTTPStatus.NOT_FOUND, "未知路径")
             route = parts[1:]
-            # GET /api/tiles/<layer>/<z>/<x>/<y>.png  （二进制图片流，不走 JSON 封装）
             if method == "GET" and len(route) == 5 and route[0] == "tiles":
                 self._serve_tile(route[1], route[2], route[3], route[4])
                 return
@@ -782,20 +1416,242 @@ class Handler(BaseHTTPRequestHandler):
             self._send(err.status, {"error": err.message})
         except BrokenPipeError:
             pass
-        except Exception as exc:  # 兜底，避免线程异常导致连接半开
+        except Exception as exc:
             self.log_message("internal error: %r", exc)
             try:
                 self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "服务端内部错误"})
             except Exception:
                 pass
 
+    def _route_admin(self, method: str, rest: list[str], query: dict) -> dict:
+        store = self.store
+
+        # POST /api/admin/login —— 专属管理员登录通道（严格校验管理员角色）
+        if method == "POST" and rest == ["login"]:
+            body = self._read_json()
+            name = str(body.get("name") or body.get("username") or "").strip()
+            password = str(body.get("password") or "")
+            uid, err = store.authenticate(name, password)
+            if uid is None:
+                status = HTTPStatus.FORBIDDEN if "封禁" in err else HTTPStatus.UNAUTHORIZED
+                raise ApiError(status, err)
+            if not store.is_admin(uid):
+                raise ApiError(HTTPStatus.FORBIDDEN, "该账号不是管理员，无权进入管理后台")
+            store.log_admin_action(uid, "admin_login", "user", uid, f"管理员 {name} 登录管理后台")
+            return {"uid": uid, "token": self.signer.issue(uid), "user": store.user_payload(uid)}
+
+        # 以下全部管理员路由均强制要求合法管理员 Bearer Token
+        me = self._require_admin()
+        me_name = store.user_name(me)
+
+        # GET /api/admin/me
+        if method == "GET" and rest == ["me"]:
+            return {"user": store.user_payload(me)}
+
+        # GET /api/admin/dashboard
+        if method == "GET" and rest == ["dashboard"]:
+            return store.admin_dashboard()
+
+        # GET /api/admin/users
+        if method == "GET" and rest == ["users"]:
+            q = (query.get("q") or [""])[0]
+            st = (query.get("status") or ["all"])[0]
+            role = (query.get("role") or ["all"])[0]
+            return {"users": store.admin_list_users(q=q, status_filter=st, role_filter=role)}
+
+        # /api/admin/users/<uid>...
+        if len(rest) >= 2 and rest[0] == "users" and rest[1].isdigit():
+            uid = int(rest[1])
+            sub = rest[2:]
+            if method == "GET" and not sub:
+                detail = store.admin_user_detail(uid)
+                if detail is None:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "用户不存在")
+                return {"user": detail}
+            if method == "POST" and sub == ["ban"]:
+                body = self._read_json()
+                status = str(body.get("status", "banned")).strip()
+                reason = str(body.get("reason", ""))
+                duration_hours = float(body.get("durationHours") or 0)
+                if uid == me and status != "active":
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "不能封禁或禁言当前登录的管理员账号")
+                ok, err = store.set_user_ban(uid, status, reason, duration_hours)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                target_name = store.user_name(uid)
+                action_map = {"banned": "ban_user", "muted": "mute_user", "active": "unban_user"}
+                store.log_admin_action(
+                    me, action_map.get(status, "ban_user"), "user", uid,
+                    f"目标={target_name}，状态={status}，时长={duration_hours}h，原因={reason or '无'}")
+                return {"ok": True, "user": store.user_payload(uid)}
+            if method == "POST" and sub == ["role"]:
+                role = str(self._read_json().get("role", ""))
+                if uid == me and role != "admin":
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "不能把自己降级")
+                ok, err = store.set_role(uid, role)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                store.log_admin_action(
+                    me, "set_role", "user", uid,
+                    f"目标={store.user_name(uid)}，新角色={role}")
+                return {"ok": True, "role": role}
+            if method == "POST" and sub == ["reset-password"]:
+                new_pwd = str(self._read_json().get("newPassword", ""))
+                ok, err = store.reset_password(uid, new_pwd)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                store.log_admin_action(
+                    me, "reset_password", "user", uid, f"已重置用户 {store.user_name(uid)} 的登录口令")
+                return {"ok": True}
+            if method == "DELETE" and not sub:
+                if uid == me:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "不能删除当前登录的管理员账号")
+                target_name = store.user_name(uid)
+                ok, err = store.delete_user(uid)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                store.log_admin_action(me, "delete_user", "user", uid, f"永久删除用户 {target_name}")
+                return {"ok": True}
+
+        # GET /api/admin/comments
+        if method == "GET" and rest == ["comments"]:
+            q = (query.get("q") or [""])[0]
+            st = (query.get("status") or ["all"])[0]
+            did_str = (query.get("diaryId") or ["0"])[0]
+            did = int(did_str) if did_str.isdigit() else 0
+            return {"comments": store.admin_list_comments(q=q, status_filter=st, diary_id=did)}
+
+        # POST /api/admin/comments/scan
+        if method == "POST" and rest == ["comments", "scan"]:
+            action = str(self._read_json().get("action", "preview")).strip()
+            if action not in ("preview", "hide", "mask"):
+                raise ApiError(HTTPStatus.BAD_REQUEST, "action 需为 preview / hide / mask")
+            result = store.scan_comments_with_banned_words(action, me_name)
+            if action != "preview":
+                store.log_admin_action(
+                    me, "scan_comments", "comment", "batch",
+                    f"策略={action}，扫描 {result['scanned']} 条，命中 {result['matchedCount']} 条，处理 {result['affectedCount']} 条")
+            return result
+
+        # /api/admin/comments/<cid>...
+        if len(rest) >= 2 and rest[0] == "comments" and rest[1].isdigit():
+            cid = int(rest[1])
+            sub = rest[2:]
+            if method == "POST" and sub == ["status"]:
+                body = self._read_json()
+                status = str(body.get("status", "hidden")).strip()
+                reason = str(body.get("reason", ""))
+                ok, err = store.set_comment_status(cid, status, reason, me_name)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                store.log_admin_action(
+                    me, "hide_comment" if status == "hidden" else "restore_comment",
+                    "comment", cid, f"状态={status}，原因={reason or '无'}")
+                return {"ok": True, "status": status}
+            if method == "DELETE" and not sub:
+                ok, deleted_count = store.delete_comment(cid)
+                if not ok:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "评论不存在")
+                store.log_admin_action(
+                    me, "delete_comment", "comment", cid,
+                    f"永久删除评论 #{cid}（含关联楼中楼共 {deleted_count} 条）")
+                return {"ok": True, "deletedCount": deleted_count}
+
+        # GET /api/admin/diaries & DELETE /api/admin/diaries/<id>
+        if method == "GET" and rest == ["diaries"]:
+            q = (query.get("q") or [""])[0]
+            return {"diaries": store.admin_list_diaries(q=q)}
+        if method == "DELETE" and len(rest) == 2 and rest[0] == "diaries" and rest[1].isdigit():
+            did = int(rest[1])
+            if not store.delete_diary(did):
+                raise ApiError(HTTPStatus.NOT_FOUND, "游记不存在")
+            store.log_admin_action(me, "delete_diary", "diary", did, f"管理员删除游记 #{did}")
+            return {"ok": True}
+
+        # /api/admin/banned-words...
+        if rest and rest[0] == "banned-words":
+            if method == "GET" and len(rest) == 1:
+                return {"words": store.list_banned_words()}
+            if method == "POST" and rest == ["banned-words", "test"]:
+                text = str(self._read_json().get("text", ""))
+                return store.moderate_text(text, record_hits=False)
+            if method == "POST" and len(rest) == 1:
+                body = self._read_json()
+                mode = str(body.get("mode", "block")).strip()
+                category = str(body.get("category", "自定义")).strip()
+                raw_words = body.get("words")
+                if isinstance(raw_words, list):
+                    words = [str(w) for w in raw_words]
+                else:
+                    single = str(body.get("word", "")).strip()
+                    words = [w for w in re.split(r"[\r\n,，]+", single) if w.strip()]
+                if not words:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "违禁词不能为空")
+                added, items = store.add_banned_words(words, mode, category, me_name)
+                store.log_admin_action(
+                    me, "add_banned_word", "banned_word", ",".join(str(i["id"]) for i in items[:5]),
+                    f"新增/更新 {len(items)} 个违禁词（策略={mode}，分类={category}）：{'、'.join(i['word'] for i in items[:6])}")
+                return {"ok": True, "added": added, "items": items, "words": store.list_banned_words()}
+            if len(rest) == 2 and rest[1].isdigit():
+                wid = int(rest[1])
+                if method in ("POST", "PUT"):
+                    body = self._read_json()
+                    ok, err = store.update_banned_word(
+                        wid,
+                        mode=body.get("mode"),
+                        category=body.get("category"),
+                        word=body.get("word"),
+                    )
+                    if not ok:
+                        raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                    store.log_admin_action(me, "update_banned_word", "banned_word", wid, json.dumps(body, ensure_ascii=False))
+                    return {"ok": True, "words": store.list_banned_words()}
+                if method == "DELETE":
+                    if not store.delete_banned_word(wid):
+                        raise ApiError(HTTPStatus.NOT_FOUND, "违禁词不存在")
+                    store.log_admin_action(me, "delete_banned_word", "banned_word", wid, f"删除违禁词 #{wid}")
+                    return {"ok": True, "words": store.list_banned_words()}
+
+        # GET /api/admin/logs
+        if method == "GET" and rest == ["logs"]:
+            limit_s = (query.get("limit") or ["100"])[0]
+            limit = int(limit_s) if limit_s.isdigit() else 100
+            action = (query.get("action") or [""])[0]
+            return {"logs": store.list_audit_logs(limit=limit, action=action)}
+
+        # GET /api/admin/export
+        if method == "GET" and rest == ["export"]:
+            store.log_admin_action(me, "export_snapshot", "system", "all", "导出平台运营数据快照")
+            return {
+                "exportedAt": int(time.time()),
+                "dashboard": store.admin_dashboard()["summary"],
+                "users": store.admin_list_users(),
+                "diaries": store.admin_list_diaries(),
+                "comments": store.admin_list_comments(),
+                "bannedWords": store.list_banned_words(),
+                "logs": store.list_audit_logs(limit=200),
+            }
+
+        raise ApiError(HTTPStatus.NOT_FOUND, "未知管理员接口：%s /api/admin/%s" % (method, "/".join(rest)))
+
     def _route(self, method: str, route: list[str], query: dict) -> dict:
         store = self.store
 
         # GET /api/health
         if method == "GET" and route == ["health"]:
-            return {"ok": True, "service": "travel_system", "version": "1.0",
+            return {"ok": True, "service": "travel_system", "version": "2.0",
                     "time": int(time.time()), "stats": store.stats()}
+
+        # GET /api/banned-words（公开只读精简列表，供客户端离线/预检提示，服务端仍做权威拦截）
+        if method == "GET" and route == ["banned-words"]:
+            return {"words": [
+                {"word": w["word"], "mode": w["mode"], "category": w["category"]}
+                for w in store.list_banned_words()
+            ]}
+
+        # /api/admin/* 管理员专属命名空间
+        if route and route[0] == "admin":
+            return self._route_admin(method, route[1:], query)
 
         # POST /api/register
         if method == "POST" and route == ["register"]:
@@ -810,18 +1666,19 @@ class Handler(BaseHTTPRequestHandler):
         # POST /api/login
         if method == "POST" and route == ["login"]:
             body = self._read_json()
-            uid = store.authenticate(str(body.get("name", "")).strip(),
-                                     str(body.get("password", "")))
+            uid, err = store.authenticate(str(body.get("name", "")).strip(),
+                                          str(body.get("password", "")))
             if uid is None:
-                raise ApiError(HTTPStatus.UNAUTHORIZED, "用户名或密码错误")
+                status = HTTPStatus.FORBIDDEN if "封禁" in err else HTTPStatus.UNAUTHORIZED
+                raise ApiError(status, err)
             return {"uid": uid, "token": self.signer.issue(uid),
                     "user": store.user_payload(uid)}
 
-        # GET /api/users  （演示用账号列表：只返回 uid/name）
+        # GET /api/users  （演示用账号列表：只返回 uid/name/role/status 摘要）
         if method == "GET" and route == ["users"]:
             return {"users": store.list_users()}
 
-        # POST /api/users/import  （迁移旧客户端账号，保留原摘要）
+        # POST /api/users/import
         if method == "POST" and route == ["users", "import"]:
             body = self._read_json()
             imported = 0
@@ -840,13 +1697,15 @@ class Handler(BaseHTTPRequestHandler):
         if len(route) >= 2 and route[0] == "users" and route[1].isdigit():
             uid = int(route[1])
             me = self._auth_uid()
-            # 管理员接口：重置口令 / 调整角色 / 删除账号
+            assert me is not None
+            # 管理员兼容旧接口：重置口令 / 调整角色 / 删除账号 / 封禁
             if method == "POST" and route[2:] == ["reset-password"]:
                 if not store.is_admin(me):
                     raise ApiError(HTTPStatus.FORBIDDEN, "需要管理员权限")
                 ok, err = store.reset_password(uid, str(self._read_json().get("newPassword", "")))
                 if not ok:
                     raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                store.log_admin_action(me, "reset_password", "user", uid, f"重置用户 {store.user_name(uid)} 口令")
                 return {"ok": True}
             if method == "POST" and route[2:] == ["role"]:
                 if not store.is_admin(me):
@@ -857,24 +1716,29 @@ class Handler(BaseHTTPRequestHandler):
                 ok, err = store.set_role(uid, role)
                 if not ok:
                     raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                store.log_admin_action(me, "set_role", "user", uid, f"调整用户 {store.user_name(uid)} 角色为 {role}")
                 return {"ok": True, "role": role}
             if method == "DELETE" and len(route) == 2:
                 if not store.is_admin(me):
                     raise ApiError(HTTPStatus.FORBIDDEN, "需要管理员权限")
                 if uid == me:
                     raise ApiError(HTTPStatus.BAD_REQUEST, "不能删除当前登录的账号")
+                target_name = store.user_name(uid)
                 ok, err = store.delete_user(uid)
                 if not ok:
                     raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                store.log_admin_action(me, "delete_user", "user", uid, f"删除用户 {target_name}")
                 return {"ok": True}
 
-            if me != uid:
+            if me != uid and not store.is_admin(me):
                 raise ApiError(HTTPStatus.FORBIDDEN, "只能访问自己的数据")
             if method == "GET" and len(route) == 2:
                 payload = store.user_payload(uid)
                 if payload is None:
                     raise ApiError(HTTPStatus.NOT_FOUND, "用户不存在")
                 return {"user": payload}
+            if me != uid:
+                raise ApiError(HTTPStatus.FORBIDDEN, "只能修改自己的个人资料")
             if method == "POST" and route[2:] == ["password"]:
                 body = self._read_json()
                 ok, err = store.change_password(uid, str(body.get("oldPassword", "")),
@@ -896,15 +1760,27 @@ class Handler(BaseHTTPRequestHandler):
 
         # GET /api/diaries
         if method == "GET" and route == ["diaries"]:
-            # 带 token 时可按查看者算出「我投过什么票」；游客传 None，全部为 0
             viewer = self._auth_uid(required=False)
             return {"diaries": store.list_diaries(viewer)}
 
-        # POST /api/diaries  （整条 upsert）
+        # POST /api/diaries  （整条 upsert，受禁言与违禁词审核保护）
         if method == "POST" and route == ["diaries"]:
-            self._auth_uid()
-            did = store.upsert_diary(self._read_json())
-            return {"id": did}
+            uid = self._auth_uid()
+            assert uid is not None
+            self._check_not_muted(uid)
+            body = self._read_json()
+            title_mod = store.moderate_text(str(body.get("title", "")))
+            if title_mod["blocked"]:
+                raise ApiError(HTTPStatus.BAD_REQUEST,
+                               f"游记标题包含违禁词「{'、'.join(title_mod['blockedWords'])}」，禁止发布")
+            body_mod = store.moderate_text(str(body.get("content", "")))
+            if body_mod["blocked"]:
+                raise ApiError(HTTPStatus.BAD_REQUEST,
+                               f"游记正文包含违禁词「{'、'.join(body_mod['blockedWords'])}」，禁止发布")
+            body["title"] = title_mod["filteredText"]
+            body["content"] = body_mod["filteredText"]
+            did = store.upsert_diary(body)
+            return {"id": did, "filtered": title_mod["filtered"] or body_mod["filtered"]}
 
         # POST /api/diaries/import  （批量迁移）
         if method == "POST" and route == ["diaries", "import"]:
@@ -917,9 +1793,12 @@ class Handler(BaseHTTPRequestHandler):
             did = int(route[1])
             rest = route[2:]
             if method == "DELETE" and not rest:
-                self._auth_uid()
+                uid = self._auth_uid()
+                assert uid is not None
                 if not store.delete_diary(did):
                     raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
+                if store.is_admin(uid):
+                    store.log_admin_action(uid, "delete_diary", "diary", did, f"删除游记 #{did}")
                 return {"ok": True}
             if method == "POST" and rest == ["view"]:
                 views = store.bump_views(did)
@@ -927,7 +1806,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
                 return {"views": views}
             if method == "POST" and rest == ["rate"]:
-                self._auth_uid()
+                uid = self._auth_uid()
+                assert uid is not None
+                self._check_not_muted(uid)
                 score = float(self._read_json().get("score", 0))
                 if not (1.0 <= score <= 5.0):
                     raise ApiError(HTTPStatus.BAD_REQUEST, "评分需在 1.0-5.0 之间")
@@ -935,21 +1816,38 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
                 return {"ok": True}
             if method == "POST" and rest == ["comments"]:
-                self._auth_uid()
+                uid = self._auth_uid()
+                assert uid is not None
+                self._check_not_muted(uid)
                 body = self._read_json()
-                if not store.add_comment(did, body):
+                raw_content = str(body.get("content", "")).strip()
+                if not raw_content:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "评论内容不能为空")
+                mod = store.moderate_text(raw_content)
+                if mod["blocked"]:
+                    raise ApiError(
+                        HTTPStatus.BAD_REQUEST,
+                        f"评论包含违禁词「{'、'.join(mod['blockedWords'])}」，已被系统拦截，请修改后再发布")
+                body["content"] = mod["filteredText"]
+                if not store.add_comment(did, body, author_uid=uid):
                     raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在或父评论不存在")
-                return {"ok": True, "id": int(body.get("id", 0))}
-            # POST /api/diaries/<id>/comments/<cid>/react  {"kind": "like"|"dislike"|"none"}
+                return {
+                    "ok": True,
+                    "id": int(body.get("id", 0)),
+                    "content": body["content"],
+                    "filtered": mod["filtered"],
+                    "maskedWords": mod["maskedWords"],
+                }
+            # POST /api/diaries/<id>/comments/<cid>/react
             if (method == "POST" and len(rest) == 3 and rest[0] == "comments"
                     and rest[1].isdigit() and rest[2] == "react"):
                 uid = self._auth_uid()
+                assert uid is not None
                 cid = int(rest[1])
                 kind_text = str(self._read_json().get("kind", "")).strip().lower()
                 kind_map = {"like": 1, "dislike": -1, "none": 0, "cancel": 0}
                 if kind_text not in kind_map:
-                    raise ApiError(HTTPStatus.BAD_REQUEST,
-                                   "kind 需为 like / dislike / none")
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "kind 需为 like / dislike / none")
                 reaction = store.react_comment(did, cid, int(uid), kind_map[kind_text])
                 if reaction is None:
                     raise ApiError(HTTPStatus.NOT_FOUND, "评论不存在")
@@ -977,19 +1875,23 @@ def load_or_create_secret(path: str) -> bytes:
 
 def main() -> int:
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    parser = argparse.ArgumentParser(description="智游系统服务端")
+    parser = argparse.ArgumentParser(description="智游系统服务端（含管理员后台）")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8710)
     parser.add_argument("--web-port", type=int, default=80,
-                        help="额外监听的官网 HTTP 端口（默认 80，0 表示禁用）")
+                        help="额外监听的官网/后台 HTTP 端口（默认 80，0 表示禁用）")
     parser.add_argument("--db", default=os.path.join(base_dir, "data", "travel.db"))
     parser.add_argument("--web-dir", default=os.path.join(base_dir, "web"))
     parser.add_argument("--downloads-dir", default=os.path.join(base_dir, "downloads"))
+    parser.add_argument("--admin-user", default=DEFAULT_ADMIN_USER,
+                        help="默认管理员用户名（也可由环境变量 TS_ADMIN_USER 指定）")
+    parser.add_argument("--admin-password", default=DEFAULT_ADMIN_PASSWORD,
+                        help="默认管理员初始口令（也可由环境变量 TS_ADMIN_PASSWORD 指定）")
     args = parser.parse_args()
 
     secret = load_or_create_secret(os.path.join(os.path.dirname(os.path.abspath(args.db)),
                                                 "secret.key"))
-    Handler.store = Store(args.db)
+    Handler.store = Store(args.db, admin_user=args.admin_user, admin_password=args.admin_password)
     Handler.signer = TokenSigner(secret)
     Handler.tile_cache_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "tiles")
     Handler.web_dir = args.web_dir
@@ -1008,8 +1910,9 @@ def main() -> int:
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
-    print("travel_system API listening on %s:%d  db=%s" % (args.host, args.port, args.db),
-          flush=True)
+    print("travel_system API listening on %s:%d  db=%s  admin=%s"
+          % (args.host, args.port, args.db, args.admin_user), flush=True)
+    print("Admin Web Console: http://127.0.0.1:%d/admin" % args.port, flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
