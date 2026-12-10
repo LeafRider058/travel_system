@@ -513,6 +513,9 @@ QWidget* PersonalCenterPage::buildLoggedInPage() {
     adminStatus_ = makeStatus();
     adminLayout->addWidget(adminStatus_);
     adminGroup_ = adminBox;
+    // 用户管理 / 封禁 / 审核功能已整体迁移至独立管理员工作台（AdminConsolePage）与 Web 管理后台，
+    // 个人中心保持纯粹的用户资料与偏好设置视图，不再向用户端暴露后台管理表。
+    adminGroup_->setVisible(false);
     root->addWidget(adminBox);
 
     root->addStretch(1);
@@ -1052,7 +1055,7 @@ void PersonalCenterPage::refreshHeader() {
                             .arg(me->interestTags.size())
                             .arg(me->favorites.size())
                             .arg(me->history.size())
-                            .arg(admin ? QStringLiteral(" · 可管理全部账号") : QString()));
+                            .arg(admin ? QStringLiteral(" · 管理员身份") : QString()));
 
     if (statTags_ != nullptr) statTags_->setText(QString::number(me->interestTags.size()));
     if (statFavs_ != nullptr) statFavs_->setText(QString::number(me->favorites.size()));
@@ -1151,11 +1154,11 @@ void PersonalCenterPage::refreshAdminAvailability() {
     }
     if (savePwdBtn_ != nullptr) savePwdBtn_->setEnabled(true);
 
+    if (adminGroup_ != nullptr) {
+        adminGroup_->setVisible(false);
+    }
     if (adminGuardLabel_ != nullptr) {
-        adminGuardLabel_->setVisible(!admin);
-        adminGuardLabel_->setText(
-            QStringLiteral("当前账号是普通用户：可以查看账号列表，但提升角色、"
-                           "重置口令与删除账号需要管理员权限。"));
+        adminGuardLabel_->setVisible(false);
     }
     for (QPushButton* button : {promoteBtn_, demoteBtn_, resetPwdBtn_, deleteBtn_}) {
         if (button != nullptr) button->setEnabled(admin);

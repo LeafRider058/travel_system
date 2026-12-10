@@ -239,6 +239,7 @@ QWidget* AdminConsolePage::createConsoleView() {
     tabs_->addTab(createCommentsTab(), QStringLiteral("💬 评论审核与封禁删除"));
     tabs_->addTab(createBannedWordsTab(), QStringLiteral("🚫 评论区违禁词设置"));
     tabs_->addTab(createLogsTab(), QStringLiteral("📜 管理员操作审计日志"));
+    connect(tabs_, &QTabWidget::currentChanged, this, &AdminConsolePage::subTabChanged);
     layout->addWidget(tabs_, 1);
 
     return page;
@@ -777,6 +778,10 @@ void AdminConsolePage::switchSubTab(int index) {
     if (tabs_ != nullptr && index >= 0 && index < tabs_->count()) {
         tabs_->setCurrentIndex(index);
     }
+}
+
+void AdminConsolePage::openWebAdmin() {
+    onOpenWebAdmin();
 }
 
 void AdminConsolePage::refreshAll() {

@@ -365,9 +365,13 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (parser.isSet(authTabOption) &&
-        parser.value(authTabOption).compare(QStringLiteral("register"), Qt::CaseInsensitive) == 0) {
-        unifiedWindow.showRegisterTab();
+    if (parser.isSet(authTabOption)) {
+        const QString tab = parser.value(authTabOption).trimmed().toLower();
+        if (tab == QLatin1String("register")) {
+            unifiedWindow.showRegisterTab();
+        } else if (tab == QLatin1String("admin")) {
+            unifiedWindow.showAdminAuthTab();
+        }
     }
     if (!regionSpec.isEmpty()) {
         unifiedWindow.selectRegion(regionProvince, regionCity);

@@ -45,8 +45,11 @@ public:
     bool selectRegion(const QString& province, const QString& city = QString());
     // 显示 / 隐藏独立登录页（启动门与「去登录」都走这里）
     void showAuthPage();
-    // 登录页初始标签切到注册（截图 / 验收用）
+    // 登录页初始标签切到注册或管理员入口（截图 / 验收用）
     void showRegisterTab();
+    void showAdminAuthTab();
+    // 切换「用户端工作区」与「管理员端工作区」
+    void setAdminWorkspaceMode(bool adminMode);
     bool enterApp();
 
 private:
@@ -80,6 +83,8 @@ private:
                                  double wgsLon,
                                  bool isCampus = false);
     void updateNavSelection(int index);
+    void updateAdminNavSelection(int subTab);
+    void updateWorkspaceChrome();
 
     // ---- 页面按需创建 ----
     // 启动时只建用户一定能看到的页面（首页 + 提供 UserSession 的推荐页），
@@ -95,9 +100,16 @@ private:
     // 顶层堆栈：0 = 独立登录页（启动门），1 = 主界面（侧栏 + 内容堆栈）
     QStackedWidget* rootStack_ = nullptr;
     AuthPage* authPage_ = nullptr;
+    QStackedWidget* sidebarNavStack_ = nullptr;  // 0 = 纯净用户端导航，1 = 专属管理员端导航
     QList<QPushButton*> navButtons_;
+    QList<QPushButton*> adminNavButtons_;
     // 侧栏选中高亮：在导航按钮之间滑动，而不是背景瞬切
     motion::SlidingIndicator* navIndicator_ = nullptr;
+    QLabel* brandTitleLbl_ = nullptr;
+    QLabel* brandSubLbl_ = nullptr;
+    QWidget* adminPreviewBanner_ = nullptr;
+    QLabel* adminPreviewLabel_ = nullptr;
+    bool adminModeActive_ = false;
     // 首页卡片：第一次进入主界面时错峰淡入
     QList<QWidget*> homeCards_;
     bool homeRevealed_ = false;

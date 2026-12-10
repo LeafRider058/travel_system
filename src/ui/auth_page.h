@@ -39,14 +39,17 @@ public:
     void focusLogin();
     void showLoginTab();
     void showRegisterTab();
+    void showAdminTab();
 
     // 供演示 / 验收脚本：填入账号口令并提交，返回是否登录成功。
     // remember=true 时与用户勾选「记住账号」等价（用于验证下次启动自动登录）。
     bool loginWith(const QString& name, const QString& password, bool remember = false);
 
 signals:
-    // 登录成功或注册成功（账号已就绪）
+    // 用户端登录或注册成功（账号已就绪）
     void authenticated();
+    // 管理员专属入口鉴权成功，进入独立管理员工作台
+    void adminAuthenticated();
     // 点「先逛逛（游客身份）」/「返回主界面」
     void skipRequested();
 
@@ -55,16 +58,20 @@ private:
     QWidget* createFormPanel();
     QWidget* createLoginForm();
     QWidget* createRegisterForm();
+    QWidget* createAdminForm();
     QPushButton* createPasswordEye(QLineEdit* passwordInput);
 
     void doLogin();
     void doRegister();
+    void doAdminLogin();
     void switchTab(int index);
 
     void showLoginError(const QString& text, QLineEdit* field);
     void clearLoginError();
     void showRegisterError(const QString& text, QLineEdit* field);
     void clearRegisterError();
+    void showAdminError(const QString& text, QLineEdit* field);
+    void clearAdminError();
     void clearFieldStyles();
     void updateIdentityBanner();
     void updateRegisterHint(const QString& name);
@@ -74,6 +81,7 @@ private:
     QStackedWidget* forms_ = nullptr;
     QPushButton* loginTabBtn_ = nullptr;
     QPushButton* registerTabBtn_ = nullptr;
+    QPushButton* adminTabBtn_ = nullptr;
     QPushButton* skipBtn_ = nullptr;
     QLabel* remoteNote_ = nullptr;
 
@@ -92,6 +100,12 @@ private:
     QLabel* registerHintLabel_ = nullptr;
     QLabel* registerErrorLabel_ = nullptr;
     QPushButton* registerBtn_ = nullptr;
+
+    QLineEdit* adminNameInput_ = nullptr;
+    QLineEdit* adminPasswordInput_ = nullptr;
+    QPushButton* adminEyeBtn_ = nullptr;
+    QLabel* adminErrorLabel_ = nullptr;
+    QPushButton* adminLoginBtn_ = nullptr;
 };
 
 }  // namespace travel::ui

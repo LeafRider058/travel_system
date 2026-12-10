@@ -95,6 +95,7 @@ AuthPage::AuthPage(UserSession* session, QWidget* parent) : QWidget(parent), ses
 
     connect(loginTabBtn_, &QPushButton::clicked, this, [this]() { switchTab(0); });
     connect(registerTabBtn_, &QPushButton::clicked, this, [this]() { switchTab(1); });
+    connect(adminTabBtn_, &QPushButton::clicked, this, [this]() { switchTab(2); });
     connect(skipBtn_, &QPushButton::clicked, this, &AuthPage::skipRequested);
     switchTab(0);
 
@@ -206,41 +207,53 @@ QWidget* AuthPage::createFormPanel() {
                              .arg(QString::fromUtf8(ink::kTitle)));
     cardLayout->addWidget(title);
     cardLayout->addSpacing(4);
-    auto* subtitle = new QLabel(QStringLiteral("登录后继续你的行程；没有账号可直接注册。"), card);
+    auto* subtitle = new QLabel(QStringLiteral("请选择「用户登录 / 注册」进入旅友端，或切换至「管理员入口」进入后台。"), card);
     subtitle->setWordWrap(true);
     subtitle->setStyleSheet(QStringLiteral("color:%1; font-size:12.5px; background:transparent;")
                                 .arg(QString::fromUtf8(ink::kMuted)));
     cardLayout->addWidget(subtitle);
     cardLayout->addSpacing(16);
 
-    // Tab
+    // 三分流 Tab：用户登录 / 注册账号 / 管理员入口（彻底区分双端边界）
     auto* tabRow = new QHBoxLayout();
-    tabRow->setSpacing(8);
-    loginTabBtn_ = new QPushButton(QStringLiteral("登录"), card);
+    tabRow->setSpacing(6);
+    loginTabBtn_ = new QPushButton(QStringLiteral("👤 用户登录"), card);
     loginTabBtn_->setCheckable(true);
     loginTabBtn_->setCursor(Qt::PointingHandCursor);
     loginTabBtn_->setFixedHeight(38);
-    registerTabBtn_ = new QPushButton(QStringLiteral("注册新账号"), card);
+    registerTabBtn_ = new QPushButton(QStringLiteral("✨ 注册账号"), card);
     registerTabBtn_->setCheckable(true);
     registerTabBtn_->setCursor(Qt::PointingHandCursor);
     registerTabBtn_->setFixedHeight(38);
+    adminTabBtn_ = new QPushButton(QStringLiteral("🛡 管理员入口"), card);
+    adminTabBtn_->setCheckable(true);
+    adminTabBtn_->setCursor(Qt::PointingHandCursor);
+    adminTabBtn_->setFixedHeight(38);
     const QString tabStyle = QStringLiteral(
                             "QPushButton { background:#EFF3FA; color:%1; border:1px solid transparent;"
-                            "border-radius:10px; font-size:13px; font-weight:600; padding:0px; }"
+                            "border-radius:10px; font-size:12.5px; font-weight:600; padding:0px 4px; }"
                             "QPushButton:hover { background:#E4EBF7; color:%2; }"
                             "QPushButton:checked { background:%3; color:#FFFFFF; font-weight:700; }")
                                 .arg(QString::fromUtf8(ink::kMuted), QString::fromUtf8(brand::kDeep),
                                      QString::fromUtf8(brand::kMain));
+    const QString adminTabStyle = QStringLiteral(
+                            "QPushButton { background:#F5F3FF; color:#6D28D9; border:1px solid #DDD6FE;"
+                            "border-radius:10px; font-size:12.5px; font-weight:700; padding:0px 4px; }"
+                            "QPushButton:hover { background:#EDE9FE; color:#5B21B6; }"
+                            "QPushButton:checked { background:#7C3AED; color:#FFFFFF; border-color:#7C3AED; }");
     loginTabBtn_->setStyleSheet(tabStyle);
     registerTabBtn_->setStyleSheet(tabStyle);
+    adminTabBtn_->setStyleSheet(adminTabStyle);
     tabRow->addWidget(loginTabBtn_, 1);
     tabRow->addWidget(registerTabBtn_, 1);
+    tabRow->addWidget(adminTabBtn_, 1);
     cardLayout->addLayout(tabRow);
     cardLayout->addSpacing(16);
 
     forms_ = new QStackedWidget(card);
     forms_->addWidget(createLoginForm());
     forms_->addWidget(createRegisterForm());
+    forms_->addWidget(createAdminForm());
     cardLayout->addWidget(forms_);
 
     cardLayout->addSpacing(14);
@@ -373,35 +386,6 @@ QWidget* AuthPage::createLoginForm() {
                                  QStringLiteral("已切换至互通平台：%1").arg(url));
     });
     demoRow->addWidget(switchSrvBtn);
-    demoRow->addSpacing(10);
-    auto* webAdminBtn = new QPushButton(QStringLiteral("🛡 Web 管理后台"), form);
-    webAdminBtn->setFlat(true);
-    webAdminBtn->setCursor(Qt::PointingHandCursor);
-    webAdminBtn->setFixedHeight(22);
-    webAdminBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:transparent; color:#7c3aed; font-size:12px; font-weight:600;"
-        "border:none; padding:0px; }"
-        "QPushButton:hover { text-decoration:underline; }"));
-    webAdminBtn->setToolTip(QStringLiteral("在浏览器中打开独立 Web 管理员登录后台（输入特定管理员账号密码进入）"));
-    connect(webAdminBtn, &QPushButton::clicked, this, [this]() {
-        QString url;
-        if (session_ != nullptr && session_->isRemoteBacked() && session_->remoteStore() != nullptr) {
-            url = session_->remoteStore()->config().baseUrl;
-        } else {
-            QString err;
-            if (!LocalBackend::ensureRunning(&url, &err)) {
-                QMessageBox::warning(this, QStringLiteral("无法启动本地后端"), err);
-                return;
-            }
-            if (session_ != nullptr) {
-                session_->connectLocalBackend();
-                refresh();
-            }
-        }
-        while (url.endsWith(QLatin1Char('/'))) url.chop(1);
-        QDesktopServices::openUrl(QUrl(url + QStringLiteral("/admin")));
-    });
-    demoRow->addWidget(webAdminBtn);
     layout->addLayout(demoRow);
 
     // 回车流转：用户名回车 -> 未填口令则跳口令，否则直接登录；口令回车 -> 登录
@@ -486,6 +470,92 @@ QWidget* AuthPage::createRegisterForm() {
     return form;
 }
 
+QWidget* AuthPage::createAdminForm() {
+    auto* form = new QWidget();
+    auto* layout = new QVBoxLayout(form);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(7);
+
+    auto* banner = new QLabel(
+        QStringLiteral("🛡 管理员专属认证通道\n仅管理员账号可进入独立管理控制台（读取用户数据 / 封禁账号 / 删评 / 违禁词）"),
+        form);
+    banner->setWordWrap(true);
+    banner->setStyleSheet(QStringLiteral(
+        "background:#F5F3FF; color:#5B21B6; border:1px solid #DDD6FE;"
+        "border-radius:9px; padding:8px 10px; font-size:11.5px; font-weight:600;"));
+    layout->addWidget(banner);
+    layout->addSpacing(8);
+
+    addFieldLabel(layout, QStringLiteral("管理员账号"), form);
+    adminNameInput_ = new QLineEdit(form);
+    adminNameInput_->setPlaceholderText(QStringLiteral("请输入管理员账号（默认 admin）"));
+    adminNameInput_->setMinimumHeight(38);
+    layout->addWidget(adminNameInput_);
+    layout->addSpacing(8);
+
+    addFieldLabel(layout, QStringLiteral("管理员密码"), form);
+    auto* pwdRow = new QHBoxLayout();
+    pwdRow->setSpacing(8);
+    adminPasswordInput_ = new QLineEdit(form);
+    adminPasswordInput_->setPlaceholderText(QStringLiteral("请输入管理员密码"));
+    adminPasswordInput_->setEchoMode(QLineEdit::Password);
+    adminPasswordInput_->setMinimumHeight(38);
+    adminEyeBtn_ = createPasswordEye(adminPasswordInput_);
+    pwdRow->addWidget(adminPasswordInput_, 1);
+    pwdRow->addWidget(adminEyeBtn_);
+    layout->addLayout(pwdRow);
+
+    adminErrorLabel_ = makeErrorLabel(form);
+    layout->addWidget(adminErrorLabel_);
+    layout->addSpacing(10);
+
+    adminLoginBtn_ = new QPushButton(QStringLiteral("🛡 验证并进入管理员模式"), form);
+    adminLoginBtn_->setMinimumHeight(44);
+    adminLoginBtn_->setCursor(Qt::PointingHandCursor);
+    adminLoginBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:#7C3AED; color:#FFFFFF; border:none; border-radius:10px;"
+        "font-size:13.5px; font-weight:700; }"
+        "QPushButton:hover { background:#6D28D9; }"
+        "QPushButton:pressed { background:#5B21B6; }"));
+    layout->addWidget(adminLoginBtn_);
+    layout->addSpacing(8);
+
+    auto* webAdminBtn = new QPushButton(QStringLiteral("🌐 在浏览器打开独立 Web 管理后台 (/admin)"), form);
+    webAdminBtn->setProperty("role", QStringLiteral("secondary"));
+    webAdminBtn->setCursor(Qt::PointingHandCursor);
+    webAdminBtn->setMinimumHeight(34);
+    connect(webAdminBtn, &QPushButton::clicked, this, [this]() {
+        QString url;
+        if (session_ != nullptr && session_->isRemoteBacked() && session_->remoteStore() != nullptr) {
+            url = session_->remoteStore()->config().baseUrl;
+        } else {
+            QString err;
+            if (!LocalBackend::ensureRunning(&url, &err)) {
+                QMessageBox::warning(this, QStringLiteral("无法启动本地后端"), err);
+                return;
+            }
+            if (session_ != nullptr) {
+                session_->connectLocalBackend();
+                refresh();
+            }
+        }
+        while (url.endsWith(QLatin1Char('/'))) url.chop(1);
+        QDesktopServices::openUrl(QUrl(url + QStringLiteral("/admin")));
+    });
+    layout->addWidget(webAdminBtn);
+
+    connect(adminNameInput_, &QLineEdit::returnPressed, this, [this]() {
+        if (adminPasswordInput_->text().isEmpty()) {
+            adminPasswordInput_->setFocus();
+        } else {
+            doAdminLogin();
+        }
+    });
+    connect(adminPasswordInput_, &QLineEdit::returnPressed, this, &AuthPage::doAdminLogin);
+    connect(adminLoginBtn_, &QPushButton::clicked, this, &AuthPage::doAdminLogin);
+    return form;
+}
+
 QPushButton* AuthPage::createPasswordEye(QLineEdit* passwordInput) {
     auto* eye = new QPushButton(QStringLiteral("显示"));
     eye->setProperty("role", QStringLiteral("secondary"));
@@ -507,22 +577,28 @@ QPushButton* AuthPage::createPasswordEye(QLineEdit* passwordInput) {
 // ---------------------------------------------------------------------------
 void AuthPage::switchTab(int index) {
     if (forms_ == nullptr) return;
-    const int clamped = qBound(0, index, 1);
+    const int clamped = qBound(0, index, 2);
     motion::switchStack(forms_, clamped, motion::Axis::Horizontal);
     loginTabBtn_->setChecked(clamped == 0);
     registerTabBtn_->setChecked(clamped == 1);
+    if (adminTabBtn_ != nullptr) adminTabBtn_->setChecked(clamped == 2);
     clearLoginError();
     clearRegisterError();
+    clearAdminError();
     if (clamped == 0) {
         loginTabBtn_->setFocus();
-    } else {
+    } else if (clamped == 1) {
         registerNameInput_->setFocus();
+    } else if (adminNameInput_ != nullptr) {
+        adminNameInput_->setFocus();
     }
 }
 
 void AuthPage::showLoginTab() { switchTab(0); }
 
 void AuthPage::showRegisterTab() { switchTab(1); }
+
+void AuthPage::showAdminTab() { switchTab(2); }
 
 void AuthPage::setSkipText(const QString& text) {
     if (skipBtn_ == nullptr) return;
@@ -549,8 +625,10 @@ void AuthPage::refresh() {
     if (loginPasswordInput_ != nullptr) loginPasswordInput_->clear();
     if (registerPasswordInput_ != nullptr) registerPasswordInput_->clear();
     if (registerConfirmInput_ != nullptr) registerConfirmInput_->clear();
+    if (adminPasswordInput_ != nullptr) adminPasswordInput_->clear();
     clearLoginError();
     clearRegisterError();
+    clearAdminError();
     updateIdentityBanner();
 
     if (remoteNote_ != nullptr) {
@@ -558,11 +636,11 @@ void AuthPage::refresh() {
         remoteNote_->setVisible(true);
         if (remote && session_->remoteStore() != nullptr) {
             remoteNote_->setText(
-                QStringLiteral("在线后端：%1 · 管理员账号 admin / admin123456 · 演示账号 xiaoyu / demo1234")
+                QStringLiteral("🌐 互通平台在线：%1（用户端演示：xiaoyu / demo1234）")
                     .arg(session_->remoteStore()->config().baseUrl));
         } else {
             remoteNote_->setText(
-                QStringLiteral("演示账号：xiaoyu / demo1234 · 管理员模式：直接输入 admin / admin123456（将自动启动本地后端）"));
+                QStringLiteral("当前本地模式（演示：xiaoyu / demo1234；管理员入口验证时将自动拉起本地后端）"));
         }
     }
 }
@@ -611,7 +689,8 @@ void AuthPage::updateRegisterHint(const QString& text) {
 
 void AuthPage::clearFieldStyles() {
     for (QLineEdit* field : {loginNameInput_, loginPasswordInput_, registerNameInput_,
-                             registerPasswordInput_, registerConfirmInput_}) {
+                             registerPasswordInput_, registerConfirmInput_,
+                             adminNameInput_, adminPasswordInput_}) {
         if (field != nullptr) field->setStyleSheet(QString());
     }
 }
@@ -654,6 +733,25 @@ void AuthPage::clearRegisterError() {
     }
 }
 
+void AuthPage::showAdminError(const QString& text, QLineEdit* field) {
+    if (adminErrorLabel_ != nullptr) {
+        adminErrorLabel_->setText(text);
+        adminErrorLabel_->show();
+    }
+    if (field != nullptr) {
+        field->setStyleSheet(kFieldErrorStyle);
+        field->setFocus();
+        field->selectAll();
+    }
+}
+
+void AuthPage::clearAdminError() {
+    if (adminErrorLabel_ != nullptr) {
+        adminErrorLabel_->clear();
+        adminErrorLabel_->hide();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 提交
 // ---------------------------------------------------------------------------
@@ -693,7 +791,56 @@ void AuthPage::doLogin() {
         session_->forgetUserName();
     }
     updateIdentityBanner();
-    emit authenticated();
+    if (session_->isAdmin()) {
+        emit adminAuthenticated();
+    } else {
+        emit authenticated();
+    }
+}
+
+void AuthPage::doAdminLogin() {
+    if (session_ == nullptr) return;
+    const QString name = adminNameInput_->text().trimmed();
+    const QString password = adminPasswordInput_->text();
+    clearFieldStyles();
+    clearAdminError();
+
+    if (name.isEmpty()) {
+        showAdminError(QStringLiteral("请输入管理员账号"), adminNameInput_);
+        return;
+    }
+    if (password.isEmpty()) {
+        showAdminError(QStringLiteral("请输入管理员密码"), adminPasswordInput_);
+        return;
+    }
+
+    // 管理员认证优先保证后端服务在线
+    if (!session_->isRemoteBacked()) {
+        QString bootErr;
+        session_->connectLocalBackend(&bootErr);
+    }
+
+    QString error;
+    int remaining = 0;
+    if (!session_->login(name, password, &error, &remaining)) {
+        showAdminError(error, adminPasswordInput_);
+        adminPasswordInput_->clear();
+        adminPasswordInput_->setFocus();
+        return;
+    }
+
+    if (!session_->isAdmin()) {
+        session_->logout();
+        showAdminError(
+            QStringLiteral("「%1」不是管理员账号，无权进入管理后台；请切换至「👤 用户登录」。").arg(name),
+            adminNameInput_);
+        adminPasswordInput_->clear();
+        return;
+    }
+
+    adminPasswordInput_->clear();
+    updateIdentityBanner();
+    emit adminAuthenticated();
 }
 
 void AuthPage::doRegister() {

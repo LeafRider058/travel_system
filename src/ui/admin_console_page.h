@@ -45,11 +45,13 @@ public:
     // 刷新权限门禁与全部管理数据（进入页面或登录身份变化时调用）
     void refreshAll();
     void switchSubTab(int index);
+    void openWebAdmin();
 
 signals:
     void loginRequested();
     void diariesChanged();
     void usersChanged();
+    void subTabChanged(int index);
 
 private:
     QWidget* createGuardView();

@@ -31,7 +31,11 @@ namespace travel::ui {
 
 UnifiedAppWindow::UnifiedAppWindow(QWidget* parent) : QMainWindow(parent) {
     setupUi();
-    switchToPage(0);
+    if (adminModeActive_) {
+        setAdminWorkspaceMode(true);
+    } else {
+        switchToPage(0);
+    }
     // switchToPage 会把顶层切到主界面（页面切换意味着"已经在应用里"），
     // 但启动时若仍未登录，必须把独立登录页重新压回最前，否则启动门形同虚设。
     if (rootStack_ != nullptr && (session_ == nullptr || !session_->isLoggedIn())) {
@@ -102,13 +106,45 @@ void UnifiedAppWindow::setupUi() {
     layout->addWidget(createSidebar());
     ts::startupMark("setupUi: 侧栏就绪");
 
-    stack_ = new QStackedWidget(body);
+    // 右侧主内容区：上方为管理员预览用户端时的专属返回条（普通用户完全不可见），下方为页面堆栈
+    auto* rightHost = new QWidget(body);
+    auto* rightLayout = new QVBoxLayout(rightHost);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(0);
+
+    adminPreviewBanner_ = new QFrame(rightHost);
+    adminPreviewBanner_->setObjectName(QStringLiteral("AdminPreviewBanner"));
+    adminPreviewBanner_->setStyleSheet(QStringLiteral(
+        "QFrame#AdminPreviewBanner { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+        "stop:0 #4C1D95, stop:1 #6D28D9); border-bottom: 1px solid #7C3AED; }"));
+    adminPreviewBanner_->setFixedHeight(40);
+    adminPreviewBanner_->setVisible(false);
+    auto* bannerRow = new QHBoxLayout(adminPreviewBanner_);
+    bannerRow->setContentsMargins(18, 0, 18, 0);
+    bannerRow->setSpacing(10);
+    adminPreviewLabel_ = new QLabel(
+        QStringLiteral("🛡 当前正以管理员身份预览用户端视图（前台改动将实时同步）"), adminPreviewBanner_);
+    adminPreviewLabel_->setStyleSheet(QStringLiteral(
+        "color:#F5F3FF; font-size:12.5px; font-weight:700; background:transparent; border:none;"));
+    auto* backAdminBtn = new QPushButton(QStringLiteral("🛡 返回管理员控制台 →"), adminPreviewBanner_);
+    backAdminBtn->setCursor(Qt::PointingHandCursor);
+    backAdminBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:#FFFFFF; color:#5B21B6; border:none; border-radius:7px;"
+        "padding:4px 12px; font-size:12px; font-weight:800; }"
+        "QPushButton:hover { background:#EDE9FE; }"));
+    connect(backAdminBtn, &QPushButton::clicked, this, [this]() { setAdminWorkspaceMode(true); });
+    bannerRow->addWidget(adminPreviewLabel_);
+    bannerRow->addStretch(1);
+    bannerRow->addWidget(backAdminBtn);
+    rightLayout->addWidget(adminPreviewBanner_);
+
+    stack_ = new QStackedWidget(rightHost);
     stack_->setStyleSheet(QStringLiteral("QStackedWidget { background-color: %1; }")
                               .arg(QString::fromUtf8(bg::kCanvas)));
+    rightLayout->addWidget(stack_, 1);
 
     // 页面按需创建：启动只建用户一定能看到的两页
-    // （首页概览 + 提供 UserSession 的推荐页），其余四页等切过去再补建。
-    // 实测后四页合计占启动路径约 500 ms，而第一屏完全看不到它们。
+    // （首页概览 + 提供 UserSession 的推荐页），其余页等切过去再补建。
     createPage(0);
     createPage(1);
     ts::startupMark("setupUi: 首屏页面就绪");
@@ -117,32 +153,42 @@ void UnifiedAppWindow::setupUi() {
     session_ = (recommendPage_ != nullptr) ? recommendPage_->userSession() : nullptr;
 
     if (session_ != nullptr) {
-        // 账号变化刷新侧栏账号卡；改头像走 profileChanged（不动账号表）
+        // 账号变化刷新侧栏账号卡与工作区隔离；改头像走 profileChanged（不动账号表）
         connect(session_, &UserSession::currentUserChanged, this,
                 [this](int) { refreshAccountCard(); });
         connect(session_, &UserSession::usersChanged, this, [this]() { refreshAccountCard(); });
         connect(session_, &UserSession::profileChanged, this, [this]() { refreshAccountCard(); });
     }
 
-    // 独立登录页：账号页的「去登录」、个人中心的未登录引导都切到这里
+    // 独立登录页：用户登录 / 注册账号 / 管理员入口三分流
     authPage_ = new AuthPage(session_, rootStack_);
     authPage_->setSkipText(QStringLiteral("先逛逛（游客身份）"));
     connect(authPage_, &AuthPage::authenticated, this, [this]() {
+        setAdminWorkspaceMode(false);
+        switchToPage(0);
         refreshAccountCard();
         enterApp();
     });
-    connect(authPage_, &AuthPage::skipRequested, this, [this]() { enterApp(); });
-    // 推荐页 / AI 对话页之间的跨模块联动 connect 已随页面创建一并接好，
-    // 见 createPage()——这两页是懒创建的，信号连接不能留在 setupUi 里，
-    // 否则会对着空指针 connect（Qt 会静默失败，表现为「点了没反应」）。
+    connect(authPage_, &AuthPage::adminAuthenticated, this, [this]() {
+        setAdminWorkspaceMode(true);
+        refreshAccountCard();
+        enterApp();
+    });
+    connect(authPage_, &AuthPage::skipRequested, this, [this]() {
+        setAdminWorkspaceMode(false);
+        enterApp();
+    });
 
-    layout->addWidget(stack_, 1);
+    layout->addWidget(rightHost, 1);
 
     // 顺序决定索引：0 = 登录页，1 = 主界面
     rootStack_->addWidget(authPage_);
     rootStack_->addWidget(body);
 
     setCentralWidget(root);
+    if (session_ != nullptr && session_->isLoggedIn() && session_->isAdmin()) {
+        setAdminWorkspaceMode(true);
+    }
     refreshAccountCard();
 
     // 启动门：真正未登录时先看到登录页（--login 会在 main 里把界面切进主区）
@@ -274,6 +320,8 @@ void UnifiedAppWindow::createPage(int index) {
                 connect(adminPage_, &AdminConsolePage::usersChanged, this, [this]() {
                     if (communityPage_ != nullptr) communityPage_->refreshAll();
                 });
+                connect(adminPage_, &AdminConsolePage::subTabChanged, this,
+                        [this](int idx) { updateAdminNavSelection(idx); });
             }
             break;
 
@@ -377,13 +425,13 @@ QWidget* UnifiedAppWindow::createSidebar() {
 
     auto* brandTextCol = new QVBoxLayout();
     brandTextCol->setSpacing(1);
-    auto* brandTitle = new QLabel(QStringLiteral("智游 · TravelAI"), navHost);
-    brandTitle->setStyleSheet(QStringLiteral("color:#FFFFFF; font-size:18px; font-weight:800;"
-                                             "background:transparent;"));
-    auto* brandSub = new QLabel(QStringLiteral("全流程智能出行平台"), navHost);
-    brandSub->setStyleSheet(QStringLiteral("color:#7E93AE; font-size:11px; background:transparent;"));
-    brandTextCol->addWidget(brandTitle);
-    brandTextCol->addWidget(brandSub);
+    brandTitleLbl_ = new QLabel(QStringLiteral("智游 · TravelAI"), navHost);
+    brandTitleLbl_->setStyleSheet(QStringLiteral("color:#FFFFFF; font-size:18px; font-weight:800;"
+                                                 "background:transparent;"));
+    brandSubLbl_ = new QLabel(QStringLiteral("用户端 · 智能出行平台"), navHost);
+    brandSubLbl_->setStyleSheet(QStringLiteral("color:#7E93AE; font-size:11px; background:transparent;"));
+    brandTextCol->addWidget(brandTitleLbl_);
+    brandTextCol->addWidget(brandSubLbl_);
     brandRow->addLayout(brandTextCol);
     brandRow->addStretch();
     vbox2->addLayout(brandRow);
@@ -396,54 +444,162 @@ QWidget* UnifiedAppWindow::createSidebar() {
     vbox2->addWidget(sep);
     vbox2->addSpacing(6);
 
-    auto* sectionLabel = new QLabel(QStringLiteral("核心模块"), navHost);
-    sectionLabel->setStyleSheet(QStringLiteral("color:#677C99; font-size:10.5px; font-weight:700;"
-                                               "padding-left: 6px; background: transparent;"));
-    vbox2->addWidget(sectionLabel);
+    // 侧栏导航双堆栈：0 = 纯净用户端菜单，1 = 独立管理员端菜单（双端彻底隔离，互不混杂）
+    sidebarNavStack_ = new QStackedWidget(navHost);
+    sidebarNavStack_->setStyleSheet(QStringLiteral("QStackedWidget { background: transparent; }"));
+
+    // ---- Deck 0：纯净用户端导航 ----
+    auto* userNavPane = new QWidget(sidebarNavStack_);
+    userNavPane->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* userNavCol = new QVBoxLayout(userNavPane);
+    userNavCol->setContentsMargins(0, 0, 0, 0);
+    userNavCol->setSpacing(5);
+
+    auto* userSectionLabel = new QLabel(QStringLiteral("用户端 · 核心功能"), userNavPane);
+    userSectionLabel->setStyleSheet(QStringLiteral("color:#677C99; font-size:10.5px; font-weight:700;"
+                                                   "padding-left: 6px; background: transparent;"));
+    userNavCol->addWidget(userSectionLabel);
 
     struct NavItem {
         QString label;
         QString tip;
         NavIconKind icon;
     };
-    const QList<NavItem> items = {
+    const QList<NavItem> userItems = {
         {QStringLiteral("  首页概览"), QStringLiteral("快速了解全流程功能并一键直达热门实景景点"), NavIconKind::Home},
         {QStringLiteral("  景点推荐与检索"), QStringLiteral("旅游前：459 景点 Top-K 推荐、多关键字查询、周边设施"), NavIconKind::Discover},
         {QStringLiteral("  实景地图与导航"), QStringLiteral("旅游中：高德平面/卫星实景、GCJ-02 精准定位与智能寻路"), NavIconKind::RouteMap},
         {QStringLiteral("  旅游日记与 AIGC"), QStringLiteral("旅游后：真实游记与评价社区、无损压缩、大模型 AI 动画"), NavIconKind::DiaryAi},
         {QStringLiteral("  AI 智游对话"), QStringLiteral("兼容 Gemini / Claude / GPT / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 文心 / 本地 Ollama"), NavIconKind::AiChat},
         {QStringLiteral("  个人中心"), QStringLiteral("账号资料、兴趣画像、收藏足迹与本机设置"), NavIconKind::User},
-        {QStringLiteral("  旅友广场"), QStringLiteral("全平台真实用户互通：浏览旅友主页、互相关注、站内私信与多机服务器切换"), NavIconKind::Community},
-        {QStringLiteral("  管理后台"), QStringLiteral("管理员专属：读取用户数据、封禁/禁言账号、封禁删除评论、配置违禁词库"), NavIconKind::AdminShield}
+        {QStringLiteral("  旅友广场"), QStringLiteral("全平台真实用户互通：浏览旅友主页、互相关注、站内私信与多机服务器切换"), NavIconKind::Community}
     };
 
     navButtons_.clear();
-    for (int i = 0; i < items.size(); ++i) {
-        auto* btn = new QPushButton(items[i].label, navHost);
-        btn->setIcon(makeNavIcon(items[i].icon));
+    for (int i = 0; i < userItems.size(); ++i) {
+        auto* btn = new QPushButton(userItems[i].label, userNavPane);
+        btn->setIcon(makeNavIcon(userItems[i].icon));
         btn->setIconSize(QSize(20, 20));
         btn->setProperty("nav", true);
         btn->setProperty("active", false);
         btn->setCursor(Qt::PointingHandCursor);
         btn->setMinimumHeight(40);
-        btn->setToolTip(items[i].tip);
-        if (i == 7) {
-            // 仅在管理员登录后可见
-            btn->setVisible(false);
-        }
+        btn->setToolTip(userItems[i].tip);
         connect(btn, &QPushButton::clicked, this, [this, i]() { switchToPage(i); });
-        vbox2->addWidget(btn);
+        userNavCol->addWidget(btn);
         navButtons_.append(btn);
     }
+    userNavCol->addStretch(1);
+
     // 选中高亮是一块独立的底板，切页时 260ms 滑到目标按钮下方
-    navIndicator_ = new motion::SlidingIndicator(navHost);
+    navIndicator_ = new motion::SlidingIndicator(userNavPane);
     {
         QList<QWidget*> targets;
         for (QPushButton* b : navButtons_) targets.append(b);
         navIndicator_->setTargets(targets);
     }
 
-    vbox2->addStretch(1);
+    // ---- Deck 1：专属管理员端导航 ----
+    auto* adminNavPane = new QWidget(sidebarNavStack_);
+    adminNavPane->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* adminNavCol = new QVBoxLayout(adminNavPane);
+    adminNavCol->setContentsMargins(0, 0, 0, 0);
+    adminNavCol->setSpacing(6);
+
+    auto* adminModeBadge = new QLabel(QStringLiteral("🛡 管理员工作台 · ADMIN"), adminNavPane);
+    adminModeBadge->setStyleSheet(QStringLiteral(
+        "background:rgba(124,58,237,0.28); color:#DDD6FE; border:1px solid rgba(167,139,250,0.45);"
+        "border-radius:8px; padding:6px 10px; font-size:11.5px; font-weight:800;"));
+    adminNavCol->addWidget(adminModeBadge);
+    adminNavCol->addSpacing(4);
+
+    auto* adminSec = new QLabel(QStringLiteral("全站治理模块"), adminNavPane);
+    adminSec->setStyleSheet(QStringLiteral("color:#8B9EC0; font-size:10.5px; font-weight:700;"
+                                           "padding-left:6px; background:transparent;"));
+    adminNavCol->addWidget(adminSec);
+
+    const QStringList adminTabTitles = {
+        QStringLiteral("  👥 用户数据与封禁"),
+        QStringLiteral("  💬 评论审核与删除"),
+        QStringLiteral("  🚫 评论区违禁词"),
+        QStringLiteral("  📜 操作审计日志"),
+    };
+    const QString adminBtnQss = QStringLiteral(
+        "QPushButton { background:transparent; color:#C4D2E8; text-align:left; padding:10px 12px;"
+        "border-radius:10px; font-size:13px; font-weight:600; border:1px solid transparent; }"
+        "QPushButton:hover { background:rgba(124,58,237,0.18); color:#FFFFFF; }"
+        "QPushButton[active=\"true\"] { background:rgba(124,58,237,0.42); color:#FFFFFF;"
+        "border-color:rgba(167,139,250,0.55); font-weight:800; }");
+
+    adminNavButtons_.clear();
+    for (int k = 0; k < adminTabTitles.size(); ++k) {
+        auto* abtn = new QPushButton(adminTabTitles[k], adminNavPane);
+        abtn->setCursor(Qt::PointingHandCursor);
+        abtn->setMinimumHeight(40);
+        abtn->setStyleSheet(adminBtnQss);
+        abtn->setProperty("active", k == 0);
+        connect(abtn, &QPushButton::clicked, this, [this, k]() {
+            if (!adminModeActive_) {
+                setAdminWorkspaceMode(true);
+            }
+            if (adminPage_ != nullptr) adminPage_->switchSubTab(k);
+            updateAdminNavSelection(k);
+        });
+        adminNavCol->addWidget(abtn);
+        adminNavButtons_.append(abtn);
+    }
+
+    adminNavCol->addSpacing(10);
+    auto* adminSep = new QFrame(adminNavPane);
+    adminSep->setFrameShape(QFrame::HLine);
+    adminSep->setStyleSheet(QStringLiteral("background-color:rgba(255,255,255,0.10); max-height:1px; border:none;"));
+    adminNavCol->addWidget(adminSep);
+    adminNavCol->addSpacing(6);
+
+    auto* toolSec = new QLabel(QStringLiteral("模式与切换"), adminNavPane);
+    toolSec->setStyleSheet(QStringLiteral("color:#8B9EC0; font-size:10.5px; font-weight:700;"
+                                          "padding-left:6px; background:transparent;"));
+    adminNavCol->addWidget(toolSec);
+
+    auto makeAdminUtilBtn = [adminNavPane](const QString& text, const QString& colorHex) {
+        auto* b = new QPushButton(text, adminNavPane);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setMinimumHeight(36);
+        b->setStyleSheet(QStringLiteral(
+            "QPushButton { background:rgba(255,255,255,0.06); color:%1; text-align:left;"
+            "padding:7px 12px; border-radius:9px; font-size:12.5px; font-weight:700;"
+            "border:1px solid rgba(255,255,255,0.09); }"
+            "QPushButton:hover { background:rgba(255,255,255,0.14); color:#FFFFFF; }")
+                             .arg(colorHex));
+        return b;
+    };
+
+    auto* previewUserBtn = makeAdminUtilBtn(QStringLiteral("  👁 预览用户端视图"), QStringLiteral("#93C5FD"));
+    connect(previewUserBtn, &QPushButton::clicked, this, [this]() {
+        setAdminWorkspaceMode(false);
+        switchToPage(0);
+    });
+    auto* openWebBtn = makeAdminUtilBtn(QStringLiteral("  🌐 打开 Web 管理后台"), QStringLiteral("#C4B5FD"));
+    connect(openWebBtn, &QPushButton::clicked, this, [this]() {
+        ensurePage(7);
+        if (adminPage_ != nullptr) adminPage_->openWebAdmin();
+    });
+    auto* exitAdminBtn = makeAdminUtilBtn(QStringLiteral("  🚪 退出管理员模式"), QStringLiteral("#FCA5A5"));
+    connect(exitAdminBtn, &QPushButton::clicked, this, [this]() {
+        if (session_ != nullptr) session_->logout();
+        setAdminWorkspaceMode(false);
+        showAuthPage();
+    });
+
+    adminNavCol->addWidget(previewUserBtn);
+    adminNavCol->addWidget(openWebBtn);
+    adminNavCol->addWidget(exitAdminBtn);
+    adminNavCol->addStretch(1);
+
+    sidebarNavStack_->addWidget(userNavPane);
+    sidebarNavStack_->addWidget(adminNavPane);
+    vbox2->addWidget(sidebarNavStack_, 1);
+
     scroll->setWidget(navHost);
     vbox->addWidget(scroll, 1);
 
@@ -488,7 +644,7 @@ QWidget* UnifiedAppWindow::createAccountCard() {
     card->setMinimumHeight(56);
     card->setMaximumHeight(56);
     card->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    card->setToolTip(QStringLiteral("打开个人中心：查看资料、兴趣画像、收藏足迹与用户管理"));
+    card->setToolTip(QStringLiteral("打开个人中心：查看资料、兴趣画像、收藏足迹与系统设置"));
     card->setStyleSheet(QStringLiteral(
         "QPushButton#SidebarAccountCard { background: rgba(255,255,255,0.055);"
         "border: 1px solid rgba(255,255,255,0.075); border-radius: 12px; text-align:left; padding:0; }"
@@ -567,6 +723,62 @@ void UnifiedAppWindow::showRegisterTab() {
     authPage_->showRegisterTab();
 }
 
+void UnifiedAppWindow::showAdminAuthTab() {
+    if (authPage_ == nullptr || rootStack_ == nullptr) return;
+    rootStack_->setCurrentIndex(0);
+    authPage_->refresh();
+    authPage_->showAdminTab();
+}
+
+void UnifiedAppWindow::setAdminWorkspaceMode(bool adminMode) {
+    const bool allowed = (session_ != nullptr && session_->isLoggedIn() && session_->isAdmin());
+    const bool nextMode = adminMode && allowed;
+    const bool changed = (nextMode != adminModeActive_);
+    adminModeActive_ = nextMode;
+    updateWorkspaceChrome();
+    if (adminModeActive_) {
+        ensurePage(7);
+        if (adminPage_ != nullptr && (changed || stack_ == nullptr || stack_->currentIndex() != 7)) {
+            adminPage_->refreshAll();
+        }
+        if (rootStack_ != nullptr) motion::switchStack(rootStack_, 1, motion::Axis::Fade);
+        if (stack_ != nullptr && stack_->currentIndex() != 7) {
+            motion::switchStack(stack_, 7, motion::Axis::Vertical);
+            if (adminPage_ != nullptr) adminPage_->switchSubTab(0);
+            updateAdminNavSelection(0);
+        }
+    } else if (stack_ != nullptr && stack_->currentIndex() == 7) {
+        switchToPage(0);
+    }
+}
+
+void UnifiedAppWindow::updateWorkspaceChrome() {
+    const bool isAdmin = (session_ != nullptr && session_->isLoggedIn() && session_->isAdmin());
+    if (sidebarNavStack_ != nullptr) {
+        sidebarNavStack_->setCurrentIndex(adminModeActive_ ? 1 : 0);
+    }
+    if (brandTitleLbl_ != nullptr) {
+        brandTitleLbl_->setText(adminModeActive_ ? QStringLiteral("智游 · Admin")
+                                                 : QStringLiteral("智游 · TravelAI"));
+    }
+    if (brandSubLbl_ != nullptr) {
+        brandSubLbl_->setText(adminModeActive_ ? QStringLiteral("管理员端 · 数据治理控制台")
+                                               : QStringLiteral("用户端 · 智能出行平台"));
+    }
+    setWindowTitle(adminModeActive_
+                       ? QStringLiteral("智游 · 管理员控制台 (Admin Mode)")
+                       : QStringLiteral("智游 · 个性化旅游系统 (用户端)"));
+    if (adminPreviewBanner_ != nullptr) {
+        adminPreviewBanner_->setVisible(isAdmin && !adminModeActive_);
+        if (isAdmin && adminPreviewLabel_ != nullptr) {
+            const ts::UserRecord* me = session_->currentUser();
+            const QString who = me ? QString::fromStdString(me->name) : QStringLiteral("admin");
+            adminPreviewLabel_->setText(
+                QStringLiteral("🛡 当前正以管理员（%1）身份预览用户端视图 · 前台改动与后台实时同步").arg(who));
+        }
+    }
+}
+
 bool UnifiedAppWindow::enterApp() {
     if (rootStack_ == nullptr) return false;
     motion::switchStack(rootStack_, 1, motion::Axis::Fade);
@@ -604,13 +816,14 @@ void UnifiedAppWindow::refreshAccountCard() {
             "color:#7E93AE; font-size:10.5px; border:none; background:transparent;"));
     }
 
-    // 侧栏「管理后台」入口仅对管理员可见；退出管理员后自动离开管理页
-    if (navButtons_.size() > 7 && navButtons_[7] != nullptr) {
-        navButtons_[7]->setVisible(isAdmin);
+    // 退出管理员身份或切换普通用户时，自动退出管理员工作区
+    if (!isAdmin && adminModeActive_) {
+        adminModeActive_ = false;
     }
     if (!isAdmin && stack_ != nullptr && stack_->currentIndex() == 7) {
         switchToPage(0);
     }
+    updateWorkspaceChrome();
 }
 
 QWidget* UnifiedAppWindow::createMetricCard(const QString& value,
@@ -972,14 +1185,20 @@ QWidget* UnifiedAppWindow::createHomePage() {
 
 void UnifiedAppWindow::switchToPage(int index) {
     if (!stack_ || index < 0 || index >= kPageCount) return;
+    if (index == 7) {
+        setAdminWorkspaceMode(true);
+        return;
+    }
+    if (adminModeActive_) {
+        adminModeActive_ = false;
+        updateWorkspaceChrome();
+    }
     // 页面是懒创建的：切过去之前先把它（以及排在它前面、还没建出来的页）补上
     ensurePage(index);
     if (index == 3 && diaryPage_ != nullptr) {
         diaryPage_->reloadDiaries();
     } else if (index == 6 && communityPage_ != nullptr) {
         communityPage_->refreshAll();
-    } else if (index == 7 && adminPage_ != nullptr) {
-        adminPage_->refreshAll();
     }
     // 任何页面切换都意味着「在主界面里」，顺手把启动门收起来
     if (rootStack_ != nullptr) motion::switchStack(rootStack_, 1, motion::Axis::Fade);
@@ -994,11 +1213,12 @@ void UnifiedAppWindow::showSettingsPage() {
 }
 
 void UnifiedAppWindow::showCommunityPage() {
+    setAdminWorkspaceMode(false);
     switchToPage(6);
 }
 
 void UnifiedAppWindow::showAdminPage() {
-    switchToPage(7);
+    setAdminWorkspaceMode(true);
 }
 
 void UnifiedAppWindow::updateNavSelection(int index) {
@@ -1007,7 +1227,17 @@ void UnifiedAppWindow::updateNavSelection(int index) {
         navButtons_[i]->style()->unpolish(navButtons_[i]);
         navButtons_[i]->style()->polish(navButtons_[i]);
     }
-    if (navIndicator_ != nullptr) navIndicator_->setCurrent(index, true);
+    if (navIndicator_ != nullptr && index >= 0 && index < navButtons_.size()) {
+        navIndicator_->setCurrent(index, true);
+    }
+}
+
+void UnifiedAppWindow::updateAdminNavSelection(int subTab) {
+    for (int i = 0; i < adminNavButtons_.size(); ++i) {
+        adminNavButtons_[i]->setProperty("active", i == subTab);
+        adminNavButtons_[i]->style()->unpolish(adminNavButtons_[i]);
+        adminNavButtons_[i]->style()->polish(adminNavButtons_[i]);
+    }
 }
 
 }  // namespace travel::ui

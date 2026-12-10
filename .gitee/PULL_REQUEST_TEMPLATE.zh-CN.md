@@ -1,29 +1,29 @@
 ### 相关的Issue
 
-实现管理员删除/屏蔽评论时的全端实时刷新，并将系统升级为在线优先的多端互通用户平台（桌面端 + Web 社区 + 局域网多机互联）。
+彻底重构并分离用户端与管理员端的登录入口、桌面端工作台与 Web 端边界，解决双端界面混杂问题。
 
 ### 原因（目的、解决的问题等）
 
-1. 让管理员删除/屏蔽/恢复评论以及其他用户的评论互动能够在桌面端与 Web 端自动实时刷新；
-2. 打破本地单机 CSV/TDAT 孤岛，使所有用户的账号、画像、游记、评论、关注与私信统一沉淀在共享平台后端，真正实现多用户互通与管理员实时读取治理。
+1. 让普通用户从登录到使用全程处于纯粹、无后台干扰的 **用户端（`智游 · TravelAI`）**；
+2. 让管理员通过专属认证入口直达专注的 **管理员工作台（`智游 · Admin`）**，不再与用户端侧栏和旧个人中心管理表混杂，同时支持带紫色顶部返回横幅的「预览用户端视图」一键切换。
 
 ### 描述（做了什么，变更了什么）
 
-1. **后端实时同步引擎与用户互通 API**（`server/schema.sql`、`server/server.py`、`config/server.json`）：
-   - 新增 `user_follows`（关注关系）与 `user_messages`（站内私信，受禁言与违禁词规则保护）表；
-   - 新增 O(1) 轻量版本号接口 `GET /api/sync/version`（`usersRev`/`diariesRev`/`commentsRev`/`bannedWordsRev`/`messagesRev`）及局域网地址发现接口 `GET /api/server-info`；
-   - 新增旅友广场 `/api/community/users`、公开主页 `/api/community/users/<uid>`、关注 `/api/users/<uid>/follow` 与私信 `/api/messages*` 接口；
-   - `config/server.json` 默认启用在线互通模式（`http://127.0.0.1:8710`，客户端启动时若未运行自动以 `0.0.0.0:8710` 静默拉起）。
-2. **独立 Web 旅友社区平台 & Web 后台实时刷新**（`server/web/community.{html,css,js}`、`server/web/index.html`、`server/web/admin.js`）：
-   - 新增 `/community` 独立 Web 社区前端（注册/登录、游记与实时评论、旅友广场、关注、实时私信、发布游记），与 Qt 客户端及 `/admin` 共用同一套真实账号；
-   - Web 社区与 Web 后台均接入 `/api/sync/version` 心跳，管理员删评/屏蔽后无需手动刷新即可实时同步。
-3. **Qt 桌面端实时评论刷新 + 原生「🌐 旅友广场」 + 服务器一键切换**（`src/ui/remote_store.{h,cpp}`、`include/ui/diary_main_window.h`、`src/ui/diary_main_window.cpp`、`src/ui/admin_console_page.{h,cpp}`、`src/ui/community_hub_page.{h,cpp}`、`src/ui/user_session.{h,cpp}`、`src/ui/auth_page.cpp`、`src/ui/unified_app_window.{h,cpp}`、`src/ui/app_icons.h`、`src/ui/main.cpp`、`CMakeLists.txt`、`启动管理员前后端.bat`）：
-   - 修复 `DiaryMainWindow::reloadDiaries()` 原地保序与滚动条保持，叠加「管理后台信号瞬时刷新 + 切页刷新 + 2.5s 异步 `/api/sync/version` 实时监听」三重保障；
-   - 新增桌面端原生 **「🌐 旅友广场」**（旅友名录检索、公开主页、互相关注、实时私信、局域网共享地址展示）与登录页/旅友广场 **「⚙ 切换服务器」**，支持多机互联；
-   - 更新文档 `docs/18_admin_console.md` 与端到端测试 `tests/test_admin_backend.py`。
+1. **登录门三分流（`src/ui/auth_page.{h,cpp}`、`src/ui/main.cpp`）**：
+   - 将登录页切换条升级为 **`👤 用户登录` / `✨ 注册账号` / `🛡 管理员入口`**（支持 `--auth=admin` 直达）；
+   - 普通用户登录表单移除 Web 管理后台链接，只保留演示账号填充与服务器切换；
+   - 新增紫色主题管理员专属认证表单，校验必须为管理员角色（普通用户尝试会被立即拒绝并引导切回用户登录），并发射独立 `adminAuthenticated()` 信号；内置「🌐 在浏览器打开独立 Web 管理后台 (`/admin`)」。
+2. **桌面端双工作台隔离（`src/ui/unified_app_window.{h,cpp}`、`src/ui/admin_console_page.{h,cpp}`）**：
+   - 侧栏重构为双层导航堆栈 `sidebarNavStack_`：用户模式只显示 7 个旅友功能（彻底去掉用户端侧栏里的管理入口）；管理员登录后自动切换为专属 **管理员工作台**（品牌头变为 `智游 · Admin`，紫色 `🛡 管理员工作台 · ADMIN` 徽章 + 4 大治理模块直达按钮 + `👁 预览用户端视图` / `🌐 打开 Web 管理后台` / `🚪 退出管理员模式`）；
+   - 新增顶部深紫色 `adminPreviewBanner_`：仅在管理员点击「预览用户端视图」时显示，提供「🛡 返回管理员控制台 →」一键回归按钮，普通用户完全不可见；
+   - 修复 `UnifiedAppWindow` 构造顺序及 `switchToPage()` 状态一致性，保证任意方式切页与启动自动登录时侧栏、标题与工作模式始终同步。
+3. **移除个人中心旧管理表 & Web 双端解耦（`src/ui/personal_center_page.cpp`、`server/web/{community,admin,index}.html`、`docs/18_admin_console.md`）**：
+   - 隐藏个人中心遗留的「用户管理」旧表，让个人中心专注于用户资料、兴趣画像、收藏足迹与本机设置；
+   - Web 旅友社区 `/community` 顶栏移除「🛡 管理后台」改为「🏠 官网」；Web 后台 `/admin` 侧栏新增「👁 用户社区」新标签页预览链接；官网 `/` 明确标注「👤 Web 用户端」与「🛡 Web 管理员端」。
 
 ### 测试用例（新增、改动、可能影响的功能）
 
-1. `tests/test_admin_backend.py` 全部 **10/10 PASS**（含 `/api/sync/version` 删评实时递增、旅友广场、关注、私信违禁词拦截与未读计数、`/community` 资源校验）。
-2. `cmake --build build --parallel` 全目标零错误零警告，`ctest` **7/7 (100% PASS)**。
-3. 桌面端 `--page=8`（旅友广场）、`--page=7`（管理后台）、登录页实景截图验收通过。
+1. `cmake --build build --parallel` 全目标零错误零警告编译通过；
+2. `ctest --test-dir build --output-on-failure` **7/7 (100% PASS)**；
+3. `tests/test_admin_backend.py` **10/10 PASS**；
+4. 实景抓取并逐张核验 6 张桌面端截图（用户登录页、管理员登录页、管理员独立工作台、纯净用户端工作台、纯净个人中心、管理员预览用户端顶部返回横幅），双端边界与视觉状态全部准确。
