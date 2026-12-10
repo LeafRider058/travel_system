@@ -43,6 +43,17 @@ void LocalTileLayer::setFacilityLabelsVisible(bool visible) {
     update();
 }
 
+void LocalTileLayer::setFacilityIconsVisible(bool visible) {
+    renderer_.setShowFacilityIcons(visible);
+    update();
+}
+
+void LocalTileLayer::setLanduseVisible(bool visible) {
+    if (landuseVisible_ == visible) return;
+    landuseVisible_ = visible;
+    update();
+}
+
 void LocalTileLayer::setLabelsVisible(bool visible) {
     if (labelsVisible_ == visible) return;
     labelsVisible_ = visible;
@@ -156,22 +167,24 @@ void LocalTileLayer::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
     renderer_.beginFrame();
 
     // 高德平面图柔和暖灰底色，与纯路网模式的灰白底板形成明显区分
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(renderer_.style().background);
-    painter->drawRect(worldRect_);
+    if (landuseVisible_) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(renderer_.style().background);
+        painter->drawRect(worldRect_);
 
-    // 第一阶段：按瓦片裁剪绘制区块底层（绿化带/公园/广场 -> 湖泊水系 -> 建筑楼房），
-    // 保证跨瓦片的湖泊与绿地多边形在接缝处严丝合缝、不重复叠色。
-    for (const LoadedTile& lt : tiles_) {
-        const QTransform tileToSceneT = tileToScene(lt.zoom, lt.tx, lt.ty);
-        const QRectF tileRectScene = tileToSceneT.mapRect(
-            QRectF(0.0, 0.0, VectorTile::kExtent, VectorTile::kExtent));
-        painter->save();
-        painter->setClipRect(tileRectScene, Qt::IntersectClip);
-        renderer_.drawLayer(painter, TileLayerId::Boundary, lt.tile, tileToSceneT);
-        renderer_.drawLayer(painter, TileLayerId::Water, lt.tile, tileToSceneT);
-        renderer_.drawLayer(painter, TileLayerId::Buildings, lt.tile, tileToSceneT);
-        painter->restore();
+        // 第一阶段：按瓦片裁剪绘制区块底层（绿化带/公园/广场 -> 湖泊水系 -> 建筑楼房），
+        // 保证跨瓦片的湖泊与绿地多边形在接缝处严丝合缝、不重复叠色。
+        for (const LoadedTile& lt : tiles_) {
+            const QTransform tileToSceneT = tileToScene(lt.zoom, lt.tx, lt.ty);
+            const QRectF tileRectScene = tileToSceneT.mapRect(
+                QRectF(0.0, 0.0, VectorTile::kExtent, VectorTile::kExtent));
+            painter->save();
+            painter->setClipRect(tileRectScene, Qt::IntersectClip);
+            renderer_.drawLayer(painter, TileLayerId::Boundary, lt.tile, tileToSceneT);
+            renderer_.drawLayer(painter, TileLayerId::Water, lt.tile, tileToSceneT);
+            renderer_.drawLayer(painter, TileLayerId::Buildings, lt.tile, tileToSceneT);
+            painter->restore();
+        }
     }
 
     // 第二阶段：道路与注记叠加在区块与建筑之上，不被瓦片边界裁断文字

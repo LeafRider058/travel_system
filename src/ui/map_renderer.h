@@ -47,6 +47,10 @@ public:
     void setShowFacilityLabels(bool on) { showFacilityLabels_ = on; }
     bool showFacilityLabels() const { return showFacilityLabels_; }
 
+    // 是否在矢量瓦片中绘制「服务设施」矢量图标徽章（高德平面图开启，纯路网可关闭以区分）
+    void setShowFacilityIcons(bool on) { showFacilityIcons_ = on; }
+    bool showFacilityIcons() const { return showFacilityIcons_; }
+
 
     // 道路着色回调：入参为该要素（props 里有 eid / cls），返回填充色；为空则用样式默认色
     void setRoadColorFn(std::function<QColor(const TileFeature&)> fn) { roadColorFn_ = std::move(fn); }
@@ -69,6 +73,7 @@ private:
     void drawRoads(QPainter* painter, const VectorTile& tile, const QTransform& t) const;
     void drawBuildings(QPainter* painter, const VectorTile& tile, const QTransform& t) const;
     void drawLabels(QPainter* painter, const VectorTile& tile, const QTransform& t) const;
+    void drawVectorIconBadge(QPainter* painter, const QPointF& center, int iconCode, double radiusPx) const;
     bool tryPlaceLabel(const QRectF& rect) const;
 
     MapStyle style_;
@@ -76,6 +81,7 @@ private:
     std::function<QColor(const TileFeature&)> roadColorFn_;
     double viewScale_ = 1.0;
     bool showFacilityLabels_ = false;
+    bool showFacilityIcons_ = true;
     mutable int laidOutLabels_ = 0;
 };
 

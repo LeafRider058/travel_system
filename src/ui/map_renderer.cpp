@@ -214,12 +214,151 @@ void MapRenderer::drawBuildings(QPainter* painter, const VectorTile& tile, const
     painter->restore();
 }
 
+void MapRenderer::drawVectorIconBadge(QPainter* painter,
+                                      const QPointF& center,
+                                      int iconCode,
+                                      double radiusPx) const {
+    if (iconCode <= 0) return;
+    QColor bg(2, 132, 199);
+    switch (iconCode) {
+        case 1: bg = QColor(249, 115, 22); break;   // Attraction
+        case 2: bg = QColor(37, 99, 235); break;    // Teaching
+        case 3: bg = QColor(29, 78, 216); break;    // Library
+        case 4: bg = QColor(14, 165, 233); break;   // Building
+        case 10: bg = QColor(8, 145, 178); break;   // Restroom WC
+        case 11: bg = QColor(234, 88, 12); break;   // Dining
+        case 12: bg = QColor(146, 64, 14); break;   // Cafe
+        case 13: bg = QColor(124, 58, 237); break;  // Shop
+        case 14: bg = QColor(37, 99, 235); break;   // Parking P
+        case 15: bg = QColor(220, 38, 38); break;   // Medical +
+        case 16: bg = QColor(67, 56, 202); break;   // ReadingRoom
+        case 17: bg = QColor(217, 119, 6); break;   // Courier
+        case 18: bg = QColor(5, 150, 105); break;   // Transit
+        case 19:
+        default: bg = QColor(2, 132, 199); break;   // FacilityOther
+    }
+
+    const double u = px(1.0);
+    const double r = radiusPx * u;
+    painter->save();
+    painter->translate(center);
+
+    // 底部柔和阴影
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(15, 23, 42, 46));
+    painter->drawEllipse(QPointF(0.0, 1.2 * u), r * 1.04, r * 1.04);
+
+    // 统一白色外描边 + 分类彩色圆底
+    painter->setPen(QPen(QColor(255, 255, 255), 1.6 * u));
+    painter->setBrush(bg);
+    painter->drawEllipse(QPointF(0.0, 0.0), r, r);
+
+    // 内部纯矢量白色图形（按比例缩放，任意放大均清晰锐利）
+    const double k = radiusPx / 9.2 * u;
+    painter->setPen(QPen(QColor(255, 255, 255), 1.35 * k, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter->setBrush(Qt::NoBrush);
+
+    switch (iconCode) {
+        case 10: {  // WC
+            QFont f(QStringLiteral("Segoe UI"));
+            f.setPixelSize(std::max(1, static_cast<int>(std::lround(7.8 * k))));
+            f.setWeight(QFont::Bold);
+            painter->setFont(f);
+            painter->drawText(QRectF(-9.0 * k, -8.0 * k, 18.0 * k, 16.0 * k), Qt::AlignCenter, QStringLiteral("WC"));
+            break;
+        }
+        case 14: {  // P
+            QFont f(QStringLiteral("Segoe UI"));
+            f.setPixelSize(std::max(1, static_cast<int>(std::lround(10.5 * k))));
+            f.setWeight(QFont::ExtraBold);
+            painter->setFont(f);
+            painter->drawText(QRectF(-9.0 * k, -9.0 * k, 18.0 * k, 18.0 * k), Qt::AlignCenter, QStringLiteral("P"));
+            break;
+        }
+        case 15: {  // Medical +
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(255, 255, 255));
+            painter->drawRoundedRect(QRectF(-1.5 * k, -4.8 * k, 3.0 * k, 9.6 * k), 0.7 * k, 0.7 * k);
+            painter->drawRoundedRect(QRectF(-4.8 * k, -1.5 * k, 9.6 * k, 3.0 * k), 0.7 * k, 0.7 * k);
+            break;
+        }
+        case 11: {  // Dining
+            painter->drawLine(QPointF(-2.6 * k, -4.2 * k), QPointF(-2.6 * k, 4.2 * k));
+            painter->drawLine(QPointF(-4.2 * k, -4.2 * k), QPointF(-4.2 * k, -1.0 * k));
+            painter->drawLine(QPointF(-1.0 * k, -4.2 * k), QPointF(-1.0 * k, -1.0 * k));
+            painter->drawLine(QPointF(-4.2 * k, -1.0 * k), QPointF(-1.0 * k, -1.0 * k));
+            painter->drawLine(QPointF(2.6 * k, -0.4 * k), QPointF(2.6 * k, 4.2 * k));
+            painter->setBrush(QColor(255, 255, 255));
+            painter->drawEllipse(QPointF(2.6 * k, -2.6 * k), 1.8 * k, 2.0 * k);
+            break;
+        }
+        case 12: {  // Cafe
+            painter->drawRoundedRect(QRectF(-4.0 * k, -2.4 * k, 6.0 * k, 5.2 * k), 1.1 * k, 1.1 * k);
+            painter->drawArc(QRectF(0.8 * k, -1.5 * k, 3.0 * k, 3.2 * k), -90 * 16, 180 * 16);
+            painter->drawLine(QPointF(-4.5 * k, 3.9 * k), QPointF(3.0 * k, 3.9 * k));
+            break;
+        }
+        case 13: {  // Shop
+            painter->drawRoundedRect(QRectF(-4.0 * k, -1.5 * k, 8.0 * k, 5.8 * k), 1.0 * k, 1.0 * k);
+            painter->drawArc(QRectF(-2.2 * k, -4.3 * k, 4.4 * k, 4.8 * k), 0, 180 * 16);
+            break;
+        }
+        case 3:
+        case 16: {  // Library / ReadingRoom
+            painter->drawLine(QPointF(0.0, -3.3 * k), QPointF(0.0, 3.8 * k));
+            painter->drawLine(QPointF(0.0, -3.3 * k), QPointF(-4.4 * k, -2.4 * k));
+            painter->drawLine(QPointF(-4.4 * k, -2.4 * k), QPointF(-4.4 * k, 3.2 * k));
+            painter->drawLine(QPointF(-4.4 * k, 3.2 * k), QPointF(0.0, 3.8 * k));
+            painter->drawLine(QPointF(0.0, -3.3 * k), QPointF(4.4 * k, -2.4 * k));
+            painter->drawLine(QPointF(4.4 * k, -2.4 * k), QPointF(4.4 * k, 3.2 * k));
+            painter->drawLine(QPointF(4.4 * k, 3.2 * k), QPointF(0.0, 3.8 * k));
+            break;
+        }
+        case 17: {  // Courier
+            painter->drawRoundedRect(QRectF(-4.2 * k, -3.4 * k, 8.4 * k, 6.8 * k), 1.0 * k, 1.0 * k);
+            painter->drawLine(QPointF(-4.2 * k, -0.7 * k), QPointF(4.2 * k, -0.7 * k));
+            painter->drawLine(QPointF(0.0, -3.4 * k), QPointF(0.0, -0.7 * k));
+            break;
+        }
+        case 18: {  // Transit
+            painter->drawRoundedRect(QRectF(-4.0 * k, -4.0 * k, 8.0 * k, 6.8 * k), 1.3 * k, 1.3 * k);
+            painter->drawLine(QPointF(-3.8 * k, -0.3 * k), QPointF(3.8 * k, -0.3 * k));
+            painter->setBrush(QColor(255, 255, 255));
+            painter->drawEllipse(QPointF(-2.1 * k, 1.4 * k), 0.8 * k, 0.8 * k);
+            painter->drawEllipse(QPointF(2.1 * k, 1.4 * k), 0.8 * k, 0.8 * k);
+            break;
+        }
+        case 2:
+        case 4: {  // Teaching / Building
+            painter->drawRoundedRect(QRectF(-3.6 * k, -3.8 * k, 7.2 * k, 7.6 * k), 0.9 * k, 0.9 * k);
+            painter->drawLine(QPointF(-1.4 * k, -1.6 * k), QPointF(-1.4 * k, -1.2 * k));
+            painter->drawLine(QPointF(1.4 * k, -1.6 * k), QPointF(1.4 * k, -1.2 * k));
+            painter->drawLine(QPointF(-1.4 * k, 1.2 * k), QPointF(-1.4 * k, 1.6 * k));
+            painter->drawLine(QPointF(1.4 * k, 1.2 * k), QPointF(1.4 * k, 1.6 * k));
+            break;
+        }
+        case 1:
+        case 19:
+        default: {  // Attraction / Star diamond
+            QPolygonF diamond;
+            diamond << QPointF(0.0, -4.4 * k) << QPointF(4.0 * k, 0.0)
+                    << QPointF(0.0, 4.4 * k) << QPointF(-4.0 * k, 0.0);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(255, 255, 255));
+            painter->drawPolygon(diamond);
+            break;
+        }
+    }
+    painter->restore();
+}
+
 void MapRenderer::drawLabels(QPainter* painter, const VectorTile& tile, const QTransform& t) const {
     // 收集本瓦片注记并按 rank 升序（rank 小 = 更重要）
     struct Item {
         QPointF screen;
         QString text;
         int rank;
+        int icon;
         bool facility;
     };
     QVector<Item> items;
@@ -230,9 +369,10 @@ void MapRenderer::drawLabels(QPainter* painter, const VectorTile& tile, const QT
         it.screen = t.map(f.points[0]);
         it.text = f.props.value(QStringLiteral("name")).toString();
         it.rank = f.props.value(QStringLiteral("rank"), 5).toInt();
-        it.facility = it.rank >= 5;
-        if (it.facility && !showFacilityLabels_) continue;
-        if (it.text.isEmpty()) continue;
+        it.icon = f.props.value(QStringLiteral("icon"), 0).toInt();
+        it.facility = (it.rank >= 5 || it.icon >= 10);
+        if (it.facility && !showFacilityIcons_ && !showFacilityLabels_) continue;
+        if (it.text.isEmpty() && it.icon <= 0) continue;
         items.append(it);
     }
     std::sort(items.begin(), items.end(),
@@ -240,6 +380,16 @@ void MapRenderer::drawLabels(QPainter* painter, const VectorTile& tile, const QT
 
     painter->save();
     for (const Item& it : items) {
+        const bool drawIcon = (it.icon > 0) && (!it.facility || showFacilityIcons_);
+        const double iconRadiusPx = it.facility ? 8.6 : 7.0;
+        if (drawIcon) {
+            drawVectorIconBadge(painter, it.screen, it.icon, iconRadiusPx);
+        }
+
+        // 服务设施默认只画矢量图标，勾选「显示设施标签」后才同时排布文字胶囊
+        if (it.facility && !showFacilityLabels_) continue;
+        if (it.text.isEmpty()) continue;
+
         const double fontPx = it.facility ? style_.facilityLabelPx : style_.labelPx;
         QFont font(QStringLiteral("Microsoft YaHei UI"));
         font.setPixelSize(std::max(1, static_cast<int>(std::lround(px(fontPx)))));
@@ -249,8 +399,9 @@ void MapRenderer::drawLabels(QPainter* painter, const VectorTile& tile, const QT
         const double pad = px(style_.labelPaddingPx);
         const double boxW = textRect.width() + pad * 2.0;
         const double boxH = textRect.height() + pad * 1.4;
-        // 标签放在点位右上，留 3px 偏移
-        QRectF box(it.screen.x() + px(4.0), it.screen.y() - boxH * 0.5, boxW, boxH);
+        // 有矢量图标时，胶囊向右避开图标半径，保持清晰间距
+        const double offsetX = drawIcon ? px(iconRadiusPx + 3.5) : px(4.0);
+        QRectF box(it.screen.x() + offsetX, it.screen.y() - boxH * 0.5, boxW, boxH);
         if (!tryPlaceLabel(box)) continue;
 
         QPainterPath pill;
@@ -259,8 +410,6 @@ void MapRenderer::drawLabels(QPainter* painter, const VectorTile& tile, const QT
         painter->setBrush(style_.labelBg);
         painter->drawPath(pill);
 
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(Qt::NoBrush);
         painter->setFont(font);
         painter->setPen(style_.labelText);
         painter->drawText(box.adjusted(pad, 0, -pad, 0), Qt::AlignVCenter | Qt::AlignLeft, it.text);

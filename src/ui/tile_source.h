@@ -31,6 +31,38 @@ namespace travel::ui {
 constexpr int kVectorZoomMin = 13;
 constexpr int kVectorZoomMax = 18;
 
+// 矢量瓦片内统一的图标编码（存入 TileFeature::props["icon"]，支持 TSVT v1 序列化）
+enum class MapIconCode : int {
+    None = 0,
+    Attraction = 1,
+    Teaching = 2,
+    Library = 3,
+    Building = 4,
+    // 基础设施图标（>= 10）
+    Restroom = 10,
+    Dining = 11,
+    Cafe = 12,
+    Shop = 13,
+    Parking = 14,
+    Medical = 15,
+    ReadingRoom = 16,
+    Courier = 17,
+    Transit = 18,
+    FacilityOther = 19
+};
+
+// 同步映射到平面图/路网图的真实外部地点（经纬度投影到场景坐标后，按景区范围严格裁剪并写入 VectorTile）
+struct SyncedMapPlace {
+    QPointF scenePos;
+    QString name;
+    QString category;
+    int iconCode = static_cast<int>(MapIconCode::Attraction);
+    int rank = 2;
+};
+
+// 根据节点名称与分类推导统一的矢量图标编码
+int classifyMapIconCode(ts::NodeKind kind, const QString& name, const QString& rawCategory = QString());
+
 // 层级 L 对应的瓦片行/列数（L=13 -> 1x1，L=18 -> 32x32）
 int tileCountForZoom(int zoom);
 
@@ -52,6 +84,10 @@ public:
     void setRealLanduse(QVector<ExtractedLandusePolygon> polygons, int landuseKey);
     void clearRealLanduse();
     bool hasRealLanduse() const { return !realLanduse_.isEmpty(); }
+    // 注入节点分类表（供设施图标分类与详情一致）以及外部真实同步地点（经严格景区范围裁剪后存入 VectorTile）
+    void setNodeCategories(QHash<int, QString> categories);
+    void setSyncedPlaces(QVector<SyncedMapPlace> places);
+    void clearSyncedPlaces();
     void clear();
 
     const QRectF& worldRect() const { return worldRect_; }
@@ -82,6 +118,8 @@ private:
     int graphKey_ = -1;
     QVector<ExtractedLandusePolygon> realLanduse_;
     int landuseKey_ = -1;
+    QHash<int, QString> nodeCategories_;
+    QVector<SyncedMapPlace> syncedPlaces_;
     QString diskDir_ = QStringLiteral("cache/tiles_v");
     QHash<QString, VectorTile> memory_;
     std::list<QString> lru_;  // front = 最近使用

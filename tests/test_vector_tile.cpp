@@ -697,6 +697,55 @@ void testAmap2DLanduseAndWaterGeneration() {
     renderer.drawLayer(&painter, TileLayerId::Roads, rootTile, t);
     renderer.endFrame();
     check(painter.worldTransform() == before, "真实多区块图层渲染后 QPainter 变换栈应保持平衡");
+
+    // 4. 校验同步地点的严格景区范围裁剪与 VectorTile (TSVT v1) 矢量存储往返一致
+    {
+        ts::DirectedGraph cg;
+        const int n0 = cg.addNode("西湖正门", 100.0, -100.0, ts::NodeKind::Attraction);
+        const int n1 = cg.addNode("断桥残雪", 260.0, -240.0, ts::NodeKind::Attraction);
+        const int n2 = cg.addNode("湖畔洗手间", 180.0, -170.0, ts::NodeKind::Facility);
+        cg.addEdge(n0, n2, 100.0, 1.5, ts::kModeWalk, 0.9, 0.8, true);
+        cg.addEdge(n2, n1, 100.0, 1.5, ts::kModeWalk, 0.9, 0.8, true);
+
+        TileSource clipSrc;
+        clipSrc.setDiskCacheDir(QString());
+        clipSrc.setGraph(&cg, QRectF(0.0, 0.0, 500.0, 500.0), 77);
+        QVector<SyncedMapPlace> synced;
+        // 景区内部紧邻路网的真实地点（应保留并存入 VectorTile）
+        synced.append(SyncedMapPlace{QPointF(190.0, 175.0), QStringLiteral("平湖秋月"),
+                                     QStringLiteral("景点"), static_cast<int>(MapIconCode::Attraction), 1});
+        // 景区范围之外的散落地点（必须被严格裁剪掉）
+        synced.append(SyncedMapPlace{QPointF(420.0, 420.0), QStringLiteral("景区外围商场"),
+                                     QStringLiteral("商店"), static_cast<int>(MapIconCode::Shop), 1});
+        clipSrc.setSyncedPlaces(synced);
+
+        const VectorTile vt = clipSrc.buildTile(13, 0, 0);
+        const QByteArray raw = vt.serialize();
+        VectorTile parsed;
+        QString err;
+        check(VectorTile::parse(raw, &parsed, &err), "含同步矢量图标与文字的 VectorTile 应正常往返序列化");
+
+        bool hasInsideSynced = false;
+        bool hasOutsideSynced = false;
+        bool hasFacilityIcon = false;
+        for (const TileFeature& f : parsed.features) {
+            if (f.layer != TileLayerId::Labels) continue;
+            const QString nm = f.props.value(QStringLiteral("name")).toString();
+            const int icon = f.props.value(QStringLiteral("icon"), 0).toInt();
+            if (nm == QStringLiteral("平湖秋月") && icon == static_cast<int>(MapIconCode::Attraction)) {
+                hasInsideSynced = true;
+            }
+            if (nm == QStringLiteral("景区外围商场")) {
+                hasOutsideSynced = true;
+            }
+            if (nm == QStringLiteral("湖畔洗手间") && icon == static_cast<int>(MapIconCode::Restroom)) {
+                hasFacilityIcon = true;
+            }
+        }
+        check(hasInsideSynced, "景区范围内的同步地点应带矢量图标编码存入 VectorTile");
+        check(!hasOutsideSynced, "景区范围之外的同步地点必须被严格裁剪掉，不得写入 VectorTile");
+        check(hasFacilityIcon, "设施节点应自动编码为对应矢量图标并存入 VectorTile");
+    }
 }
 
 }  // namespace

@@ -40,6 +40,8 @@ public:
         renderer_.setRoadColorFn(std::move(fn));
     }
     void setFacilityLabelsVisible(bool visible);
+    void setFacilityIconsVisible(bool visible);
+    void setLanduseVisible(bool visible);
     void setLabelsVisible(bool visible);
     void setRoadVisible(bool visible);
     int activeZoom() const { return activeZoom_; }
@@ -71,6 +73,7 @@ private:
     int activeZoom_ = -1;
     bool labelsVisible_ = true;
     bool roadsVisible_ = true;
+    bool landuseVisible_ = true;
 };
 
 }  // namespace travel::ui

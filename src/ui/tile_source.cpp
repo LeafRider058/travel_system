@@ -38,6 +38,70 @@ int labelRank(ts::NodeKind kind) {
 
 }  // namespace
 
+int classifyMapIconCode(ts::NodeKind kind, const QString& name, const QString& rawCategory) {
+    if (kind != ts::NodeKind::Facility) {
+        switch (kind) {
+            case ts::NodeKind::Attraction: return static_cast<int>(MapIconCode::Attraction);
+            case ts::NodeKind::Teaching: return static_cast<int>(MapIconCode::Teaching);
+            case ts::NodeKind::Library: return static_cast<int>(MapIconCode::Library);
+            case ts::NodeKind::Office:
+            case ts::NodeKind::Dormitory: return static_cast<int>(MapIconCode::Building);
+            default: return static_cast<int>(MapIconCode::None);
+        }
+    }
+    const QString text = rawCategory + QStringLiteral(" ") + name;
+    if (text.contains(QStringLiteral("洗手间")) || text.contains(QStringLiteral("卫生间")) ||
+        text.contains(QStringLiteral("厕所"))) {
+        return static_cast<int>(MapIconCode::Restroom);
+    }
+    if (text.contains(QStringLiteral("食堂")) || text.contains(QStringLiteral("餐厅")) ||
+        text.contains(QStringLiteral("饭店")) || text.contains(QStringLiteral("面馆")) ||
+        text.contains(QStringLiteral("小吃")) || text.contains(QStringLiteral("素食")) ||
+        text.contains(QStringLiteral("素斋")) || text.contains(QStringLiteral("烧烤")) ||
+        text.contains(QStringLiteral("快餐")) || text.contains(QStringLiteral("夜宵"))) {
+        return static_cast<int>(MapIconCode::Dining);
+    }
+    if (text.contains(QStringLiteral("咖啡")) || text.contains(QStringLiteral("茶室")) ||
+        text.contains(QStringLiteral("茶饮")) || text.contains(QStringLiteral("烘焙"))) {
+        return static_cast<int>(MapIconCode::Cafe);
+    }
+    if (text.contains(QStringLiteral("停车")) || text.contains(QStringLiteral("车库")) ||
+        text.contains(QStringLiteral("车棚"))) {
+        return static_cast<int>(MapIconCode::Parking);
+    }
+    if (text.contains(QStringLiteral("医务")) || text.contains(QStringLiteral("医疗")) ||
+        text.contains(QStringLiteral("医院")) || text.contains(QStringLiteral("急救")) ||
+        text.contains(QStringLiteral("药房")) || text.contains(QStringLiteral("健康")) ||
+        text.contains(QStringLiteral("母婴"))) {
+        return static_cast<int>(MapIconCode::Medical);
+    }
+    if (text.contains(QStringLiteral("超市")) || text.contains(QStringLiteral("便利店")) ||
+        text.contains(QStringLiteral("商店")) || text.contains(QStringLiteral("文创")) ||
+        text.contains(QStringLiteral("纪念品")) || text.contains(QStringLiteral("特产")) ||
+        text.contains(QStringLiteral("山货")) || text.contains(QStringLiteral("补给")) ||
+        text.contains(QStringLiteral("售货")) || text.contains(QStringLiteral("报刊")) ||
+        text.contains(QStringLiteral("minimart")) || text.contains(QStringLiteral("商亭"))) {
+        return static_cast<int>(MapIconCode::Shop);
+    }
+    if (text.contains(QStringLiteral("图书")) || text.contains(QStringLiteral("阅览")) ||
+        text.contains(QStringLiteral("书屋")) || text.contains(QStringLiteral("书吧")) ||
+        text.contains(QStringLiteral("自习")) || text.contains(QStringLiteral("文献")) ||
+        text.contains(QStringLiteral("期刊")) || text.contains(QStringLiteral("导览厅"))) {
+        return static_cast<int>(MapIconCode::ReadingRoom);
+    }
+    if (text.contains(QStringLiteral("快递")) || text.contains(QStringLiteral("驿站")) ||
+        text.contains(QStringLiteral("寄存")) || text.contains(QStringLiteral("邮政")) ||
+        text.contains(QStringLiteral("储物")) || text.contains(QStringLiteral("包裹")) ||
+        text.contains(QStringLiteral("失物"))) {
+        return static_cast<int>(MapIconCode::Courier);
+    }
+    if (text.contains(QStringLiteral("观光车")) || text.contains(QStringLiteral("车站")) ||
+        text.contains(QStringLiteral("索道")) || text.contains(QStringLiteral("码头"))) {
+        return static_cast<int>(MapIconCode::Transit);
+    }
+    return static_cast<int>(MapIconCode::FacilityOther);
+}
+
 int tileCountForZoom(int zoom) {
     const int clamped = std::clamp(zoom, kVectorZoomMin, kVectorZoomMax);
     return 1 << (clamped - kVectorZoomMin);
@@ -84,12 +148,33 @@ void TileSource::clearRealLanduse() {
     lru_.clear();
 }
 
+void TileSource::setNodeCategories(QHash<int, QString> categories) {
+    nodeCategories_ = std::move(categories);
+    memory_.clear();
+    lru_.clear();
+}
+
+void TileSource::setSyncedPlaces(QVector<SyncedMapPlace> places) {
+    syncedPlaces_ = std::move(places);
+    memory_.clear();
+    lru_.clear();
+}
+
+void TileSource::clearSyncedPlaces() {
+    if (syncedPlaces_.isEmpty()) return;
+    syncedPlaces_.clear();
+    memory_.clear();
+    lru_.clear();
+}
+
 void TileSource::clear() {
     graph_ = nullptr;
     worldRect_ = QRectF();
     graphKey_ = -1;
     realLanduse_.clear();
     landuseKey_ = -1;
+    nodeCategories_.clear();
+    syncedPlaces_.clear();
     memory_.clear();
     lru_.clear();
 }
@@ -277,22 +362,83 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
         }
     }
 
-    // ---- 注记 ----
+    // ---- 矢量地点图标与文字注记（统一存储在 VectorTile::Labels 层，支持 TSVT v1 编解码） ----
+    // 1) 计算景区/校园真实路网紧凑边界（不外扩），用于严格裁剪外部同步地点，杜绝范围外散落
+    QRectF strictSiteBounds;
+    bool hasStrictBounds = false;
+    for (int i = 0; i < g.nodeCount(); ++i) {
+        const auto& n = g.node(i);
+        const QPointF p(n.x, -n.y);
+        if (!hasStrictBounds) {
+            strictSiteBounds = QRectF(p, QSizeF(0.0, 0.0));
+            hasStrictBounds = true;
+        } else {
+            const double l = std::min(strictSiteBounds.left(), p.x());
+            const double t = std::min(strictSiteBounds.top(), p.y());
+            const double r = std::max(strictSiteBounds.right(), p.x());
+            const double b = std::max(strictSiteBounds.bottom(), p.y());
+            strictSiteBounds = QRectF(l, t, r - l, b - t);
+        }
+    }
+
+    QHash<QString, bool> emittedNames;
     for (int i = 0; i < g.nodeCount(); ++i) {
         const auto& n = g.node(i);
         if (n.kind == ts::NodeKind::Intersection) continue;
-        if (n.kind == ts::NodeKind::Facility && zoom < 16) continue;
         const double cx = n.x;
         const double cy = -n.y;
         if (!inside(cx, cy)) continue;
+        const QString name = QString::fromStdString(n.name);
+        const QString cat = nodeCategories_.value(i);
+        const int icon = classifyMapIconCode(n.kind, name, cat);
+
         TileFeature f;
         f.layer = TileLayerId::Labels;
         f.geom = TileGeomType::Point;
         f.points.append(toLocal(cx, cy));
-        f.props.insert(QStringLiteral("name"), QString::fromStdString(n.name));
+        f.props.insert(QStringLiteral("name"), name);
         f.props.insert(QStringLiteral("rank"), labelRank(n.kind));
+        f.props.insert(QStringLiteral("icon"), icon);
         f.props.insert(QStringLiteral("nid"), i);
-        tile.features.append(f);
+        if (!cat.isEmpty()) f.props.insert(QStringLiteral("cat"), cat);
+        tile.features.append(std::move(f));
+        emittedNames.insert(name, true);
+    }
+
+    // 2) 同步映射的真实外部地点：严格裁剪在景区/校园真实紧凑边界内，且必须靠近真实路网节点（<= 95m）
+    if (!syncedPlaces_.isEmpty() && hasStrictBounds) {
+        constexpr double kMaxDistToRoadMeters = 95.0;
+        const double maxDistSq = kMaxDistToRoadMeters * kMaxDistToRoadMeters;
+        for (const SyncedMapPlace& sp : syncedPlaces_) {
+            if (sp.name.isEmpty() || emittedNames.contains(sp.name)) continue;
+            if (!strictSiteBounds.contains(sp.scenePos)) continue;
+            if (!inside(sp.scenePos.x(), sp.scenePos.y())) continue;
+
+            // 二次空间过滤：排除紧凑矩形四角空白处的非景区地点，要求紧邻真实景区/校园路网
+            bool nearRoad = false;
+            for (int i = 0; i < g.nodeCount(); ++i) {
+                const auto& n = g.node(i);
+                const double dx = sp.scenePos.x() - n.x;
+                const double dy = sp.scenePos.y() - (-n.y);
+                if (dx * dx + dy * dy <= maxDistSq) {
+                    nearRoad = true;
+                    break;
+                }
+            }
+            if (!nearRoad) continue;
+
+            TileFeature f;
+            f.layer = TileLayerId::Labels;
+            f.geom = TileGeomType::Point;
+            f.points.append(toLocal(sp.scenePos.x(), sp.scenePos.y()));
+            f.props.insert(QStringLiteral("name"), sp.name);
+            f.props.insert(QStringLiteral("rank"), sp.rank);
+            f.props.insert(QStringLiteral("icon"), sp.iconCode);
+            f.props.insert(QStringLiteral("synced"), 1);
+            if (!sp.category.isEmpty()) f.props.insert(QStringLiteral("cat"), sp.category);
+            tile.features.append(std::move(f));
+            emittedNames.insert(sp.name, true);
+        }
     }
 
     return tile;

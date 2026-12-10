@@ -7,11 +7,14 @@
 #include "map_landuse_extractor.h"
 #include "map_quality.h"
 #include "map_tiles.h"
+#include "storage/attraction_catalog.h"
 
 #include <QBrush>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QFrame>
@@ -190,171 +193,19 @@ FacilityVisualMeta classifyFacility(const QString& name, const QString& rawCateg
     return m;
 }
 
-// 高德平面图基础设施矢量图标图元：
-// 启用 ItemIgnoresTransformations，缩放和平移时自动保持恒定像素尺寸，零重建、高帧率。
-class FacilityMarkerItem final : public QGraphicsItem {
-public:
-    FacilityMarkerItem(int nodeId, const QString& name, const FacilityVisualMeta& meta)
-        : nodeId_(nodeId), meta_(meta) {
-        setFlag(QGraphicsItem::ItemIgnoresTransformations, true);
-        setAcceptHoverEvents(true);
-        setCursor(Qt::PointingHandCursor);
-        setZValue(4.2);
-        setData(kNodeRole, nodeId);
-        setData(kFacilityRole, nodeId);
-        setToolTip(QStringLiteral("%1（%2）\n点击查看详细信息").arg(name, meta.categoryLabel));
+// 静态缓存项目真实景点目录（data/raw/attractions.csv，459 条带精确 WGS-84 坐标的真实地点），
+// 用于将落在当前景区/校园范围内的真实地点经纬度精确投影后以纯矢量点要素写入 VectorTile。
+const ts::ArrayList<ts::PoiCandidate>& cachedRealCatalog() {
+    static ts::AttractionCatalog s_catalog;
+    static bool s_loaded = false;
+    if (!s_loaded) {
+        s_loaded = true;
+        const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/data/raw/attractions.csv");
+        const QString path = QFileInfo::exists(beside) ? beside : QStringLiteral("data/raw/attractions.csv");
+        s_catalog.load(path.toStdString());
     }
-
-    int nodeId() const { return nodeId_; }
-    void setSelectedMarker(bool on) {
-        if (selected_ == on) return;
-        selected_ = on;
-        setZValue(selected_ ? 6.5 : 4.2);
-        update();
-    }
-
-    QRectF boundingRect() const override { return QRectF(-16.0, -16.0, 32.0, 32.0); }
-
-    void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) override {
-        Q_UNUSED(option);
-        Q_UNUSED(widget);
-        painter->save();
-        painter->setRenderHint(QPainter::Antialiasing, true);
-        painter->setRenderHint(QPainter::TextAntialiasing, true);
-
-        const double scale = selected_ ? 1.18 : (hovered_ ? 1.10 : 1.0);
-        if (std::fabs(scale - 1.0) > 1e-3) {
-            painter->scale(scale, scale);
-        }
-
-        // 选中光环
-        if (selected_) {
-            painter->setPen(Qt::NoPen);
-            QColor halo = meta_.color;
-            halo.setAlpha(72);
-            painter->setBrush(halo);
-            painter->drawEllipse(QPointF(0.0, 0.0), 13.5, 13.5);
-        }
-
-        // 底部柔和阴影
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(15, 23, 42, 48));
-        painter->drawEllipse(QPointF(0.0, 1.5), 9.8, 9.8);
-
-        // 白色外描边 + 分类彩色圆底（高德地图 POI 图标样式）
-        painter->setPen(QPen(QColor(255, 255, 255), 1.9));
-        painter->setBrush(meta_.color);
-        painter->drawEllipse(QPointF(0.0, 0.0), 9.2, 9.2);
-
-        // 内部矢量图标（白色）
-        painter->setPen(QPen(QColor(255, 255, 255), 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter->setBrush(Qt::NoBrush);
-        switch (meta_.icon) {
-            case FacilityIconKind::Restroom: {
-                QFont f(QStringLiteral("Segoe UI"));
-                f.setPixelSize(8);
-                f.setWeight(QFont::Bold);
-                painter->setFont(f);
-                painter->drawText(QRectF(-9, -8, 18, 16), Qt::AlignCenter, QStringLiteral("WC"));
-                break;
-            }
-            case FacilityIconKind::Parking: {
-                QFont f(QStringLiteral("Segoe UI"));
-                f.setPixelSize(11);
-                f.setWeight(QFont::ExtraBold);
-                painter->setFont(f);
-                painter->drawText(QRectF(-9, -9, 18, 18), Qt::AlignCenter, QStringLiteral("P"));
-                break;
-            }
-            case FacilityIconKind::Medical: {
-                painter->setPen(Qt::NoPen);
-                painter->setBrush(QColor(255, 255, 255));
-                painter->drawRoundedRect(QRectF(-1.5, -5.0, 3.0, 10.0), 0.7, 0.7);
-                painter->drawRoundedRect(QRectF(-5.0, -1.5, 10.0, 3.0), 0.7, 0.7);
-                break;
-            }
-            case FacilityIconKind::Dining: {
-                // 左侧餐叉 + 右侧餐勺
-                painter->drawLine(QPointF(-2.8, -4.5), QPointF(-2.8, 4.5));
-                painter->drawLine(QPointF(-4.4, -4.5), QPointF(-4.4, -1.2));
-                painter->drawLine(QPointF(-1.2, -4.5), QPointF(-1.2, -1.2));
-                painter->drawLine(QPointF(-4.4, -1.2), QPointF(-1.2, -1.2));
-                painter->drawLine(QPointF(2.8, -0.5), QPointF(2.8, 4.5));
-                painter->setBrush(QColor(255, 255, 255));
-                painter->drawEllipse(QPointF(2.8, -2.8), 1.9, 2.2);
-                break;
-            }
-            case FacilityIconKind::Cafe: {
-                // 咖啡杯 + 杯柄 + 杯碟
-                painter->drawRoundedRect(QRectF(-4.2, -2.5, 6.2, 5.4), 1.2, 1.2);
-                painter->drawArc(QRectF(0.8, -1.6, 3.2, 3.4), -90 * 16, 180 * 16);
-                painter->drawLine(QPointF(-4.8, 4.1), QPointF(3.2, 4.1));
-                break;
-            }
-            case FacilityIconKind::Shop: {
-                // 购物袋 + 提手
-                painter->drawRoundedRect(QRectF(-4.2, -1.6, 8.4, 6.0), 1.1, 1.1);
-                painter->drawArc(QRectF(-2.3, -4.5, 4.6, 5.0), 0, 180 * 16);
-                break;
-            }
-            case FacilityIconKind::Library: {
-                // 翻开的书本
-                painter->drawLine(QPointF(0.0, -3.5), QPointF(0.0, 4.0));
-                painter->drawLine(QPointF(0.0, -3.5), QPointF(-4.6, -2.6));
-                painter->drawLine(QPointF(-4.6, -2.6), QPointF(-4.6, 3.4));
-                painter->drawLine(QPointF(-4.6, 3.4), QPointF(0.0, 4.0));
-                painter->drawLine(QPointF(0.0, -3.5), QPointF(4.6, -2.6));
-                painter->drawLine(QPointF(4.6, -2.6), QPointF(4.6, 3.4));
-                painter->drawLine(QPointF(4.6, 3.4), QPointF(0.0, 4.0));
-                break;
-            }
-            case FacilityIconKind::Courier: {
-                // 包裹箱
-                painter->drawRoundedRect(QRectF(-4.4, -3.6, 8.8, 7.2), 1.0, 1.0);
-                painter->drawLine(QPointF(-4.4, -0.8), QPointF(4.4, -0.8));
-                painter->drawLine(QPointF(0.0, -3.6), QPointF(0.0, -0.8));
-                break;
-            }
-            case FacilityIconKind::Transit: {
-                // 观光巴士
-                painter->drawRoundedRect(QRectF(-4.2, -4.2, 8.4, 7.2), 1.4, 1.4);
-                painter->drawLine(QPointF(-4.0, -0.4), QPointF(4.0, -0.4));
-                painter->setBrush(QColor(255, 255, 255));
-                painter->drawEllipse(QPointF(-2.3, 1.4), 0.8, 0.8);
-                painter->drawEllipse(QPointF(2.3, 1.4), 0.8, 0.8);
-                break;
-            }
-            case FacilityIconKind::Other:
-            default: {
-                QPolygonF diamond;
-                diamond << QPointF(0.0, -4.6) << QPointF(4.2, 0.0)
-                        << QPointF(0.0, 4.6) << QPointF(-4.2, 0.0);
-                painter->setBrush(QColor(255, 255, 255));
-                painter->drawPolygon(diamond);
-                break;
-            }
-        }
-        painter->restore();
-    }
-
-protected:
-    void hoverEnterEvent(QGraphicsSceneHoverEvent* event) override {
-        Q_UNUSED(event);
-        hovered_ = true;
-        update();
-    }
-    void hoverLeaveEvent(QGraphicsSceneHoverEvent* event) override {
-        Q_UNUSED(event);
-        hovered_ = false;
-        update();
-    }
-
-private:
-    int nodeId_ = -1;
-    FacilityVisualMeta meta_;
-    bool hovered_ = false;
-    bool selected_ = false;
-};
+    return s_catalog.items();
+}
 
 // 占位图判定、层级夹取与折线平滑都在 map_quality.h（纯函数，可单测）。
 // 高德影像在大多数区域只到 z18，z19 起返回「此区域无卫星图」占位图。
@@ -362,59 +213,6 @@ using travel::ui::clampRasterZoom;
 using travel::ui::isPlaceholderTile;
 
 QPointF mapPoint(double x, double y) { return QPointF(x, -y); }
-
-// 适配高德纯地名标注瓦片（style=8&ltype=4），使其与平面图其他标志视觉风格高度统一：
-// - 浅色皮肤：文字统一为 MapStyle::labelText (30,41,59)，描边统一为柔和白光晕，
-//   彩色小图标适度柔化饱和度，融入高德 2D 平面图整体清爽克制的视觉体系；
-// - 深色皮肤：文字统一为深色皮肤 labelText (216,225,239)，描边融入深蓝底色 (16,23,36)。
-QImage adaptPoiLabelForTheme(const QImage& src) {
-    if (src.isNull()) return src;
-    QImage out = (src.format() == QImage::Format_ARGB32)
-                     ? src.copy()
-                     : src.convertToFormat(QImage::Format_ARGB32);
-    const bool dark = MapStyle::darkSkin;
-    const QColor fg = dark ? QColor(216, 225, 239) : QColor(30, 41, 59);
-    const QColor halo = dark ? QColor(16, 23, 36) : QColor(255, 255, 255);
-    const int w = out.width();
-    const int h = out.height();
-    for (int y = 0; y < h; ++y) {
-        QRgb* row = reinterpret_cast<QRgb*>(out.scanLine(y));
-        for (int x = 0; x < w; ++x) {
-            const QRgb px = row[x];
-            const int a = qAlpha(px);
-            if (a < 16) continue;
-            const int r = qRed(px);
-            const int g = qGreen(px);
-            const int b = qBlue(px);
-            const int mx = std::max({r, g, b});
-            const int mn = std::min({r, g, b});
-            if ((mx - mn) <= 38) {
-                // 低饱和度灰阶像素（文字芯线与描边）：统一映射到平面图字体色与柔和光晕色
-                const int lum = (r * 30 + g * 59 + b * 11) / 100;
-                if (lum >= 175) {
-                    row[x] = qRgba(fg.red(), fg.green(), fg.blue(), a);
-                } else if (lum <= 115) {
-                    const int haloA = dark ? static_cast<int>(a * 0.90) : static_cast<int>(a * 0.86);
-                    row[x] = qRgba(halo.red(), halo.green(), halo.blue(), std::clamp(haloA, 0, 255));
-                } else {
-                    const double t = static_cast<double>(lum - 115) / 60.0;
-                    const int nr = static_cast<int>(halo.red() * (1.0 - t) + fg.red() * t);
-                    const int ng = static_cast<int>(halo.green() * (1.0 - t) + fg.green() * t);
-                    const int nb = static_cast<int>(halo.blue() * (1.0 - t) + fg.blue() * t);
-                    row[x] = qRgba(nr, ng, nb, a);
-                }
-            } else {
-                // 彩色小图标：温和降饱和 25% 以贴合平面图低饱和现代配色，避免突兀刺眼
-                const int gray = (r * 30 + g * 59 + b * 11) / 100;
-                const int nr = static_cast<int>(r * 0.75 + gray * 0.25);
-                const int ng = static_cast<int>(g * 0.75 + gray * 0.25);
-                const int nb = static_cast<int>(b * 0.75 + gray * 0.25);
-                row[x] = qRgba(nr, ng, nb, static_cast<int>(a * 0.92));
-            }
-        }
-    }
-    return out;
-}
 
 QPainterPath makePinPath(double radius) {
     QPainterPath p;
@@ -615,11 +413,7 @@ void MapView::showFacilityDetail(int nodeId) {
     if (node.kind != ts::NodeKind::Facility) return;
 
     selectedFacilityNode_ = nodeId;
-    for (QGraphicsItem* it : facilityItems_) {
-        if (auto* fm = dynamic_cast<FacilityMarkerItem*>(it)) {
-            fm->setSelectedMarker(fm->nodeId() == nodeId);
-        }
-    }
+    updateFacilityHighlight();
 
     QString rawCategory;
     double rating = 4.4;
@@ -681,51 +475,91 @@ void MapView::showFacilityDetail(int nodeId) {
 
 void MapView::hideFacilityDetail() {
     selectedFacilityNode_ = ts::kInvalidNode;
-    for (QGraphicsItem* it : facilityItems_) {
-        if (auto* fm = dynamic_cast<FacilityMarkerItem*>(it)) {
-            fm->setSelectedMarker(false);
-        }
-    }
+    updateFacilityHighlight();
     if (facilityCard_ != nullptr) {
         facilityCard_->hide();
     }
 }
 
-void MapView::clearFacilityItems() {
-    for (QGraphicsItem* it : facilityItems_) {
-        if (scene_ != nullptr) scene_->removeItem(it);
-        delete it;
+void MapView::updateFacilityHighlight() {
+    if (facilityHighlightItem_ != nullptr) {
+        if (scene_ != nullptr) scene_->removeItem(facilityHighlightItem_);
+        delete facilityHighlightItem_;
+        facilityHighlightItem_ = nullptr;
     }
-    facilityItems_.clear();
+    if (selectedFacilityNode_ < 0 || service_ == nullptr || scene_ == nullptr ||
+        layerMode_ != MapLayerMode::Amap2D || !roadGraphReady()) {
+        return;
+    }
+    const ts::DirectedGraph& g = service_->graph();
+    if (selectedFacilityNode_ >= g.nodeCount()) return;
+    const auto& node = g.node(selectedFacilityNode_);
+    if (node.kind != ts::NodeKind::Facility) return;
+
+    QString rawCategory;
+    const auto& pois = service_->pois();
+    for (int i = 0; i < pois.size(); ++i) {
+        if (pois[i].nodeId == selectedFacilityNode_) {
+            rawCategory = QString::fromStdString(pois[i].category);
+            break;
+        }
+    }
+    const FacilityVisualMeta meta = classifyFacility(QString::fromStdString(node.name), rawCategory);
+    auto* ring = new QGraphicsEllipseItem(-14.0, -14.0, 28.0, 28.0);
+    ring->setFlag(QGraphicsItem::ItemIgnoresTransformations, true);
+    ring->setAcceptedMouseButtons(Qt::NoButton);
+    QColor halo = meta.color;
+    halo.setAlpha(64);
+    ring->setBrush(halo);
+    ring->setPen(QPen(meta.color, 2.2));
+    ring->setPos(mapPoint(node.x, node.y));
+    ring->setZValue(6.0);
+    scene_->addItem(ring);
+    facilityHighlightItem_ = ring;
 }
 
-void MapView::drawFacilityMarkers() {
-    clearFacilityItems();
-    if (service_ == nullptr || scene_ == nullptr || !roadGraphReady()) return;
-    // 基础设施矢量图标仅在高德平面图（Amap2D）中呈现，与纯路网/卫星图清晰区分
-    if (layerMode_ != MapLayerMode::Amap2D) return;
-
-    const ts::DirectedGraph& g = service_->graph();
-    const auto& pois = service_->pois();
+void MapView::syncVectorLabelsToTileSource() {
+    if (service_ == nullptr) return;
+    // 1. 写入图节点分类表，供 VectorTile 生成统一的矢量设施图标编码
     QHash<int, QString> catByNode;
+    const auto& pois = service_->pois();
     catByNode.reserve(pois.size());
     for (int i = 0; i < pois.size(); ++i) {
         catByNode.insert(pois[i].nodeId, QString::fromStdString(pois[i].category));
     }
+    tileSource_.setNodeCategories(std::move(catByNode));
 
-    for (int i = 0; i < g.nodeCount(); ++i) {
-        const auto& n = g.node(i);
-        if (n.kind != ts::NodeKind::Facility) continue;
-        const QString name = QString::fromStdString(n.name);
-        const FacilityVisualMeta meta = classifyFacility(name, catByNode.value(i));
-        auto* marker = new FacilityMarkerItem(i, name, meta);
-        marker->setPos(mapPoint(n.x, n.y));
-        if (i == selectedFacilityNode_) {
-            marker->setSelectedMarker(true);
+    // 2. 将真实景点目录中落在当前站点经纬度附近的地点精确投影到场景坐标，
+    //    随后由 TileSource::buildTile 按景区/校园紧凑路网边界严格裁剪并存入 VectorTile。
+    QVector<travel::ui::SyncedMapPlace> synced;
+    if (poiBaseReady_ && poiBaseCellW_ > 1e-6) {
+        double siteGcjLat = 0.0, siteGcjLon = 0.0;
+        int zoom = poiBaseZoom_;
+        if (currentSiteGeo(siteGcjLat, siteGcjLon, zoom)) {
+            const auto& catalog = cachedRealCatalog();
+            for (int i = 0; i < catalog.size(); ++i) {
+                const auto& c = catalog[i];
+                if (std::fabs(c.latitude - siteGcjLat) > 0.04 ||
+                    std::fabs(c.longitude - siteGcjLon) > 0.04) {
+                    continue;
+                }
+                double gLat = 0.0, gLon = 0.0;
+                wgs84ToGcj02(c.latitude, c.longitude, gLat, gLon);
+                double fx = 0.0, fy = 0.0;
+                latLonToFracTileXY(gLat, gLon, poiBaseZoom_, fx, fy);
+                const QPointF scenePos((fx - poiBaseStartX_) * poiBaseCellW_,
+                                       (fy - poiBaseStartY_) * poiBaseCellW_);
+                travel::ui::SyncedMapPlace sp;
+                sp.scenePos = scenePos;
+                sp.name = QString::fromStdString(c.name);
+                sp.category = QString::fromStdString(c.category);
+                sp.iconCode = static_cast<int>(travel::ui::MapIconCode::Attraction);
+                sp.rank = 1;
+                synced.append(std::move(sp));
+            }
         }
-        scene_->addItem(marker);
-        facilityItems_.append(marker);
     }
+    tileSource_.setSyncedPlaces(std::move(synced));
 }
 
 void MapView::applyTheme() {
@@ -897,9 +731,11 @@ void MapView::onGraphReplaced() {
         }
     }
     hideFacilityDetail();
-    drawFacilityMarkers();
+    syncVectorLabelsToTileSource();
+    if (vectorLayer_ != nullptr) {
+        vectorLayer_->invalidateTiles();
+    }
     redrawGraphOverlay();
-    refreshPoiLabelTiles(true);
 }
 
 void MapView::acceptFallbackGraph() {
@@ -928,7 +764,6 @@ void MapView::redrawGraphOverlay() {
 
 void MapView::rebuild() {
     ++tileGen_;
-    ++poiLabelGen_;
     pendingTiles_ = 0;
     loadedTiles_ = 0;
     scene_->clear();
@@ -936,15 +771,11 @@ void MapView::rebuild() {
     // 否则后续 refreshVectorTiles()/drawBackdrop() 会访问已销毁对象。
     vectorLayer_ = nullptr;
     backdropItem_ = nullptr;
+    facilityHighlightItem_ = nullptr;
     activeTileZoom_ = -1;
-    activePoiLabelZoom_ = -1;
-    poiLabelWorld_ = QRectF();
     poiBaseReady_ = false;
     tileItems_.clear();
-    poiLabelClipItem_ = nullptr;
-    poiLabelTileItems_.clear();
     nodeItems_.clear();
-    facilityItems_.clear();
     hideFacilityDetail();
     focusItems_.clear();
     selectionItems_.clear();
@@ -979,114 +810,90 @@ void MapView::rebuild() {
     focusScenePos_ = geoFocusPos;
     hasFocusPos_ = true;
 
-    if (layerMode_ == MapLayerMode::Schematic) {
-        // 纯路网模式同样提取真实高德街道骨架（而非停留在示意网格或上一个站点的校园路网），
-        // 确保切换任意景点后纯路网与实景卫星/平面图保持一致。
-        if (roadGraphReady()) {
+    if (layerMode_ == MapLayerMode::Schematic || layerMode_ == MapLayerMode::Amap2D) {
+        const bool is2D = (layerMode_ == MapLayerMode::Amap2D);
+        const bool ready = roadGraphReady();
+        if (ready) {
             const QRectF world = sceneWorldRect();
             if (!world.isEmpty()) {
                 mapBounds_ = world;
                 focusScenePos_ = world.contains(geoFocusPos) ? geoFocusPos : world.center();
             }
         }
-        setBackgroundBrush(mapSkin(QColor(242, 245, 240)));
-        drawBackdrop();
+        hasFocusPos_ = true;
+        setBackgroundBrush(is2D ? mapSkin(QColor(244, 242, 237)) : mapSkin(QColor(242, 245, 240)));
+        if (!is2D) {
+            drawBackdrop();
+        }
+        // 平面图与纯路网统一采用 LocalTileLayer 矢量瓦片管线：
+        // - 所有地点图标与文字统一存于 VectorTile（TileLayerId::Labels），格式与避让完全一致；
+        // - 平面图开启真实湖泊/绿地/校园/建筑区块与设施图标，纯路网关闭区块层以清晰区分。
+        vectorLayer_ = new LocalTileLayer();
+        vectorLayer_->setTileSource(&tileSource_);
+        vectorLayer_->setLanduseVisible(is2D);
+        vectorLayer_->setFacilityIconsVisible(is2D);
+        vectorLayer_->setFacilityLabelsVisible(showFacilityLabels_);
+        vectorLayer_->setRoadVisible(ready && showRoadOverlay_);
+        vectorLayer_->setLabelsVisible(ready);
+        vectorLayer_->setRoadColorFn([this](const travel::ui::TileFeature& f) {
+            const int eid = f.props.value(QStringLiteral("eid"), -1).toInt();
+            if (eid >= 0 && service_ != nullptr) {
+                return roadColor(service_->graph().congestion(eid, clock_));
+            }
+            return QColor(120, 132, 146);
+        });
+        lastSyncedNodes_ = service_->graph().nodeCount();
+        lastSyncedEdges_ = service_->graph().edgeCount();
+        syncVectorLabelsToTileSource();
+        tileSource_.setGraph(&service_->graph(), mapBounds_, currentGraphKey());
+        vectorLayer_->setWorldRect(mapBounds_);
+        vectorLayer_->setStyle(MapStyle::forZoom(currentTileZoom()));
+        activeTileZoom_ = -1;
+        scene_->addItem(vectorLayer_);
         scene_->setSceneRect(panSceneRect(mapBounds_));
         userZoomed_ = false;
         fitAll();
         loadRoadSkeletonOnly();
+        if (is2D) {
+            loadRealLanduseOnly();
+        }
         const QString targetTag = customGeoActive_
                                       ? customGeoName_
                                       : QString::fromStdString(service_->site().name);
-        if (roadGraphReady()) {
+        if (vectorLayer_ != nullptr && service_ != nullptr && roadGraphReady()) {
+            vectorLayer_->setRoadVisible(showRoadOverlay_);
+            vectorLayer_->setLabelsVisible(true);
             const QRectF newWorld = sceneWorldRect();
             if (!newWorld.isEmpty() && newWorld != mapBounds_) {
                 mapBounds_ = newWorld;
                 focusScenePos_ = newWorld.contains(geoFocusPos) ? geoFocusPos : newWorld.center();
-                drawBackdrop();
+                if (!is2D) drawBackdrop();
+                tileSource_.setGraph(&service_->graph(), newWorld, currentGraphKey());
+                vectorLayer_->setWorldRect(newWorld);
                 scene_->setSceneRect(panSceneRect(newWorld));
                 fitAll();
             }
-            emit tileStatusChanged(
-                QStringLiteral("「%1」纯矢量路网 · 真实街道骨架").arg(targetTag));
-        } else {
+            if (!is2D) {
+                emit tileStatusChanged(
+                    QStringLiteral("「%1」纯矢量路网 · 真实街道骨架").arg(targetTag));
+            }
+        } else if (!is2D) {
             emit tileStatusChanged(QStringLiteral("正在提取「%1」真实路网...").arg(targetTag));
         }
     } else {
-        setBackgroundBrush(layerMode_ == MapLayerMode::AmapSatellite ? QColor(20, 28, 36)
-                                                                     : mapSkin(QColor(244, 242, 237)));
-        if (layerMode_ == MapLayerMode::Amap2D) {
-            // 仅当真实路网已就绪时才用路网包围盒；否则保持真实瓦片世界范围 (0,0,worldW,worldH)，
-            // 避免切换站点时闪出 Dataset::buildSite 的固定假网格路网与错位视野。
-            const bool ready = roadGraphReady();
-            if (ready) {
-                const QRectF world = sceneWorldRect();
-                if (!world.isEmpty()) {
-                    mapBounds_ = world;
-                    focusScenePos_ = world.contains(geoFocusPos) ? geoFocusPos : world.center();
-                }
-            }
-            hasFocusPos_ = true;
-            // 平面图改为矢量底图：不再下载 256px 栅格瓦片，几何以矢量存储、
-            // 由 QPainterPath 在设备坐标系现画，放大到任意倍数都重新栅格化。
-            vectorLayer_ = new LocalTileLayer();
-            vectorLayer_->setTileSource(&tileSource_);
-            vectorLayer_->setFacilityLabelsVisible(showFacilityLabels_);
-            vectorLayer_->setRoadVisible(ready && showRoadOverlay_);
-            vectorLayer_->setLabelsVisible(ready);
-            vectorLayer_->setRoadColorFn([this](const travel::ui::TileFeature& f) {
-                // eid 是路网中的边序号，用它查当前时刻的拥堵度再着色；
-                // 没有 eid（例如建筑/注记层误入）时退回中性色。
-                const int eid = f.props.value(QStringLiteral("eid"), -1).toInt();
-                if (eid >= 0 && service_ != nullptr) {
-                    return roadColor(service_->graph().congestion(eid, clock_));
-                }
-                return QColor(120, 132, 146);
-            });
-            lastSyncedNodes_ = service_->graph().nodeCount();
-            lastSyncedEdges_ = service_->graph().edgeCount();
-            tileSource_.setGraph(&service_->graph(), mapBounds_, currentGraphKey());
-            vectorLayer_->setWorldRect(mapBounds_);
-            vectorLayer_->setStyle(MapStyle::forZoom(currentTileZoom()));
-            activeTileZoom_ = -1;
-            scene_->addItem(vectorLayer_);
-            scene_->setSceneRect(panSceneRect(mapBounds_));
-            userZoomed_ = false;
-            fitAll();
-            // 底图已矢量化，但「从高德纯路网图层提取真实街道骨架」的链路仍然保留：
-            // 它只下载隐藏的路网图层用于提取，不产生可见像素瓦片。
-            loadRoadSkeletonOnly();
-            // 同步/异步拉取同网格真实高德 2D 平面图瓦片，提取真实湖泊、绿地、广场与建筑轮廓
-            loadRealLanduseOnly();
-            // 若缓存命中同步完成了提取，需要立即同步新路网包围盒并重新适配视野。
-            if (vectorLayer_ != nullptr && service_ != nullptr && roadGraphReady()) {
-                vectorLayer_->setRoadVisible(showRoadOverlay_);
-                vectorLayer_->setLabelsVisible(true);
-                const QRectF newWorld = sceneWorldRect();
-                if (!newWorld.isEmpty() && newWorld != mapBounds_) {
-                    mapBounds_ = newWorld;
-                    focusScenePos_ = newWorld.contains(geoFocusPos) ? geoFocusPos : newWorld.center();
-                    tileSource_.setGraph(&service_->graph(), newWorld, currentGraphKey());
-                    vectorLayer_->setWorldRect(newWorld);
-                    scene_->setSceneRect(panSceneRect(newWorld));
-                    fitAll();
-                }
-            }
-        } else {
-            // 必须先 setSceneRect + fitAll() 再铺卫星瓦片，否则 loadRealMapTiles()
-            // 会读取切换前的旧 viewScale 与旧视口矩形，导致初始层级与提取区域错乱。
-            scene_->setSceneRect(panSceneRect(mapBounds_));
-            userZoomed_ = false;
-            fitAll();
-            loadRealMapTiles();
-        }
+        setBackgroundBrush(QColor(20, 28, 36));
+        // 必须先 setSceneRect + fitAll() 再铺卫星瓦片，否则 loadRealMapTiles()
+        // 会读取切换前的旧 viewScale 与旧视口矩形，导致初始层级与提取区域错乱。
+        scene_->setSceneRect(panSceneRect(mapBounds_));
+        userZoomed_ = false;
+        fitAll();
+        loadRealMapTiles();
     }
 
     clearGraphItems();
     if (roadGraphReady()) {
         drawRoads();
         drawNodes();
-        drawFacilityMarkers();
         drawFocusLandmark();
         drawSelection();
     } else {
@@ -1094,7 +901,6 @@ void MapView::rebuild() {
     }
     // 场景尺寸与视图变换都已确定，此时才能正确推导瓦片层级并加载可见瓦片。
     refreshVectorTiles();
-    refreshPoiLabelTiles(true);
     // scene_->clear() 删掉了包括路线在内的所有图元，切站点/换图层后要补画。
     redrawCachedRoute();
 }
@@ -1902,194 +1708,6 @@ void MapView::refreshRasterTiles() {
     layoutRasterGrid(want, false);
 }
 
-void MapView::clearPoiLabelTiles() {
-    ++poiLabelGen_;
-    if (poiLabelClipItem_ != nullptr) {
-        if (scene_ != nullptr) scene_->removeItem(poiLabelClipItem_);
-        delete poiLabelClipItem_;  // 自动销毁所有子瓦片图元
-        poiLabelClipItem_ = nullptr;
-    } else {
-        for (QGraphicsItem* it : poiLabelTileItems_) {
-            if (scene_ != nullptr) scene_->removeItem(it);
-            delete it;
-        }
-    }
-    poiLabelTileItems_.clear();
-    activePoiLabelZoom_ = -1;
-    poiLabelWorld_ = QRectF();
-}
-
-void MapView::refreshPoiLabelTiles(bool forceReload) {
-    // 仅在「高德平面图」与「纯路网」模式下同步叠加卫星图同源的高德真实地点标签层（style=8&ltype=4）；
-    // 严格裁剪在景区/校园边界 mapBounds_ 内，范围之外不加载也不显示任何标签。
-    if (layerMode_ != MapLayerMode::Amap2D && layerMode_ != MapLayerMode::Schematic) {
-        if (poiLabelClipItem_ != nullptr || !poiLabelTileItems_.isEmpty()) clearPoiLabelTiles();
-        return;
-    }
-    if (!poiBaseReady_ || scene_ == nullptr || poiBaseCellW_ <= 1e-6 || mapBounds_.isEmpty()) return;
-
-    double gcjLat = 0.0, gcjLon = 0.0;
-    int baseZoom = poiBaseZoom_;
-    if (!currentSiteGeo(gcjLat, gcjLon, baseZoom)) return;
-    const double vs = viewScale();
-    if (vs <= 0.0) return;
-
-    const double rawLevel =
-        std::log2(std::max(1e-9, 156543.03392 * std::cos(gcjLat * kPi / 180.0) * vs));
-    int want = static_cast<int>(std::lround(rawLevel));
-    want = std::clamp(want, poiBaseZoom_, 18);
-
-    // 仅计算当前视口与景区/校园有效范围的交集，范围之外不拉取任何标签瓦片
-    const QRectF vis = mapToScene(viewport()->rect()).boundingRect();
-    const QRectF need = vis.intersected(mapBounds_);
-    if (need.isEmpty()) {
-        clearPoiLabelTiles();
-        return;
-    }
-    if (!forceReload && want == activePoiLabelZoom_ && poiLabelClipItem_ != nullptr &&
-        poiLabelClipItem_->rect() == mapBounds_ && !poiLabelWorld_.isEmpty() &&
-        poiLabelWorld_.contains(need)) {
-        return;
-    }
-
-    clearPoiLabelTiles();
-    activePoiLabelZoom_ = want;
-    const int gen = poiLabelGen_;
-
-    // 创建严格裁剪到景区/校园范围 mapBounds_ 的容器，跨边界的瓦片超出部分将被精确裁除
-    poiLabelClipItem_ = new QGraphicsRectItem(mapBounds_);
-    poiLabelClipItem_->setPen(Qt::NoPen);
-    poiLabelClipItem_->setBrush(Qt::NoBrush);
-    poiLabelClipItem_->setFlag(QGraphicsItem::ItemClipsChildrenToShape, true);
-    poiLabelClipItem_->setAcceptedMouseButtons(Qt::NoButton);
-    poiLabelClipItem_->setZValue(1.6);  // 位于区块与路网之上，基础设施图标与起终点图钉之下
-    poiLabelClipItem_->setOpacity(0.92);
-    scene_->addItem(poiLabelClipItem_);
-
-    const double ratio = std::pow(2.0, want - poiBaseZoom_);
-    const double cellW = poiBaseCellW_ / ratio;
-    if (cellW <= 1e-6) return;
-
-    const double leftFracBase = poiBaseStartX_ + need.left() / poiBaseCellW_;
-    const double rightFracBase = poiBaseStartX_ + need.right() / poiBaseCellW_;
-    const double topFracBase = poiBaseStartY_ + need.top() / poiBaseCellW_;
-    const double bottomFracBase = poiBaseStartY_ + need.bottom() / poiBaseCellW_;
-
-    int tx0 = static_cast<int>(std::floor(leftFracBase * ratio));
-    int tx1 = static_cast<int>(std::floor(rightFracBase * ratio));
-    int ty0 = static_cast<int>(std::floor(topFracBase * ratio));
-    int ty1 = static_cast<int>(std::floor(bottomFracBase * ratio));
-
-    // 限制单屏最多 8x8 张标注瓦片，避免极端缩小时请求爆炸
-    constexpr int kMaxSpan = 8;
-    if (tx1 - tx0 + 1 > kMaxSpan) {
-        const int mid = (tx0 + tx1) / 2;
-        tx0 = mid - kMaxSpan / 2;
-        tx1 = tx0 + kMaxSpan - 1;
-    }
-    if (ty1 - ty0 + 1 > kMaxSpan) {
-        const int mid = (ty0 + ty1) / 2;
-        ty0 = mid - kMaxSpan / 2;
-        ty1 = ty0 + kMaxSpan - 1;
-    }
-
-    const int maxTile = (1 << want) - 1;
-    tx0 = std::clamp(tx0, 0, maxTile);
-    tx1 = std::clamp(tx1, 0, maxTile);
-    ty0 = std::clamp(ty0, 0, maxTile);
-    ty1 = std::clamp(ty1, 0, maxTile);
-
-    const double worldLeft = (static_cast<double>(tx0) / ratio - poiBaseStartX_) * poiBaseCellW_;
-    const double worldTop = (static_cast<double>(ty0) / ratio - poiBaseStartY_) * poiBaseCellW_;
-    poiLabelWorld_ = QRectF(worldLeft, worldTop,
-                            (tx1 - tx0 + 1) * cellW,
-                            (ty1 - ty0 + 1) * cellW);
-
-    QDir().mkpath(QStringLiteral("cache/tiles"));
-    const double itemScale = cellW / 256.0;
-
-    for (int ty = ty0; ty <= ty1; ++ty) {
-        for (int tx = tx0; tx <= tx1; ++tx) {
-            auto* item = new QGraphicsPixmapItem(poiLabelClipItem_);
-            item->setTransformationMode(Qt::SmoothTransformation);
-            item->setAcceptedMouseButtons(Qt::NoButton);
-            item->setScale(itemScale);
-            const double sx = (static_cast<double>(tx) / ratio - poiBaseStartX_) * poiBaseCellW_;
-            const double sy = (static_cast<double>(ty) / ratio - poiBaseStartY_) * poiBaseCellW_;
-            item->setPos(sx, sy);
-            item->setVisible(false);
-            poiLabelTileItems_.append(item);
-
-            const QString layerKey = QStringLiteral("amappoi");
-            const QString cacheFile = tileCachePath(layerKey, want, tx, ty);
-            if (QFile::exists(cacheFile)) {
-                QImage cached(cacheFile);
-                if (!cached.isNull()) {
-                    item->setPixmap(QPixmap::fromImage(adaptPoiLabelForTheme(cached)));
-                    item->setVisible(true);
-                    continue;
-                }
-            }
-
-            const int serverIdx = ((tx + ty) & 3) + 1;
-            const QString directUrl = travel::ui::amapPoiLabelTileUrl(tx, ty, want, serverIdx);
-            const QString proxyUrl = travel::ui::serverTileUrl(layerKey, tx, ty, want);
-            const QString primaryUrl = proxyUrl.isEmpty() ? directUrl : proxyUrl;
-            const QString fallbackUrl = proxyUrl.isEmpty() ? QString() : directUrl;
-
-            QNetworkRequest req{QUrl(primaryUrl)};
-            req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
-            QNetworkReply* reply = net_->get(req);
-            connect(reply, &QNetworkReply::finished, this,
-                    [this, reply, cacheFile, fallbackUrl, item, gen]() {
-                QImage img;
-                if (reply->error() == QNetworkReply::NoError) {
-                    const QByteArray data = reply->readAll();
-                    if (img.loadFromData(data)) {
-                        QFile out(cacheFile);
-                        if (out.open(QIODevice::WriteOnly)) {
-                            out.write(data);
-                            out.close();
-                            pruneTileCacheIfNeeded();
-                        }
-                    }
-                }
-                reply->deleteLater();
-                if (gen != poiLabelGen_) return;
-                if (img.isNull() && !fallbackUrl.isEmpty()) {
-                    QNetworkRequest fbReq{QUrl(fallbackUrl)};
-                    fbReq.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
-                    QNetworkReply* fbReply = net_->get(fbReq);
-                    connect(fbReply, &QNetworkReply::finished, this,
-                            [this, fbReply, cacheFile, item, gen]() {
-                        QImage fbImg;
-                        if (fbReply->error() == QNetworkReply::NoError) {
-                            const QByteArray data = fbReply->readAll();
-                            if (fbImg.loadFromData(data)) {
-                                QFile out(cacheFile);
-                                if (out.open(QIODevice::WriteOnly)) {
-                                    out.write(data);
-                                    out.close();
-                                    pruneTileCacheIfNeeded();
-                                }
-                            }
-                        }
-                        fbReply->deleteLater();
-                        if (gen != poiLabelGen_ || fbImg.isNull()) return;
-                        item->setPixmap(QPixmap::fromImage(adaptPoiLabelForTheme(fbImg)));
-                        item->setVisible(true);
-                    });
-                    return;
-                }
-                if (!img.isNull()) {
-                    item->setPixmap(QPixmap::fromImage(adaptPoiLabelForTheme(img)));
-                    item->setVisible(true);
-                }
-            });
-        }
-    }
-}
-
 void MapView::refreshZoomDependentOverlays() {
     // 叠加层（节点、图钉、路径）的线宽/字号按屏幕像素给定，
     // 视图缩放变化后必须重算一次，否则会跟着视图一起膨胀。
@@ -2137,6 +1755,9 @@ void MapView::drawRoads() {
 }
 
 void MapView::drawNodes() {
+    // 矢量瓦片模式下（高德平面图与纯路网），所有节点图标与文字均存于 VectorTile::Labels
+    // 并由 MapRenderer 统一纯矢量绘制（零 QGraphicsItem 缩放重建），此处仅保留卫星图绘制。
+    if (vectorBaseActive() && vectorLayer_ != nullptr) return;
     const ts::DirectedGraph& g = service_->graph();
     // 屏幕像素 -> 场景单位：点位半径与文字大小按屏幕像素给定，放大后不膨胀。
     const double s = pxToScene(1.0);
@@ -2517,7 +2138,6 @@ void MapView::zoomIn() {
     scale(1.22, 1.22);
     refreshVectorTiles();
     refreshRasterTiles();
-    refreshPoiLabelTiles();
     refreshZoomDependentOverlays();
 }
 
@@ -2526,7 +2146,6 @@ void MapView::zoomOut() {
     scale(1.0 / 1.22, 1.0 / 1.22);
     refreshVectorTiles();
     refreshRasterTiles();
-    refreshPoiLabelTiles();
     refreshZoomDependentOverlays();
 }
 
@@ -2536,7 +2155,6 @@ void MapView::resizeEvent(QResizeEvent* event) {
         fitAll();
     }
     refreshVectorTiles();
-    refreshPoiLabelTiles();
     refreshZoomDependentOverlays();
     repositionFacilityCard();
 }
@@ -2547,7 +2165,6 @@ void MapView::showEvent(QShowEvent* event) {
         fitAll();
     }
     refreshVectorTiles();
-    refreshPoiLabelTiles();
     refreshZoomDependentOverlays();
 }
 
@@ -2559,7 +2176,6 @@ void MapView::wheelEvent(QWheelEvent* event) {
     // 而不是让已有位图被双线性插值拉伸。
     refreshVectorTiles();
     refreshRasterTiles();
-    refreshPoiLabelTiles();
     refreshZoomDependentOverlays();
     event->accept();
 }
@@ -2580,31 +2196,23 @@ void MapView::setPickMode(int mode) {
 }
 
 int MapView::hitTestFacility(const QPoint& viewportPos) const {
-    if (service_ == nullptr || scene_ == nullptr || layerMode_ != MapLayerMode::Amap2D) {
+    if (service_ == nullptr || scene_ == nullptr || layerMode_ != MapLayerMode::Amap2D || !roadGraphReady()) {
         return ts::kInvalidNode;
     }
-    // 使用 QGraphicsView::items(viewportPos) 能精确命中启用了 ItemIgnoresTransformations 的图标
-    const QList<QGraphicsItem*> hits = items(viewportPos);
-    for (QGraphicsItem* item : hits) {
-        const QVariant v = item->data(kFacilityRole);
-        if (v.isValid()) return v.toInt();
-    }
-    // 适当放宽点击热区（14px 屏幕半径），确保高德平面图设施图标好点不费力
+    // 基础设施图标统一存储在 VectorTile 并由 MapRenderer 绘制，此处按 16px 屏幕半径直接命中设施节点
     const QPointF scenePos = mapToScene(viewportPos);
-    const double maxDist = pxToScene(14.0);
+    const double maxDist = pxToScene(16.0);
     double bestDist = maxDist;
     int bestNode = ts::kInvalidNode;
     const ts::DirectedGraph& g = service_->graph();
-    for (QGraphicsItem* item : facilityItems_) {
-        const QVariant v = item->data(kFacilityRole);
-        if (!v.isValid()) continue;
-        const int nid = v.toInt();
-        if (nid < 0 || nid >= g.nodeCount()) continue;
-        const QPointF np = mapPoint(g.node(nid).x, g.node(nid).y);
+    for (int i = 0; i < g.nodeCount(); ++i) {
+        const auto& n = g.node(i);
+        if (n.kind != ts::NodeKind::Facility) continue;
+        const QPointF np = mapPoint(n.x, n.y);
         const double d = std::hypot(np.x() - scenePos.x(), np.y() - scenePos.y());
         if (d < bestDist) {
             bestDist = d;
-            bestNode = nid;
+            bestNode = i;
         }
     }
     return bestNode;
@@ -2721,7 +2329,6 @@ void MapView::mouseReleaseEvent(QMouseEvent* event) {
         if (wasPanning) {
             refreshVectorTiles();
             refreshRasterTiles();
-            refreshPoiLabelTiles();
         }
         event->accept();
         return;

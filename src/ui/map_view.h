@@ -108,8 +108,8 @@ private:
     void repositionFacilityCard();
     void showFacilityDetail(int nodeId);
     void hideFacilityDetail();
-    void clearFacilityItems();
-    void drawFacilityMarkers();
+    void updateFacilityHighlight();
+    void syncVectorLabelsToTileSource();
     // 统一读取当前站点/自定义目标的 GCJ-02 经纬度与基准缩放层级，避免各处混用 WGS-84/GCJ-02 纬度
     bool currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom) const;
     void updateViewportCursor();
@@ -161,10 +161,6 @@ private:
     // 卫星图影像金字塔：按当前视图比例换算目标瓦片层级并重载。
     // 影像本身不可矢量化，只能靠换更高层级的瓦片提升清晰度。
     void refreshRasterTiles();
-    // 同步高德卫星图同源的纯透明地点标签层（style=8&ltype=4）到平面图与纯路网，
-    // 支持按当前缩放倍数自动换级与平移补铺，自动适配浅色/深色皮肤。
-    void refreshPoiLabelTiles(bool forceReload = false);
-    void clearPoiLabelTiles();
     // 子瓦片缺失（高德返回「无影像」占位图）时向上递归取父瓦片裁切放大，
     // 即标准金字塔降级：宁愿用一层的模糊影像，也不能留空白。
     void fetchSatelliteAncestor(int zoom, int tx, int ty, int gx, int gy,
@@ -182,10 +178,8 @@ private:
     QNetworkAccessManager* net_ = nullptr;
     QGraphicsItem* backdropItem_ = nullptr;
     QList<QGraphicsItem*> tileItems_;
-    QGraphicsRectItem* poiLabelClipItem_ = nullptr;
-    QList<QGraphicsItem*> poiLabelTileItems_;
     QList<QGraphicsItem*> nodeItems_;
-    QList<QGraphicsItem*> facilityItems_;
+    QGraphicsItem* facilityHighlightItem_ = nullptr;
     QList<QGraphicsItem*> focusItems_;
     QList<QGraphicsItem*> selectionItems_;
     QList<QGraphicsItem*> pathItems_;
@@ -262,15 +256,12 @@ private:
     QRectF rasterTileWorld_;         // 最近一次影像网格覆盖的场景范围
     void layoutRasterGrid(int zoom, bool feedExtractor);
 
-    // ---- 平面图 / 纯路网同步地点标签层（高德 style=8&ltype=4）----
+    // ---- 真实景点经纬度投影基准（供同步地点写入 VectorTile）----
     int poiBaseZoom_ = 16;
     int poiBaseStartX_ = 0;
     int poiBaseStartY_ = 0;
     double poiBaseCellW_ = 0.0;
     bool poiBaseReady_ = false;
-    int activePoiLabelZoom_ = -1;
-    QRectF poiLabelWorld_;
-    int poiLabelGen_ = 0;
 
     // ---- 矢量瓦片底图状态 ----
     travel::ui::TileSource tileSource_;        // 矢量瓦片数据源（内存/磁盘/即时生成）
