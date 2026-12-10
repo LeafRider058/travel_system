@@ -555,9 +555,11 @@ bool RemoteStore::fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* er
         entry.id = obj.value("id").toInt();
         entry.title = obj.value("title").toString().toStdString();
         entry.authorId = obj.value("authorId").toString().toStdString();
+        entry.authorUid = obj.value("authorUid").toInt(0);
         entry.authorName = obj.value("authorName").toString().toStdString();
         entry.destination = obj.value("destination").toString().toStdString();
         entry.sourceInfo = obj.value("sourceInfo").toString().toStdString();
+        entry.ipLocation = obj.value("ipLocation").toString().toStdString();
         entry.content = obj.value("content").toString().toStdString();
         entry.tags.clear();
         for (const QJsonValue& tag : obj.value("tags").toArray()) entry.tags.push_back(tag.toString().toStdString());
@@ -572,10 +574,12 @@ bool RemoteStore::fetchDiaries(std::vector<travel::DiaryEntry>* out, QString* er
             comment.id = item.value("id").toInt();
             comment.parentId = item.value("parentId").toInt();
             comment.author = item.value("author").toString().toStdString();
+            comment.authorUid = item.value("authorUid").toInt(0);
             comment.rating = item.value("rating").toDouble(0.0);
             comment.content = item.value("content").toString().toStdString();
             comment.source = item.value("source").toString().toStdString();
             comment.date = item.value("date").toString().toStdString();
+            comment.ipLocation = item.value("ipLocation").toString().toStdString();
             comment.likes = item.value("likes").toInt();
             comment.dislikes = item.value("dislikes").toInt();
             // 「我投过什么票」只有带令牌读取时服务端才算得出来，游客拿到的是 0。
@@ -608,6 +612,9 @@ bool RemoteStore::pushDiary(const travel::DiaryEntry& entry, int* outId, QString
     payload.insert("authorName", QString::fromStdString(entry.authorName));
     payload.insert("destination", QString::fromStdString(entry.destination));
     payload.insert("sourceInfo", QString::fromStdString(entry.sourceInfo));
+    if (!entry.ipLocation.empty()) {
+        payload.insert("ipLocation", QString::fromStdString(entry.ipLocation));
+    }
     payload.insert("content", QString::fromStdString(entry.content));
     QJsonArray tags;
     for (const std::string& tag : entry.tags) tags.append(QString::fromStdString(tag));
@@ -717,7 +724,8 @@ bool RemoteStore::rateDiary(int diaryId, double score, QString* error) {
 }
 
 bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, QString* error,
-                             QString* outContent, int* outCommentId, bool* outFiltered) {
+                             QString* outContent, int* outCommentId, bool* outFiltered,
+                             QString* outIpLocation) {
     QJsonObject payload;
     payload.insert("author", QString::fromStdString(comment.author));
     payload.insert("rating", comment.rating);
@@ -748,6 +756,45 @@ bool RemoteStore::addComment(int diaryId, const travel::DiaryComment& comment, Q
         *outContent = returned.isEmpty() ? QString::fromStdString(comment.content) : returned;
     }
     if (outFiltered != nullptr) *outFiltered = obj.value("filtered").toBool(false);
+    if (outIpLocation != nullptr) *outIpLocation = obj.value("ipLocation").toString();
+    return true;
+}
+
+bool RemoteStore::uploadAvatar(int uid, const QByteArray& pngBytes, QString* error) {
+    QJsonObject payload;
+    payload.insert("pngBase64", QString::fromLatin1(pngBytes.toBase64()));
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/avatar").arg(uid), patchJson(payload),
+                 &status, &body, &err, -1, uid)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("上传头像失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool RemoteStore::deleteAvatar(int uid, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("DELETE", QStringLiteral("/api/users/%1/avatar").arg(uid), QByteArray(),
+                 &status, &body, &err, -1, uid)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("清除远端头像失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
     return true;
 }
 

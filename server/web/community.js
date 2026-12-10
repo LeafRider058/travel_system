@@ -143,6 +143,38 @@
     }
   }
 
+  const AVATAR_GRADIENTS = [
+    "linear-gradient(135deg,#2563eb,#06b6d4)",
+    "linear-gradient(135deg,#7c3aed,#ec4899)",
+    "linear-gradient(135deg,#059669,#10b981)",
+    "linear-gradient(135deg,#d97706,#f59e0b)",
+    "linear-gradient(135deg,#e11d48,#f97316)",
+    "linear-gradient(135deg,#0284c7,#38bdf8)",
+    "linear-gradient(135deg,#4f46e5,#818cf8)",
+    "linear-gradient(135deg,#0d9488,#2dd4bf)",
+  ];
+
+  function avatarHtml(name, uid, size = 22) {
+    const clean = String(name || "").trim();
+    const initial = clean ? clean[0].toUpperCase() : "游";
+    let h = 2166136261;
+    for (let i = 0; i < clean.length; i++) {
+      h ^= clean.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    const bg = AVATAR_GRADIENTS[h % AVATAR_GRADIENTS.length];
+    const fs = Math.max(10, Math.round(size * 0.48));
+    const imgTag = uid > 0
+      ? `<img src="${apiBase()}/api/users/${uid}/avatar" alt="" onerror="this.remove()" />`
+      : "";
+    return `<span class="user-avatar" style="width:${size}px;height:${size}px;font-size:${fs}px;background:${bg};">${esc(initial)}${imgTag}</span>`;
+  }
+
+  function formatIpBadge(ipLoc) {
+    const s = String(ipLoc || "").trim();
+    return `IP属地：${s || "未知"}`;
+  }
+
   function renderDiaryList() {
     const q = ($("#diarySearchInput").value || "").trim().toLowerCase();
     const list = state.diaries.filter((d) => !q || `${d.title} ${d.destination} ${d.authorName}`.toLowerCase().includes(q));
@@ -160,7 +192,7 @@
             <span>★ ${avg} · 💬 ${(d.comments || []).length}</span>
           </div>
           <h4>${esc(d.title)}</h4>
-          <p>✍️ ${esc(d.authorName)} · 🔥 ${d.views}</p>
+          <p class="author-inline">${avatarHtml(d.authorName, d.authorUid || 0, 20)}<span>${esc(d.authorName)}</span><span class="ip-tag">${esc(formatIpBadge(d.ipLocation))}</span><span>· 🔥 ${d.views}</span></p>
         </div>`;
     }).join("");
     el.querySelectorAll(".diary-item").forEach((node) => {
@@ -188,16 +220,18 @@
     });
 
     const renderCard = (c, isReply) => {
+      const av = avatarHtml(c.author, c.authorUid || 0, isReply ? 20 : 24);
+      const ipText = esc(formatIpBadge(c.ipLocation));
       if (c.hidden || c.status === "hidden") {
         return `<div class="comment-card ${isReply ? "reply" : ""} hidden-comment">
-          <div class="comment-top"><span>${esc(c.author)} · ${esc(c.date)}</span><span>管理员已屏蔽</span></div>
+          <div class="comment-top"><span class="author-inline">${av}<span>${esc(c.author)}</span><span>· ${esc(c.date)}</span><span class="ip-tag">${ipText}</span></span><span>管理员已屏蔽</span></div>
           <div>🚫 该评论因违规已被管理员屏蔽</div>
         </div>`;
       }
       return `<div class="comment-card ${isReply ? "reply" : ""}">
         <div class="comment-top">
-          <span><span class="comment-author">${esc(c.author)}</span>${isReply ? " 回复" : ` · ★ ${Number(c.rating || 0).toFixed(1)}`}</span>
-          <span>${esc(c.date)}</span>
+          <span class="author-inline">${av}<span class="comment-author">${esc(c.author)}</span>${isReply ? "<span>回复</span>" : `<span>· ★ ${Number(c.rating || 0).toFixed(1)}</span>`}</span>
+          <span>${esc(c.date)} · <span class="ip-tag">${ipText}</span></span>
         </div>
         <div class="comment-body">${esc(c.content)}</div>
         <div class="comment-actions">
@@ -215,7 +249,11 @@
     const col = $("#diaryDetailCol");
     col.innerHTML = `
       <div class="detail-hero">
-        <div class="detail-meta"><span>📍 ${esc(d.destination)}</span><span>✍️ ${esc(d.authorName)}</span></div>
+        <div class="detail-meta">
+          <span class="author-inline">${avatarHtml(d.authorName, d.authorUid || 0, 24)}<strong>${esc(d.authorName)}</strong></span>
+          <span>📍 ${esc(d.destination)}</span>
+          <span class="ip-pill-hero">${esc(formatIpBadge(d.ipLocation))}</span>
+        </div>
         <h2>${esc(d.title)}</h2>
         <div class="detail-meta"><span>🔥 热度 ${d.views}</span><span>⭐ 均分 ${avg}（${d.ratingCount} 人评）</span><span>💬 ${comments.length} 条评论</span></div>
       </div>

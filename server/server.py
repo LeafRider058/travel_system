@@ -22,6 +22,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -37,6 +38,91 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
+
+_IP_GEO_CACHE: dict[str, str] = {}
+_IP_GEO_LOCK = threading.Lock()
+
+
+def _normalize_region_name(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    for suffix in ("维吾尔自治区", "壮族自治区", "回族自治区", "自治区", "特别行政区", "省", "市"):
+        if len(s) > len(suffix) and s.endswith(suffix):
+            s = s[:-len(suffix)]
+            break
+    return s.strip()
+
+
+def resolve_ip_location(ip_raw: str) -> str:
+    ip = (ip_raw or "").strip()
+    if ip.startswith("::ffff:"):
+        ip = ip[7:]
+    if not ip:
+        return "未知"
+    try:
+        addr = ipaddress.ip_address(ip)
+        if addr.is_loopback:
+            return "本地"
+        if addr.is_private or addr.is_link_local or addr.is_reserved:
+            return "局域网"
+    except ValueError:
+        return "未知"
+
+    with _IP_GEO_LOCK:
+        cached = _IP_GEO_CACHE.get(ip)
+    if cached is not None:
+        return cached
+
+    loc = ""
+    # 1) 国内高可用 IP 归属地接口（太平洋电脑网 HTTPS，中文省市，延迟低）
+    try:
+        req = Request(
+            f"https://whois.pconline.com.cn/ipJson.jsp?ip={ip}&json=true",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urlopen(req, timeout=2.5) as resp:
+            raw_bytes = resp.read(8192)
+            text = raw_bytes.decode("gbk", errors="ignore").strip()
+            data = json.loads(text)
+            pro = _normalize_region_name(str(data.get("pro") or ""))
+            city = _normalize_region_name(str(data.get("city") or ""))
+            addr_text = str(data.get("addr") or "").strip()
+            if pro:
+                loc = pro
+            elif city:
+                loc = city
+            elif addr_text and "保留" not in addr_text and "局域网" not in addr_text:
+                loc = addr_text.split()[0][:12]
+    except Exception:
+        pass
+
+    # 2) 备选：api.vore.top（支持国内省市与海外国家）
+    if not loc:
+        try:
+            req = Request(
+                f"https://api.vore.top/api/IPdata?ip={ip}",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urlopen(req, timeout=2.5) as resp:
+                data = json.loads(resp.read(4096).decode("utf-8", errors="ignore"))
+                ipdata = data.get("ipdata") or {}
+                info1 = _normalize_region_name(str(ipdata.get("info1") or ""))
+                info2 = _normalize_region_name(str(ipdata.get("info2") or ""))
+                if info1:
+                    loc = info1
+                elif info2:
+                    loc = info2
+        except Exception:
+            pass
+
+    result = loc or "未知"
+    with _IP_GEO_LOCK:
+        if len(_IP_GEO_CACHE) > 4096:
+            _IP_GEO_CACHE.clear()
+        _IP_GEO_CACHE[ip] = result
+    return result
+
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -221,6 +307,11 @@ class Store:
                 "ALTER TABLE users ADD COLUMN last_login_at INTEGER NOT NULL DEFAULT 0")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)")
 
+        dcols = {row["name"] for row in self._conn.execute("PRAGMA table_info(diaries)")}
+        if dcols and "ip_location" not in dcols:
+            self._conn.execute(
+                "ALTER TABLE diaries ADD COLUMN ip_location TEXT NOT NULL DEFAULT ''")
+
         ccols = {row["name"] for row in self._conn.execute("PRAGMA table_info(diary_comments)")}
         if ccols:
             if "parent_id" not in ccols:
@@ -241,6 +332,9 @@ class Store:
             if "moderated_at" not in ccols:
                 self._conn.execute(
                     "ALTER TABLE diary_comments ADD COLUMN moderated_at INTEGER NOT NULL DEFAULT 0")
+            if "ip_location" not in ccols:
+                self._conn.execute(
+                    "ALTER TABLE diary_comments ADD COLUMN ip_location TEXT NOT NULL DEFAULT ''")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_comments_parent ON diary_comments(parent_id)")
             self._conn.execute(
@@ -859,9 +953,12 @@ class Store:
                 self._q("SELECT tag FROM diary_tags WHERE diary_id = ?", (did,))]
         media = self._q("SELECT kind, path FROM diary_media WHERE diary_id = ? ORDER BY id", (did,))
         comments = self._q(
-            "SELECT id, author, author_uid, rating, content, source, date, parent_id,"
-            " status, moderation_reason FROM diary_comments"
-            " WHERE diary_id = ? ORDER BY id", (did,))
+            "SELECT c.id, c.author, COALESCE(NULLIF(c.author_uid, 0), u.uid, 0) AS resolved_uid,"
+            " c.rating, c.content, c.source, c.date, c.parent_id,"
+            " c.status, c.moderation_reason, c.ip_location"
+            " FROM diary_comments c"
+            " LEFT JOIN users u ON c.author_uid = 0 AND u.name = c.author"
+            " WHERE c.diary_id = ? ORDER BY c.id", (did,))
         like_rows = self._q(
             "SELECT comment_id, COUNT(*) c FROM comment_reactions WHERE kind = 1"
             " AND comment_id IN (SELECT id FROM diary_comments WHERE diary_id = ?)"
@@ -879,6 +976,15 @@ class Store:
                     " AND comment_id IN (SELECT id FROM diary_comments WHERE diary_id = ?)",
                     (int(viewer_uid), did)):
                 mine[int(r["comment_id"])] = int(r["kind"])
+        diary_author_uid = 0
+        aid_raw = str(row["author_id"] or "").strip()
+        if aid_raw.isdigit():
+            diary_author_uid = int(aid_raw)
+        elif row["author_name"]:
+            u_match = self._q("SELECT uid FROM users WHERE name = ?", (row["author_name"],))
+            if u_match:
+                diary_author_uid = int(u_match[0]["uid"])
+
         comment_list = []
         for c in comments:
             cid = int(c["id"])
@@ -887,7 +993,7 @@ class Store:
                 "id": cid,
                 "parentId": int(c["parent_id"]),
                 "author": c["author"],
-                "authorUid": int(c["author_uid"] or 0),
+                "authorUid": int(c["resolved_uid"] or 0),
                 "rating": float(c["rating"]),
                 "content": HIDDEN_COMMENT_PLACEHOLDER if is_hidden else c["content"],
                 "source": c["source"],
@@ -895,14 +1001,17 @@ class Store:
                 "status": c["status"] or "normal",
                 "hidden": is_hidden,
                 "moderationReason": c["moderation_reason"] or "",
+                "ipLocation": c["ip_location"] or "",
                 "likes": likes.get(cid, 0),
                 "dislikes": dislikes.get(cid, 0),
                 "myReaction": mine.get(cid, 0),
             })
         return {
             "id": did, "title": row["title"], "authorId": row["author_id"],
+            "authorUid": diary_author_uid,
             "authorName": row["author_name"], "destination": row["destination"],
             "sourceInfo": row["source_info"], "content": row["content"],
+            "ipLocation": row["ip_location"] or "",
             "tags": tags,
             "imagePaths": [m["path"] for m in media if m["kind"] == "image"],
             "videoPaths": [m["path"] for m in media if m["kind"] == "video"],
@@ -957,8 +1066,8 @@ class Store:
         self._x(
             "INSERT INTO diaries(id, title, author_id, author_name, destination, source_info,"
             " content, views, rating_sum, rating_count, created_at, compression_algo,"
-            " original_bytes, compressed_bytes, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " original_bytes, compressed_bytes, ip_location, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
             " author_id=excluded.author_id, author_name=excluded.author_name,"
             " destination=excluded.destination, source_info=excluded.source_info,"
@@ -966,13 +1075,15 @@ class Store:
             " rating_sum=excluded.rating_sum, rating_count=excluded.rating_count,"
             " created_at=excluded.created_at, compression_algo=excluded.compression_algo,"
             " original_bytes=excluded.original_bytes,"
-            " compressed_bytes=excluded.compressed_bytes, updated_at=excluded.updated_at",
+            " compressed_bytes=excluded.compressed_bytes,"
+            " ip_location=CASE WHEN excluded.ip_location != '' THEN excluded.ip_location ELSE diaries.ip_location END,"
+            " updated_at=excluded.updated_at",
             (did, d.get("title", ""), d.get("authorId", ""), d.get("authorName", ""),
              d.get("destination", ""), d.get("sourceInfo", ""), d.get("content", ""),
              int(d.get("views", 0)), float(d.get("ratingSum", 0.0)),
              int(d.get("ratingCount", 0)), int(d.get("createdAt", 0)),
              int(d.get("compressionAlgo", 1)), int(d.get("originalContentBytes", 0)),
-             int(d.get("compressedContentBytes", 0)), now))
+             int(d.get("compressedContentBytes", 0)), str(d.get("ipLocation") or ""), now))
 
         self._x("DELETE FROM diary_tags WHERE diary_id = ?", (did,))
         for tag in d.get("tags", []):
@@ -992,12 +1103,12 @@ class Store:
         for c in d.get("comments", []):
             cur = self._x(
                 "INSERT INTO diary_comments(diary_id, author, author_uid, rating, content, source,"
-                " date, created_at, parent_id, status, moderation_reason)"
-                " VALUES(?,?,?,?,?,?,?,?,0,?,?)",
+                " date, created_at, parent_id, status, moderation_reason, ip_location)"
+                " VALUES(?,?,?,?,?,?,?,?,0,?,?,?)",
                 (did, c.get("author", ""), int(c.get("authorUid") or 0),
                  float(c.get("rating", 0.0)), c.get("content", ""), c.get("source", ""),
                  c.get("date", ""), now, c.get("status", "normal") or "normal",
-                 c.get("moderationReason", "")))
+                 c.get("moderationReason", ""), str(c.get("ipLocation") or "")))
             new_id = int(cur.lastrowid)
             old_id = int(c.get("id") or 0)
             if old_id > 0:
@@ -1048,11 +1159,11 @@ class Store:
             author_name = self.user_name(author_uid)
         cur = self._x(
             "INSERT INTO diary_comments(diary_id, author, author_uid, rating, content, source,"
-            " date, created_at, parent_id, status) VALUES(?,?,?,?,?,?,?,?,?,'normal')",
+            " date, created_at, parent_id, status, ip_location) VALUES(?,?,?,?,?,?,?,?,?,'normal',?)",
             (did, author_name, int(author_uid), float(c.get("rating", 0.0)),
              c.get("content", ""), c.get("source", ""),
              c.get("date", "") or time.strftime("%Y-%m-%d"),
-             int(time.time()), parent_id))
+             int(time.time()), parent_id, str(c.get("ipLocation") or "")))
         c["id"] = int(cur.lastrowid)
         self.bump_rev("comments", "diaries")
         return True
@@ -1498,6 +1609,7 @@ class Handler(BaseHTTPRequestHandler):
     store: Store
     signer: TokenSigner
     tile_cache_dir: str = ""
+    avatar_dir: str = ""
     web_dir: str = ""
     downloads_dir: str = ""
     listen_port: int = 8710
@@ -1744,6 +1856,31 @@ class Handler(BaseHTTPRequestHandler):
         cache_sec = 3600 if target.endswith((".png", ".jpg", ".svg", ".ico")) else 30
         self._stream_file(target, ctype, head_only=head_only, cache_seconds=cache_sec)
 
+    def _client_ip(self) -> str:
+        xff = self.headers.get("X-Forwarded-For", "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        xri = self.headers.get("X-Real-IP", "").strip()
+        if xri:
+            return xri
+        if self.client_address:
+            return str(self.client_address[0])
+        return ""
+
+    def _client_ip_location(self) -> str:
+        return resolve_ip_location(self._client_ip())
+
+    def _serve_avatar(self, uid: int) -> None:
+        if not self.avatar_dir:
+            raise ApiError(HTTPStatus.NOT_FOUND, "未设置头像")
+        path = os.path.join(self.avatar_dir, f"u{uid}.png")
+        if not os.path.isfile(path):
+            raise ApiError(HTTPStatus.NOT_FOUND, "未设置头像")
+        with open(path, "rb") as f:
+            data = f.read()
+        self._send_binary(HTTPStatus.OK, "image/png", data,
+                          {"Cache-Control": "public, max-age=300"})
+
     def _dispatch(self, method: str):
         try:
             parts, query = self._path_parts()
@@ -1755,6 +1892,9 @@ class Handler(BaseHTTPRequestHandler):
             route = parts[1:]
             if method == "GET" and len(route) == 5 and route[0] == "tiles":
                 self._serve_tile(route[1], route[2], route[3], route[4])
+                return
+            if method == "GET" and len(route) == 3 and route[0] == "users" and route[1].isdigit() and route[2] == "avatar":
+                self._serve_avatar(int(route[1]))
                 return
             handler = self._route(method, route, query)
             self._send(HTTPStatus.OK, handler)
@@ -2160,6 +2300,30 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST" and route[2:] == ["history"]:
                 store.record_visit(uid, int(self._read_json().get("poiUid", -1)))
                 return {"ok": True}
+            if method == "POST" and route[2:] == ["avatar"]:
+                if not self.avatar_dir:
+                    raise ApiError(HTTPStatus.INTERNAL_SERVER_ERROR, "头像存储目录未初始化")
+                b64 = str(self._read_json().get("pngBase64", "")).strip()
+                if not b64:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "头像数据不能为空")
+                try:
+                    raw = base64.b64decode(b64, validate=True)
+                except Exception:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "头像编码无效")
+                if len(raw) > 512 * 1024 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "仅支持 512KB 以内的 PNG 头像")
+                os.makedirs(self.avatar_dir, exist_ok=True)
+                with open(os.path.join(self.avatar_dir, f"u{uid}.png"), "wb") as f:
+                    f.write(raw)
+                store.bump_rev("users")
+                return {"ok": True}
+            if method == "DELETE" and route[2:] == ["avatar"]:
+                if self.avatar_dir:
+                    p = os.path.join(self.avatar_dir, f"u{uid}.png")
+                    if os.path.isfile(p):
+                        os.remove(p)
+                store.bump_rev("users")
+                return {"ok": True}
 
         # GET /api/diaries
         if method == "GET" and route == ["diaries"]:
@@ -2182,8 +2346,11 @@ class Handler(BaseHTTPRequestHandler):
                                f"游记正文包含违禁词「{'、'.join(body_mod['blockedWords'])}」，禁止发布")
             body["title"] = title_mod["filteredText"]
             body["content"] = body_mod["filteredText"]
+            ip_loc = str(body.get("ipLocation") or "").strip() or self._client_ip_location()
+            body["ipLocation"] = ip_loc
             did = store.upsert_diary(body)
-            return {"id": did, "filtered": title_mod["filtered"] or body_mod["filtered"]}
+            return {"id": did, "ipLocation": ip_loc,
+                    "filtered": title_mod["filtered"] or body_mod["filtered"]}
 
         # POST /api/diaries/import  （批量迁移）
         if method == "POST" and route == ["diaries", "import"]:
@@ -2232,12 +2399,15 @@ class Handler(BaseHTTPRequestHandler):
                         HTTPStatus.BAD_REQUEST,
                         f"评论包含违禁词「{'、'.join(mod['blockedWords'])}」，已被系统拦截，请修改后再发布")
                 body["content"] = mod["filteredText"]
+                ip_loc = self._client_ip_location()
+                body["ipLocation"] = ip_loc
                 if not store.add_comment(did, body, author_uid=uid):
                     raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在或父评论不存在")
                 return {
                     "ok": True,
                     "id": int(body.get("id", 0)),
                     "content": body["content"],
+                    "ipLocation": ip_loc,
                     "filtered": mod["filtered"],
                     "maskedWords": mod["maskedWords"],
                 }
@@ -2297,6 +2467,7 @@ def main() -> int:
     Handler.store = Store(args.db, admin_user=args.admin_user, admin_password=args.admin_password)
     Handler.signer = TokenSigner(secret)
     Handler.tile_cache_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "tiles")
+    Handler.avatar_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "avatars")
     Handler.web_dir = args.web_dir
     Handler.downloads_dir = args.downloads_dir
     Handler.listen_port = args.port

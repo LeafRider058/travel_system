@@ -558,6 +558,14 @@ bool UserSession::setAvatar(const QImage& image, QString* error) {
         return false;
     }
 
+    if (remoteBacked_ && remote_ != nullptr) {
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly)) {
+            QString syncErr;
+            remote_->uploadAvatar(currentUid_, f.readAll(), &syncErr);
+        }
+    }
+
     emit profileChanged(currentUid_);
     if (error != nullptr) error->clear();
     return true;
@@ -572,6 +580,10 @@ bool UserSession::clearAvatar(QString* error) {
     if (!path.isEmpty() && !QFile::remove(path)) {
         if (error != nullptr) *error = QStringLiteral("头像文件删除失败：%1").arg(path);
         return false;
+    }
+    if (remoteBacked_ && remote_ != nullptr) {
+        QString syncErr;
+        remote_->deleteAvatar(currentUid_, &syncErr);
     }
     emit profileChanged(currentUid_);
     if (error != nullptr) error->clear();

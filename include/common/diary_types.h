@@ -50,6 +50,8 @@ struct DiaryComment {
     // 用 vector 直接落盘比另建映射表简单得多，也不会出现计数与名单不同步。
     std::vector<std::string> likedBy;
     std::vector<std::string> dislikedBy;
+    int authorUid = 0;         // 评论作者 uid（用于关联自定义头像）
+    std::string ipLocation;    // IP 属地（由服务端解析记录，如「北京」「广东」）
 };
 
 // 「我」对这条评论投过什么票：+1 赞、-1 踩、0 未投。
@@ -123,6 +125,8 @@ struct DiaryEntry {
     CompressionAlgo compressionAlgo = CompressionAlgo::Huffman;
     size_t originalContentBytes = 0;
     size_t compressedContentBytes = 0;
+    int authorUid = 0;         // 发帖作者 uid（用于关联自定义头像）
+    std::string ipLocation;    // 发帖 IP 属地（由服务端解析记录）
 
     double averageRating() const {
         return ratingCount > 0 ? (ratingSum / static_cast<double>(ratingCount)) : 0.0;

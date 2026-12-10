@@ -5,7 +5,6 @@
 #include <QDesktopServices>
 #include <QFrame>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -342,51 +341,6 @@ QWidget* AuthPage::createLoginForm() {
     loginBtn_->setMinimumHeight(44);
     loginBtn_->setCursor(Qt::PointingHandCursor);
     layout->addWidget(loginBtn_);
-    layout->addSpacing(8);
-
-    auto* demoRow = new QHBoxLayout();
-    auto* fillDemoBtn = new QPushButton(QStringLiteral("填入演示账号"), form);
-    fillDemoBtn->setFlat(true);
-    fillDemoBtn->setCursor(Qt::PointingHandCursor);
-    fillDemoBtn->setFixedHeight(22);
-    fillDemoBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:transparent; color:#2563eb; font-size:12px; border:none;"
-        "padding:0px; }"
-        "QPushButton:hover { text-decoration:underline; }"));
-    fillDemoBtn->setToolTip(QStringLiteral("演示账号口令统一为 demo1234，点击只做填入，不会绕过校验"));
-    demoRow->addWidget(fillDemoBtn);
-    demoRow->addStretch(1);
-    auto* switchSrvBtn = new QPushButton(QStringLiteral("⚙ 切换服务器"), form);
-    switchSrvBtn->setFlat(true);
-    switchSrvBtn->setCursor(Qt::PointingHandCursor);
-    switchSrvBtn->setFixedHeight(22);
-    switchSrvBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:transparent; color:#0f766e; font-size:12px; font-weight:600;"
-        "border:none; padding:0px; }"
-        "QPushButton:hover { text-decoration:underline; }"));
-    switchSrvBtn->setToolTip(QStringLiteral("配置本机 / 局域网主机 / 云端平台服务器地址，实现多机用户互通"));
-    connect(switchSrvBtn, &QPushButton::clicked, this, [this]() {
-        if (session_ == nullptr) return;
-        const QString cur = (session_->remoteStore() != nullptr)
-                                ? session_->remoteStore()->config().baseUrl
-                                : travel::net::RemoteConfig::load().baseUrl;
-        bool ok = false;
-        const QString url = QInputDialog::getText(
-            this, QStringLiteral("连接互通平台服务器"),
-            QStringLiteral("输入平台服务器地址（如本机 http://127.0.0.1:8710 或局域网 http://192.168.x.x:8710）："),
-            QLineEdit::Normal, cur, &ok).trimmed();
-        if (!ok || url.isEmpty()) return;
-        QString err;
-        if (!session_->connectToServer(url, &err)) {
-            QMessageBox::warning(this, QStringLiteral("连接失败"), err);
-            return;
-        }
-        refresh();
-        QMessageBox::information(this, QStringLiteral("连接成功"),
-                                 QStringLiteral("已切换至互通平台：%1").arg(url));
-    });
-    demoRow->addWidget(switchSrvBtn);
-    layout->addLayout(demoRow);
 
     // 回车流转：用户名回车 -> 未填口令则跳口令，否则直接登录；口令回车 -> 登录
     connect(loginNameInput_, &QLineEdit::returnPressed, this, [this]() {
@@ -398,31 +352,6 @@ QWidget* AuthPage::createLoginForm() {
     });
     connect(loginPasswordInput_, &QLineEdit::returnPressed, this, &AuthPage::doLogin);
     connect(loginBtn_, &QPushButton::clicked, this, &AuthPage::doLogin);
-
-    connect(fillDemoBtn, &QPushButton::clicked, this, [this]() {
-        if (session_ == nullptr) return;
-        // 优先选用普通用户演示账号（云端库中 xiaoyu 为历史管理员，chenmo 在云端与本地均为普通用户）
-        QString demoName;
-        for (const char* cand : {"chenmo", "linxi", "xiaoyu"}) {
-            const ts::UserRecord* u = session_->service()->findByName(cand);
-            if (u != nullptr && u->role != ts::UserRole::kAdmin) {
-                demoName = QString::fromLatin1(cand);
-                break;
-            }
-        }
-        if (demoName.isEmpty() && session_->service()->findByName("xiaoyu") != nullptr) {
-            demoName = QStringLiteral("xiaoyu");
-        }
-        if (demoName.isEmpty()) {
-            showLoginError(QStringLiteral("当前用户表中未找到演示账号"), nullptr);
-            return;
-        }
-        loginNameInput_->setText(demoName);
-        loginPasswordInput_->setText(QStringLiteral("demo1234"));
-        clearLoginError();
-        loginPasswordInput_->setFocus();
-        loginPasswordInput_->selectAll();
-    });
 
     return form;
 }
@@ -542,14 +471,19 @@ QWidget* AuthPage::createAdminForm() {
         if (session_ != nullptr && session_->isRemoteBacked() && session_->remoteStore() != nullptr) {
             url = session_->remoteStore()->config().baseUrl;
         } else {
-            QString err;
-            if (!LocalBackend::ensureRunning(&url, &err)) {
-                QMessageBox::warning(this, QStringLiteral("无法启动本地后端"), err);
-                return;
-            }
-            if (session_ != nullptr) {
-                session_->connectLocalBackend();
-                refresh();
+            const auto cfg = travel::net::RemoteConfig::load();
+            if (cfg.isConfigured() && !LocalBackend::isLoopbackUrl(cfg.baseUrl)) {
+                url = cfg.baseUrl;
+            } else {
+                QString err;
+                if (!LocalBackend::ensureRunning(&url, &err)) {
+                    QMessageBox::warning(this, QStringLiteral("无法启动本地后端"), err);
+                    return;
+                }
+                if (session_ != nullptr) {
+                    session_->connectLocalBackend();
+                    refresh();
+                }
             }
         }
         while (url.endsWith(QLatin1Char('/'))) url.chop(1);
@@ -649,11 +583,11 @@ void AuthPage::refresh() {
         remoteNote_->setVisible(true);
         if (remote && session_->remoteStore() != nullptr) {
             remoteNote_->setText(
-                QStringLiteral("🌐 云端互通在线：%1（普通演示：chenmo / demo1234）")
+                QStringLiteral("🌐 云端服务器在线：%1")
                     .arg(session_->remoteStore()->config().baseUrl));
         } else {
             remoteNote_->setText(
-                QStringLiteral("当前本地模式（演示：chenmo / demo1234；管理员入口验证时将自动拉起后端）"));
+                QStringLiteral("当前离线模式（服务器暂不可达，已回退本地缓存）"));
         }
     }
 }
@@ -825,10 +759,13 @@ void AuthPage::doAdminLogin() {
         return;
     }
 
-    // 管理员认证优先保证后端服务在线
+    // 管理员认证优先保证后端服务在线：先尝试连接已配置的远端服务器，避免误覆写 config/server.json
     if (!session_->isRemoteBacked()) {
         QString bootErr;
-        session_->connectLocalBackend(&bootErr);
+        const auto cfg = travel::net::RemoteConfig::load();
+        if (!cfg.baseUrl.isEmpty()) {
+            session_->connectToServer(cfg.baseUrl, &bootErr);
+        }
     }
 
     QString error;

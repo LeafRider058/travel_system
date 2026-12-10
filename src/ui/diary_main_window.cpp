@@ -3,6 +3,7 @@
 
 #include "theme.h"
 
+#include <QBuffer>
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDate>
@@ -22,6 +23,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QRegularExpression>
 #include <QSplitter>
@@ -46,6 +49,89 @@ namespace {
 
 // 评论区里一个「按钮」长这样：富文本没有真正的按钮，只能用带 href 的锚点伪装。
 // 选中态换底色而不是换图标——图标一换，用户会以为点错了东西。
+QString formatIpBadge(const std::string& rawIpLoc) {
+    const QString loc = QString::fromStdString(rawIpLoc).trimmed();
+    return QStringLiteral("IP属地：%1").arg(loc.isEmpty() ? QStringLiteral("未知") : loc);
+}
+
+QPixmap makeCircularAvatarPixmap(const QString& authorName, const QString& customPath, int sizePx) {
+    const int dpr = 2;
+    const int px = sizePx * dpr;
+    QPixmap out(px, px);
+    out.fill(Qt::transparent);
+
+    QPainter p(&out);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    QPainterPath clip;
+    clip.addEllipse(0, 0, px, px);
+    p.setClipPath(clip);
+
+    QImage img;
+    if (!customPath.isEmpty() && QFileInfo::exists(customPath)) {
+        img.load(customPath);
+    }
+    if (!img.isNull()) {
+        const QImage scaled = img.scaled(px, px, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        const int ox = (scaled.width() - px) / 2;
+        const int oy = (scaled.height() - px) / 2;
+        p.drawImage(0, 0, scaled, ox, oy, px, px);
+    } else {
+        static const QList<QPair<QColor, QColor>> kPalette = {
+            {QColor(0x25, 0x63, 0xeb), QColor(0x06, 0xb6, 0xd4)},
+            {QColor(0x7c, 0x3a, 0xed), QColor(0xec, 0x48, 0x99)},
+            {QColor(0x05, 0x96, 0x69), QColor(0x10, 0xb9, 0x81)},
+            {QColor(0xd9, 0x77, 0x06), QColor(0xf5, 0x9e, 0x0b)},
+            {QColor(0xe1, 0x1d, 0x48), QColor(0xf9, 0x73, 0x16)},
+            {QColor(0x02, 0x84, 0xc7), QColor(0x38, 0xbd, 0xf8)},
+            {QColor(0x4f, 0x46, 0xe5), QColor(0x81, 0x8c, 0xf8)},
+            {QColor(0x0d, 0x94, 0x88), QColor(0x2d, 0xd4, 0xbf)},
+        };
+        uint h = 2166136261u;
+        for (QChar ch : authorName) {
+            h ^= ch.unicode();
+            h *= 16777619u;
+        }
+        const auto& colors = kPalette[static_cast<int>(h % static_cast<uint>(kPalette.size()))];
+        QLinearGradient grad(0, 0, px, px);
+        grad.setColorAt(0.0, colors.first);
+        grad.setColorAt(1.0, colors.second);
+        p.fillRect(0, 0, px, px, grad);
+
+        const QString trimmed = authorName.trimmed();
+        const QString initial = trimmed.isEmpty() ? QStringLiteral("游") : trimmed.left(1).toUpper();
+        QFont f;
+        f.setBold(true);
+        f.setPixelSize(static_cast<int>(px * 0.48));
+        p.setFont(f);
+        p.setPen(Qt::white);
+        p.drawText(QRect(0, 0, px, px), Qt::AlignCenter, initial);
+    }
+    p.end();
+    out.setDevicePixelRatio(dpr);
+    return out;
+}
+
+QString makeAvatarDataUri(const QString& authorName, const QString& customPath, int sizePx) {
+    static QHash<QString, QString> cache;
+    const qint64 mtime = (!customPath.isEmpty() && QFileInfo::exists(customPath))
+                             ? QFileInfo(customPath).lastModified().toMSecsSinceEpoch()
+                             : 0;
+    const QString key = QStringLiteral("%1|%2|%3|%4").arg(authorName, customPath).arg(mtime).arg(sizePx);
+    auto it = cache.constFind(key);
+    if (it != cache.constEnd()) return it.value();
+
+    const QPixmap pix = makeCircularAvatarPixmap(authorName, customPath, sizePx);
+    QByteArray bytes;
+    QBuffer buf(&bytes);
+    buf.open(QIODevice::WriteOnly);
+    pix.save(&buf, "PNG");
+    const QString uri = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
+    if (cache.size() > 512) cache.clear();
+    cache.insert(key, uri);
+    return uri;
+}
+
 QString commentPill(const QString& href, const QString& label, bool active,
                     const char* activeBg, const char* activeFg) {
     const char* bg = active ? activeBg : "#f1f5f9";
@@ -86,6 +172,16 @@ QString DiaryMainWindow::buildCommentsHtml(const DiaryEntry& entry) const {
                        .arg(static_cast<int>(entry.comments.size()) - topCount);
 
     auto renderComment = [&](const DiaryComment& c, bool isReply) {
+        const QString authorQt = QString::fromStdString(c.author);
+        const QString customAvatar =
+            (session_ != nullptr && c.authorUid > 0) ? session_->avatarPathFor(c.authorUid) : QString();
+        const int avSize = isReply ? 18 : 22;
+        const QString avImg = QStringLiteral(
+                                  "<img src='%1' width='%2' height='%2' style='vertical-align:middle;'/>&nbsp;")
+                                  .arg(makeAvatarDataUri(authorQt, customAvatar, avSize))
+                                  .arg(avSize);
+        const QString ipBadge = formatIpBadge(c.ipLocation).toHtmlEscaped();
+
         const QString contentQt = QString::fromStdString(c.content);
         const bool isHidden = (contentQt == QStringLiteral("[该评论因违规已被管理员屏蔽]"));
         if (isHidden) {
@@ -93,14 +189,16 @@ QString DiaryMainWindow::buildCommentsHtml(const DiaryEntry& entry) const {
                        "<table width='100%%' cellspacing='0' cellpadding='%1' bgcolor='#fef2f2'"
                        " style='border:1px dashed #fca5a5;margin-bottom:7px;'>"
                        "<tr><td>"
-                       "<span style='font-weight:bold;color:#64748b;'>%2</span> "
-                       "<span style='font-size:11px;color:#94a3b8;'>· %3</span><br/>"
+                       "%2<span style='font-weight:bold;color:#64748b;'>%3</span> "
+                       "<span style='font-size:11px;color:#94a3b8;'>· %4 · %5</span><br/>"
                        "<span style='font-size:12.5px;color:#b91c1c;font-style:italic;'>"
                        "🚫 该评论因违规已被管理员屏蔽</span>"
                        "</td></tr></table>")
                 .arg(isReply ? "7" : "9")
-                .arg(QString::fromStdString(c.author).toHtmlEscaped())
-                .arg(QString::fromStdString(c.date).toHtmlEscaped());
+                .arg(avImg)
+                .arg(authorQt.toHtmlEscaped())
+                .arg(QString::fromStdString(c.date).toHtmlEscaped())
+                .arg(ipBadge);
         }
 
         const int mine = commentReactionOf(c, voterStd);
@@ -113,19 +211,21 @@ QString DiaryMainWindow::buildCommentsHtml(const DiaryEntry& entry) const {
                             "<table width='100%%' cellspacing='0' cellpadding='%1' bgcolor='%2'"
                             " style='border:1px solid #e2e8f0;margin-bottom:7px;'>"
                             "<tr><td>"
-                            "<span style='font-weight:bold;color:#1e3a8a;'>%3</span> %4"
-                            "<span style='font-size:11px;color:#64748b;'>· %5 · %6</span><br/>"
+                            "%10<span style='font-weight:bold;color:#1e3a8a;'>%3</span> %4"
+                            "<span style='font-size:11px;color:#64748b;'>· %5 · %6 · %11</span><br/>"
                             "<span style='font-size:%7px;color:#334155;line-height:1.6;'>%8</span><br/>"
                             "%9")
                             .arg(isReply ? "7" : "9")
                             .arg(isReply ? "#f8fafc" : "#ffffff")
-                            .arg(QString::fromStdString(c.author).toHtmlEscaped())
+                            .arg(authorQt.toHtmlEscaped())
                             .arg(ratingHtml)
                             .arg(QString::fromStdString(c.source).toHtmlEscaped())
                             .arg(QString::fromStdString(c.date).toHtmlEscaped())
                             .arg(isReply ? "12.5" : "13")
                             .arg(QString::fromStdString(c.content).toHtmlEscaped())
-                            .arg(QStringLiteral("<span style='font-size:0;'> </span>"));
+                            .arg(QStringLiteral("<span style='font-size:0;'> </span>"))
+                            .arg(avImg)
+                            .arg(ipBadge);
 
         // 操作行：赞 / 踩 / 回复（href 由 comment_action.h 生成，别在这里手写格式）
         QString actions = commentPill(commentHref(CommentAction::Like, c.id),
@@ -366,7 +466,7 @@ bool matchesDiaryCategory(const DiaryEntry& e, const QString& cat) {
     return true;
 }
 
-QFrame* buildDiaryFeedCard(const DiaryEntry& e, bool selected) {
+QFrame* buildDiaryFeedCard(const DiaryEntry& e, bool selected, const QString& customAvatar = QString()) {
     auto* card = new QFrame();
     card->setObjectName(QStringLiteral("DiaryCard"));
     card->setProperty("selected", selected);
@@ -439,15 +539,22 @@ QFrame* buildDiaryFeedCard(const DiaryEntry& e, bool selected) {
         "color:#64748b; font-size:11.5px; background:transparent; border:none;"));
     vbox->addWidget(excerptLbl);
 
-    // Row 4: 作者 + 实评数 + 无损压缩徽标
+    // Row 4: 作者头像 + 作者名 + IP属地 + 实评数 + 无损压缩徽标
     auto* metaRow = new QHBoxLayout();
-    metaRow->setSpacing(8);
-    auto* authorLbl = new QLabel(QStringLiteral("✍️ %1  ·  💬 %2 条实评")
-                                     .arg(QString::fromStdString(e.authorName))
+    metaRow->setSpacing(6);
+    const QString authorQt = QString::fromStdString(e.authorName);
+    auto* avatarLbl = new QLabel(card);
+    avatarLbl->setFixedSize(20, 20);
+    avatarLbl->setPixmap(makeCircularAvatarPixmap(authorQt, customAvatar, 20));
+    avatarLbl->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
+    metaRow->addWidget(avatarLbl);
+
+    auto* authorLbl = new QLabel(QStringLiteral("%1  ·  %2  ·  💬 %3")
+                                     .arg(authorQt, formatIpBadge(e.ipLocation))
                                      .arg(e.comments.size()),
                                  card);
     authorLbl->setStyleSheet(QStringLiteral(
-        "color:#94a3b8; font-size:11px; background:transparent; border:none;"));
+        "color:#64748b; font-size:11px; font-weight:600; background:transparent; border:none;"));
     metaRow->addWidget(authorLbl);
     metaRow->addStretch(1);
 
@@ -1507,7 +1614,9 @@ void DiaryMainWindow::populateDiaryFeed(const std::vector<DiaryEntry>& entries) 
     for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
         const auto& e = entries[static_cast<size_t>(i)];
         auto* item = new QListWidgetItem();
-        QFrame* card = buildDiaryFeedCard(e, i == 0);
+        const QString customAvatar =
+            (session_ != nullptr && e.authorUid > 0) ? session_->avatarPathFor(e.authorUid) : QString();
+        QFrame* card = buildDiaryFeedCard(e, i == 0, customAvatar);
         const int cardH = (QString::fromStdString(e.title).size() > 16) ? 136 : 114;
         item->setSizeHint(QSize(0, cardH));
         diaryFeedList_->addItem(item);
@@ -1550,6 +1659,14 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
 
     const QString commentsHtml = buildCommentsHtml(e);
 
+    const QString authorQt = QString::fromStdString(e.authorName);
+    const QString customAvatar =
+        (session_ != nullptr && e.authorUid > 0) ? session_->avatarPathFor(e.authorUid) : QString();
+    const QString authorAvatarImg = QStringLiteral(
+                                        "<img src='%1' width='22' height='22' style='vertical-align:middle;'/>&nbsp;")
+                                        .arg(makeAvatarDataUri(authorQt, customAvatar, 22));
+    const QString ipBadge = formatIpBadge(e.ipLocation);
+
     const QString sourceBadge = e.sourceInfo.empty()
                                     ? QStringLiteral("本站游客原创分享")
                                     : QString::fromStdString(e.sourceInfo);
@@ -1557,7 +1674,7 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
     QString html = QString(
         "<table width='100%' cellspacing='0' cellpadding='14' bgcolor='#1e3a8a'>"
         "<tr><td>"
-        "<span style='font-size:11.5px;color:#bfdbfe;'>📍 %2 &nbsp;·&nbsp; ✍️ %3 &nbsp;·&nbsp; 📰 %15</span><br/>"
+        "<span style='font-size:12px;color:#bfdbfe;'>%17<b style='color:#ffffff;'>%3</b> &nbsp;·&nbsp; 📍 %2 &nbsp;·&nbsp; %18 &nbsp;·&nbsp; 📰 %15</span><br/>"
         "<span style='font-size:17px;font-weight:bold;color:#ffffff;'>%1</span><br/>"
         "<span style='font-size:12px;color:#e0f2fe;'>🔥 热度 <b>%4</b> &nbsp;&nbsp;|&nbsp;&nbsp; ⭐ 评分 <b>%5</b>（%6 人评）</span>"
         "</td></tr></table>"
@@ -1574,7 +1691,7 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
     )
         .arg(QString::fromStdString(e.title).toHtmlEscaped())
         .arg(QString::fromStdString(e.destination).toHtmlEscaped())
-        .arg(QString::fromStdString(e.authorName).toHtmlEscaped())
+        .arg(authorQt.toHtmlEscaped())
         .arg(e.views)
         .arg(QString::number(e.averageRating(), 'f', 2))
         .arg(e.ratingCount)
@@ -1587,7 +1704,9 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
         .arg(QString::number(e.compressionRatio() * 100.0, 'f', 1))
         .arg(pct)
         .arg(sourceBadge.toHtmlEscaped())
-        .arg(commentsHtml);
+        .arg(commentsHtml)
+        .arg(authorAvatarImg)
+        .arg(ipBadge.toHtmlEscaped());
 
     setDetailHtml(html);
 }
@@ -1782,6 +1901,7 @@ void DiaryMainWindow::onSubmitRating() {
     if (!commentText.isEmpty()) {
         DiaryComment c;
         c.author = commentAuthor.toStdString();
+        c.authorUid = (session_ != nullptr && session_->isLoggedIn()) ? session_->currentUid() : 0;
         c.rating = isReply ? 0.0 : score;
         c.parentId = replyTo;
         c.content = commentText.toStdString();
@@ -1792,10 +1912,11 @@ void DiaryMainWindow::onSubmitRating() {
         if (remoteReady_) {
             auto* store = activeRemote();
             QString serverContent;
+            QString serverIpLocation;
             int serverCommentId = 0;
             synced = store != nullptr &&
                      store->addComment(selectedDiaryId_, c, &syncError, &serverContent,
-                                       &serverCommentId, &filteredByServer);
+                                       &serverCommentId, &filteredByServer, &serverIpLocation);
             if (!synced) {
                 QMessageBox::warning(
                     this, QStringLiteral("评论未能发布"),
@@ -1807,6 +1928,9 @@ void DiaryMainWindow::onSubmitRating() {
             }
             if (serverCommentId > 0) {
                 c.id = serverCommentId;
+            }
+            if (!serverIpLocation.isEmpty()) {
+                c.ipLocation = serverIpLocation.toStdString();
             }
         }
 

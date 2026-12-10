@@ -264,6 +264,8 @@ public:
     bool pushInterests(int uid, const QStringList& tags, QString* error = nullptr);
     bool pushFavorite(int uid, int poiUid, bool on, QString* error = nullptr);
     bool pushVisit(int uid, int poiUid, QString* error = nullptr);
+    bool uploadAvatar(int uid, const QByteArray& pngBytes, QString* error = nullptr);
+    bool deleteAvatar(int uid, QString* error = nullptr);
 
     // ---- 账号口令与管理员操作（需要登录令牌）----
     bool changePassword(int uid, const QString& oldPassword, const QString& newPassword,
@@ -281,7 +283,7 @@ public:
     bool rateDiary(int diaryId, double score, QString* error = nullptr);
     bool addComment(int diaryId, const travel::DiaryComment& comment, QString* error = nullptr,
                     QString* outContent = nullptr, int* outCommentId = nullptr,
-                    bool* outFiltered = nullptr);
+                    bool* outFiltered = nullptr, QString* outIpLocation = nullptr);
     // 给评论点赞/点踩。kind: 1 赞、-1 踩、0 取消。
     // 服务端保证一人一票、赞踩互斥，返回该评论最新计数与「我」的票。
     bool reactComment(int diaryId, int commentId, int kind, int* outLikes, int* outDislikes,

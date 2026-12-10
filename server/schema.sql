@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS diaries (
     compression_algo INTEGER NOT NULL DEFAULT 1,
     original_bytes   INTEGER NOT NULL DEFAULT 0,
     compressed_bytes INTEGER NOT NULL DEFAULT 0,
+    ip_location      TEXT    NOT NULL DEFAULT '',
     updated_at       INTEGER NOT NULL
 );
 
@@ -108,7 +109,8 @@ CREATE TABLE IF NOT EXISTS diary_comments (
     status            TEXT    NOT NULL DEFAULT 'normal', -- normal / hidden(管理员封禁屏蔽)
     moderation_reason TEXT    NOT NULL DEFAULT '',
     moderated_by      TEXT    NOT NULL DEFAULT '',
-    moderated_at      INTEGER NOT NULL DEFAULT 0
+    moderated_at      INTEGER NOT NULL DEFAULT 0,
+    ip_location       TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_comments_diary ON diary_comments(diary_id);
