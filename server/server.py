@@ -27,6 +27,7 @@ import mimetypes
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import sys
 import threading
@@ -151,12 +152,42 @@ class TokenSigner:
 # ---------------------------------------------------------------------------
 # 数据库
 # ---------------------------------------------------------------------------
+def _detect_lan_ips() -> list[str]:
+    """探测本机可用于局域网多机互通的 IPv4 地址列表（优先真实局域网段，排在 TUN 虚拟网卡之前）。"""
+    found: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith(("127.", "169.254.", "198.18.", "198.19.")) and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            primary = s.getsockname()[0]
+            if primary and not primary.startswith(("127.", "169.254.", "198.18.", "198.19.")) and primary not in found:
+                found.insert(0, primary)
+    except OSError:
+        pass
+    # 优先 192.168.x.x / 10.x.x.x / 172.16-31.x.x 常见局域网地址
+    found.sort(key=lambda ip: (0 if ip.startswith(("192.168.", "10.")) else 1, ip))
+    return found
+
+
 class Store:
     def __init__(self, db_path: str,
                  admin_user: str = DEFAULT_ADMIN_USER,
                  admin_password: str = DEFAULT_ADMIN_PASSWORD):
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._lock = threading.RLock()
+        self._revs: dict[str, int] = {
+            "users": 1,
+            "diaries": 1,
+            "comments": 1,
+            "bannedWords": 1,
+            "messages": 1,
+        }
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -305,6 +336,22 @@ class Store:
             self._conn.commit()
             return cur
 
+    def bump_rev(self, *keys: str) -> None:
+        with self._lock:
+            for k in keys:
+                self._revs[k] = self._revs.get(k, 1) + 1
+
+    def sync_versions(self) -> dict:
+        with self._lock:
+            return {
+                "usersRev": self._revs["users"],
+                "diariesRev": self._revs["diaries"],
+                "commentsRev": self._revs["comments"],
+                "bannedWordsRev": self._revs["bannedWords"],
+                "messagesRev": self._revs["messages"],
+                "serverTime": int(time.time()),
+            }
+
     # -- 审计日志 ---------------------------------------------------------
     def log_admin_action(self, admin_uid: int, action: str, target_type: str = "",
                          target_id: str | int = "", detail: str = "") -> None:
@@ -380,6 +427,7 @@ class Store:
             "INSERT INTO users(name, password_hash, salt, role, status, last_login_at,"
             " created_at, updated_at) VALUES(?,?,?,?,'active',?,?,?)",
             (name, record, salt, role, now, now, now))
+        self.bump_rev("users")
         return int(cur.lastrowid), ""
 
     def import_legacy_user(self, uid: int, name: str, salt: str, password_hash: str,
@@ -457,6 +505,7 @@ class Store:
         self._x(
             "UPDATE users SET status = ?, ban_reason = ?, ban_until = ?, updated_at = ? WHERE uid = ?",
             (status, clean_reason, ban_until, now, uid))
+        self.bump_rev("users", "comments")
         return True, ""
 
     def change_password(self, uid: int, old_password: str, new_password: str) -> tuple[bool, str]:
@@ -495,6 +544,7 @@ class Store:
                 return False, "系统至少要保留一名管理员"
         self._x("UPDATE users SET role = ?, updated_at = ? WHERE uid = ?",
                 (role, int(time.time()), uid))
+        self.bump_rev("users")
         return True, ""
 
     def delete_user(self, uid: int) -> tuple[bool, str]:
@@ -506,6 +556,7 @@ class Store:
             if admins <= 1:
                 return False, "不能删除最后一个管理员"
         self._x("DELETE FROM users WHERE uid = ?", (uid,))
+        self.bump_rev("users", "comments", "messages")
         return True, ""
 
     def user_payload(self, uid: int) -> dict | None:
@@ -671,6 +722,7 @@ class Store:
         self._x("DELETE FROM user_interests WHERE uid = ?", (uid,))
         for tag in cleaned:
             self._x("INSERT OR IGNORE INTO user_interests(uid, tag) VALUES(?,?)", (uid, tag))
+        self.bump_rev("users")
         return cleaned
 
     def set_favorite(self, uid: int, poi_uid: int, on: bool) -> None:
@@ -679,6 +731,7 @@ class Store:
                     " VALUES(?,?,?)", (uid, poi_uid, int(time.time())))
         else:
             self._x("DELETE FROM user_favorites WHERE uid = ? AND poi_uid = ?", (uid, poi_uid))
+        self.bump_rev("users")
 
     def record_visit(self, uid: int, poi_uid: int) -> None:
         self._x("INSERT INTO user_history(uid, poi_uid, visited_at) VALUES(?,?,?)"
@@ -688,6 +741,7 @@ class Store:
             "DELETE FROM user_history WHERE uid = ? AND poi_uid NOT IN ("
             "  SELECT poi_uid FROM user_history WHERE uid = ?"
             "  ORDER BY visited_at DESC LIMIT ?)", (uid, uid, HISTORY_LIMIT))
+        self.bump_rev("users")
 
     # -- 违禁词库与内容审核引擎 ---------------------------------------------
     def list_banned_words(self) -> list[dict]:
@@ -726,6 +780,8 @@ class Store:
                 wid = int(cur.lastrowid)
                 added += 1
             items.append({"id": wid, "word": w, "mode": mode, "category": cat})
+        if items:
+            self.bump_rev("bannedWords")
         return added, items
 
     def update_banned_word(self, wid: int, mode: str | None = None,
@@ -746,11 +802,15 @@ class Store:
                     (new_word, new_mode, new_cat or "自定义", wid))
         except sqlite3.IntegrityError:
             return False, "该违禁词已存在"
+        self.bump_rev("bannedWords")
         return True, ""
 
     def delete_banned_word(self, wid: int) -> bool:
         cur = self._x("DELETE FROM banned_words WHERE id = ?", (wid,))
-        return cur.rowcount > 0
+        if cur.rowcount > 0:
+            self.bump_rev("bannedWords")
+            return True
+        return False
 
     def moderate_text(self, text: str, record_hits: bool = True) -> dict:
         """对照违禁词库检测文本，返回 {blocked, blockedWords, maskedWords, filteredText}。"""
@@ -950,11 +1010,15 @@ class Store:
             if parent_new > 0:
                 self._x("UPDATE diary_comments SET parent_id = ? WHERE id = ?",
                         (parent_new, new_id))
+        self.bump_rev("diaries", "comments")
         return did
 
     def delete_diary(self, did: int) -> bool:
         cur = self._x("DELETE FROM diaries WHERE id = ?", (did,))
-        return cur.rowcount > 0
+        if cur.rowcount > 0:
+            self.bump_rev("diaries", "comments")
+            return True
+        return False
 
     def bump_views(self, did: int) -> int | None:
         cur = self._x("UPDATE diaries SET views = views + 1 WHERE id = ?", (did,))
@@ -966,7 +1030,10 @@ class Store:
     def add_rating(self, did: int, score: float) -> bool:
         cur = self._x("UPDATE diaries SET rating_sum = rating_sum + ?,"
                       " rating_count = rating_count + 1 WHERE id = ?", (score, did))
-        return cur.rowcount > 0
+        if cur.rowcount > 0:
+            self.bump_rev("diaries")
+            return True
+        return False
 
     def add_comment(self, did: int, c: dict, author_uid: int = 0) -> bool:
         if not self._q("SELECT 1 FROM diaries WHERE id = ?", (did,)):
@@ -987,6 +1054,7 @@ class Store:
              c.get("date", "") or time.strftime("%Y-%m-%d"),
              int(time.time()), parent_id))
         c["id"] = int(cur.lastrowid)
+        self.bump_rev("comments", "diaries")
         return True
 
     # -- 管理员评论治理 ---------------------------------------------------
@@ -1060,6 +1128,7 @@ class Store:
             "UPDATE diary_comments SET status = ?, moderation_reason = ?,"
             " moderated_by = ?, moderated_at = ? WHERE id = ?",
             (status, clean_reason, admin_name, now, cid))
+        self.bump_rev("comments", "diaries")
         return True, ""
 
     def delete_comment(self, cid: int) -> tuple[bool, int]:
@@ -1071,6 +1140,7 @@ class Store:
         all_ids = [cid] + [int(r["id"]) for r in replies]
         for target_id in all_ids:
             self._x("DELETE FROM diary_comments WHERE id = ?", (target_id,))
+        self.bump_rev("comments", "diaries")
         return True, len(all_ids)
 
     def scan_comments_with_banned_words(self, action: str, admin_name: str) -> dict:
@@ -1117,6 +1187,8 @@ class Store:
                         " moderated_by=?, moderated_at=? WHERE id=?",
                         (masked, f"违禁词自动打码：{'、'.join(matched[:4])}", admin_name, now, cid))
                     affected += 1
+        if affected > 0:
+            self.bump_rev("comments", "diaries")
         return {"scanned": len(rows), "matchedCount": len(hits),
                 "affectedCount": affected, "hits": hits}
 
@@ -1135,6 +1207,7 @@ class Store:
                 " VALUES(?,?,?,?) ON CONFLICT(comment_id, uid)"
                 " DO UPDATE SET kind = excluded.kind, created_at = excluded.created_at",
                 (cid, uid, target, int(time.time())))
+        self.bump_rev("comments")
         return target
 
     def comment_reaction_counts(self, cid: int) -> tuple[int, int]:
@@ -1151,7 +1224,223 @@ class Store:
             "users": int(self._q("SELECT COUNT(*) c FROM users")[0]["c"]),
             "diaries": int(self._q("SELECT COUNT(*) c FROM diaries")[0]["c"]),
             "comments": int(self._q("SELECT COUNT(*) c FROM diary_comments")[0]["c"]),
+            "follows": int(self._q("SELECT COUNT(*) c FROM user_follows")[0]["c"]),
+            "messages": int(self._q("SELECT COUNT(*) c FROM user_messages")[0]["c"]),
         }
+
+    # -- 用户互通：旅友广场 / 公开主页 / 关注 / 私信 ------------------------
+    def community_list_users(self, q: str = "", viewer_uid: int | None = None) -> list[dict]:
+        rows = self._q(
+            "SELECT uid, name, role, status, last_login_at, created_at"
+            " FROM users WHERE status != 'banned' ORDER BY last_login_at DESC, uid ASC")
+        following_set: set[int] = set()
+        if viewer_uid:
+            for r in self._q("SELECT followee_uid FROM user_follows WHERE follower_uid = ?",
+                             (int(viewer_uid),)):
+                following_set.add(int(r["followee_uid"]))
+        q_low = q.strip().lower()
+        out: list[dict] = []
+        for r in rows:
+            uid = int(r["uid"])
+            name = str(r["name"])
+            tags = [t["tag"] for t in
+                    self._q("SELECT tag FROM user_interests WHERE uid = ? ORDER BY tag", (uid,))]
+            if q_low:
+                hay = f"{uid} {name} {' '.join(tags)}".lower()
+                if q_low not in hay:
+                    continue
+            followers = int(self._q(
+                "SELECT COUNT(*) c FROM user_follows WHERE followee_uid = ?", (uid,))[0]["c"])
+            following = int(self._q(
+                "SELECT COUNT(*) c FROM user_follows WHERE follower_uid = ?", (uid,))[0]["c"])
+            diaries = int(self._q(
+                "SELECT COUNT(*) c FROM diaries WHERE author_name = ? OR author_id = ?",
+                (name, name))[0]["c"])
+            comments = int(self._q(
+                "SELECT COUNT(*) c FROM diary_comments"
+                " WHERE (author_uid = ? OR author = ?) AND status = 'normal'",
+                (uid, name))[0]["c"])
+            favs = int(self._q(
+                "SELECT COUNT(*) c FROM user_favorites WHERE uid = ?", (uid,))[0]["c"])
+            out.append({
+                "uid": uid,
+                "name": name,
+                "role": r["role"] or "user",
+                "status": r["status"] or "active",
+                "interests": tags,
+                "followerCount": followers,
+                "followingCount": following,
+                "diaryCount": diaries,
+                "commentCount": comments,
+                "favoriteCount": favs,
+                "isFollowing": uid in following_set,
+                "isMe": viewer_uid == uid,
+                "lastLoginAt": int(r["last_login_at"] or 0),
+                "createdAt": int(r["created_at"] or 0),
+            })
+        return out
+
+    def community_user_profile(self, uid: int, viewer_uid: int | None = None) -> dict | None:
+        rows = self._q(
+            "SELECT uid, name, role, status, last_login_at, created_at FROM users WHERE uid = ?",
+            (uid,))
+        if not rows:
+            return None
+        r = rows[0]
+        if (r["status"] or "active") == "banned":
+            return None
+        name = str(r["name"])
+        tags = [t["tag"] for t in
+                self._q("SELECT tag FROM user_interests WHERE uid = ? ORDER BY tag", (uid,))]
+        followers = int(self._q(
+            "SELECT COUNT(*) c FROM user_follows WHERE followee_uid = ?", (uid,))[0]["c"])
+        following = int(self._q(
+            "SELECT COUNT(*) c FROM user_follows WHERE follower_uid = ?", (uid,))[0]["c"])
+        is_following = False
+        if viewer_uid:
+            is_following = bool(self._q(
+                "SELECT 1 FROM user_follows WHERE follower_uid = ? AND followee_uid = ?",
+                (int(viewer_uid), uid)))
+        diary_rows = self._q(
+            "SELECT id, title, destination, views, rating_sum, rating_count, created_at"
+            " FROM diaries WHERE author_name = ? OR author_id = ? ORDER BY id DESC LIMIT 30",
+            (name, name))
+        comm_rows = self._q(
+            "SELECT c.id, c.diary_id, d.title AS diary_title, c.content, c.rating, c.date, c.status"
+            " FROM diary_comments c LEFT JOIN diaries d ON d.id = c.diary_id"
+            " WHERE (c.author_uid = ? OR c.author = ?) ORDER BY c.id DESC LIMIT 30",
+            (uid, name))
+        return {
+            "uid": uid,
+            "name": name,
+            "role": r["role"] or "user",
+            "status": r["status"] or "active",
+            "interests": tags,
+            "followerCount": followers,
+            "followingCount": following,
+            "isFollowing": is_following,
+            "lastLoginAt": int(r["last_login_at"] or 0),
+            "createdAt": int(r["created_at"] or 0),
+            "diaries": [{
+                "id": int(d["id"]),
+                "title": d["title"],
+                "destination": d["destination"],
+                "views": int(d["views"]),
+                "avgRating": round(float(d["rating_sum"]) / int(d["rating_count"]), 2)
+                             if int(d["rating_count"]) > 0 else 0.0,
+                "createdAt": int(d["created_at"]),
+            } for d in diary_rows],
+            "comments": [{
+                "id": int(c["id"]),
+                "diaryId": int(c["diary_id"]),
+                "diaryTitle": c["diary_title"] or f"游记#{c['diary_id']}",
+                "content": HIDDEN_COMMENT_PLACEHOLDER if (c["status"] or "normal") == "hidden" else c["content"],
+                "rating": float(c["rating"]),
+                "date": c["date"],
+                "hidden": (c["status"] or "normal") == "hidden",
+            } for c in comm_rows],
+        }
+
+    def set_follow(self, follower_uid: int, followee_uid: int, follow: bool) -> tuple[bool, str, int]:
+        if follower_uid == followee_uid:
+            return False, "不能关注自己", 0
+        if not self.user_exists(followee_uid):
+            return False, "目标用户不存在", 0
+        if follow:
+            self._x(
+                "INSERT OR IGNORE INTO user_follows(follower_uid, followee_uid, created_at)"
+                " VALUES(?,?,?)", (follower_uid, followee_uid, int(time.time())))
+        else:
+            self._x(
+                "DELETE FROM user_follows WHERE follower_uid = ? AND followee_uid = ?",
+                (follower_uid, followee_uid))
+        cnt = int(self._q(
+            "SELECT COUNT(*) c FROM user_follows WHERE followee_uid = ?", (followee_uid,))[0]["c"])
+        self.bump_rev("users")
+        return True, "", cnt
+
+    def list_conversations(self, my_uid: int) -> list[dict]:
+        rows = self._q(
+            "SELECT id, sender_uid, receiver_uid, content, is_read, created_at"
+            " FROM user_messages WHERE sender_uid = ? OR receiver_uid = ?"
+            " ORDER BY id DESC", (my_uid, my_uid))
+        convs: dict[int, dict] = {}
+        for r in rows:
+            s_uid = int(r["sender_uid"])
+            r_uid = int(r["receiver_uid"])
+            peer = r_uid if s_uid == my_uid else s_uid
+            if peer not in convs:
+                peer_rows = self._q("SELECT name, role, status FROM users WHERE uid = ?", (peer,))
+                if not peer_rows:
+                    continue
+                convs[peer] = {
+                    "peerUid": peer,
+                    "peerName": peer_rows[0]["name"],
+                    "peerRole": peer_rows[0]["role"] or "user",
+                    "peerStatus": peer_rows[0]["status"] or "active",
+                    "lastMessage": r["content"],
+                    "lastTime": int(r["created_at"]),
+                    "unreadCount": 0,
+                }
+            if r_uid == my_uid and int(r["is_read"]) == 0:
+                convs[peer]["unreadCount"] += 1
+        return list(convs.values())
+
+    def list_messages(self, my_uid: int, peer_uid: int) -> list[dict]:
+        # 打开会话即把对方发给我的未读消息标记为已读
+        cur = self._x(
+            "UPDATE user_messages SET is_read = 1 WHERE sender_uid = ? AND receiver_uid = ? AND is_read = 0",
+            (peer_uid, my_uid))
+        if cur.rowcount > 0:
+            self.bump_rev("messages")
+        rows = self._q(
+            "SELECT m.id, m.sender_uid, m.receiver_uid, m.content, m.is_read, m.created_at,"
+            " u.name AS sender_name"
+            " FROM user_messages m LEFT JOIN users u ON u.uid = m.sender_uid"
+            " WHERE (m.sender_uid = ? AND m.receiver_uid = ?)"
+            "    OR (m.sender_uid = ? AND m.receiver_uid = ?)"
+            " ORDER BY m.id ASC LIMIT 200",
+            (my_uid, peer_uid, peer_uid, my_uid))
+        return [{
+            "id": int(r["id"]),
+            "senderUid": int(r["sender_uid"]),
+            "senderName": r["sender_name"] or f"用户#{r['sender_uid']}",
+            "receiverUid": int(r["receiver_uid"]),
+            "content": r["content"],
+            "isRead": bool(r["is_read"]),
+            "isMine": int(r["sender_uid"]) == my_uid,
+            "createdAt": int(r["created_at"]),
+        } for r in rows]
+
+    def send_message(self, sender_uid: int, receiver_uid: int, content: str) -> tuple[dict | None, str]:
+        if sender_uid == receiver_uid:
+            return None, "不能给自己发送私信"
+        if not self.user_exists(receiver_uid):
+            return None, "接收方用户不存在"
+        text = content.strip()
+        if not text:
+            return None, "私信内容不能为空"
+        if len(text) > 1000:
+            return None, "单条私信不能超过 1000 字"
+        mod = self.moderate_text(text)
+        if mod["blocked"]:
+            return None, f"私信包含违禁词「{'、'.join(mod['blockedWords'])}」，已被系统拦截"
+        final_text = mod["filteredText"]
+        now = int(time.time())
+        cur = self._x(
+            "INSERT INTO user_messages(sender_uid, receiver_uid, content, is_read, created_at)"
+            " VALUES(?,?,?,0,?)", (sender_uid, receiver_uid, final_text, now))
+        self.bump_rev("messages")
+        return {
+            "id": int(cur.lastrowid),
+            "senderUid": sender_uid,
+            "senderName": self.user_name(sender_uid),
+            "receiverUid": receiver_uid,
+            "content": final_text,
+            "filtered": mod["filtered"],
+            "isMine": True,
+            "createdAt": now,
+        }, ""
 
     def admin_dashboard(self) -> dict:
         # 先触发一次到期封禁刷新，确保统计准确
@@ -1205,12 +1494,13 @@ class ApiError(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "TravelSystemAPI/2.0"
+    server_version = "TravelSystemAPI/2.1"
     store: Store
     signer: TokenSigner
     tile_cache_dir: str = ""
     web_dir: str = ""
     downloads_dir: str = ""
+    listen_port: int = 8710
 
     # -- 工具 ------------------------------------------------------------
     def log_message(self, fmt, *args):  # 精简日志，带时间戳（兼容 pythonw 无 stderr 场景）
@@ -1436,9 +1726,11 @@ class Handler(BaseHTTPRequestHandler):
                               attachment_name=os.path.basename(target), cache_seconds=600)
             return
 
-        # 管理员独立前端入口：/admin 或 /admin/ -> web/admin.html
+        # 管理员独立前端与用户社区平台入口：/admin -> web/admin.html，/community -> web/community.html
         if parts == ["admin"]:
             rel = ["admin.html"]
+        elif parts == ["community"]:
+            rel = ["community.html"]
         else:
             rel = parts if parts else ["index.html"]
         target = self._safe_join(self.web_dir, rel)
@@ -1693,8 +1985,58 @@ class Handler(BaseHTTPRequestHandler):
 
         # GET /api/health
         if method == "GET" and route == ["health"]:
-            return {"ok": True, "service": "travel_system", "version": "2.0",
+            return {"ok": True, "service": "travel_system", "version": "2.1",
                     "time": int(time.time()), "stats": store.stats()}
+
+        # GET /api/sync/version —— O(1) 轻量级实时版本号，供全部桌面端/Web端自动监听评论与用户变更
+        if method == "GET" and route == ["sync", "version"]:
+            return store.sync_versions()
+
+        # GET /api/server-info —— 返回多机局域网互通接入地址与平台入口
+        if method == "GET" and route == ["server-info"]:
+            port = int(self.listen_port or 8710)
+            lan_urls = [f"http://{ip}:{port}" for ip in _detect_lan_ips()]
+            return {
+                "version": "2.1",
+                "port": port,
+                "localUrl": f"http://127.0.0.1:{port}",
+                "lanUrls": lan_urls,
+                "communityPath": "/community",
+                "adminPath": "/admin",
+                "stats": store.stats(),
+            }
+
+        # GET /api/community/users & /api/community/users/<uid> —— 旅友广场与公开主页
+        if method == "GET" and route == ["community", "users"]:
+            viewer = self._auth_uid(required=False)
+            q = (query.get("q") or [""])[0]
+            return {"users": store.community_list_users(q=q, viewer_uid=viewer)}
+        if method == "GET" and len(route) == 3 and route[:2] == ["community", "users"] and route[2].isdigit():
+            viewer = self._auth_uid(required=False)
+            profile = store.community_user_profile(int(route[2]), viewer_uid=viewer)
+            if profile is None:
+                raise ApiError(HTTPStatus.NOT_FOUND, "用户不存在或不可访问")
+            return {"user": profile}
+
+        # /api/messages* —— 旅友站内私信互通
+        if route and route[0] == "messages":
+            me = self._auth_uid()
+            assert me is not None
+            if method == "GET" and route == ["messages", "conversations"]:
+                return {"conversations": store.list_conversations(me)}
+            if method == "GET" and route == ["messages"]:
+                peer_s = (query.get("peerUid") or ["0"])[0]
+                if not peer_s.isdigit() or int(peer_s) <= 0:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "请指定有效的 peerUid")
+                return {"messages": store.list_messages(me, int(peer_s))}
+            if method == "POST" and route == ["messages"]:
+                self._check_not_muted(me)
+                body = self._read_json()
+                to_uid = int(body.get("toUid") or 0)
+                msg, err = store.send_message(me, to_uid, str(body.get("content", "")))
+                if msg is None:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                return {"ok": True, "message": msg}
 
         # GET /api/banned-words（公开只读精简列表，供客户端离线/预检提示，服务端仍做权威拦截）
         if method == "GET" and route == ["banned-words"]:
@@ -1752,6 +2094,13 @@ class Handler(BaseHTTPRequestHandler):
             uid = int(route[1])
             me = self._auth_uid()
             assert me is not None
+            # 旅友关注 / 取消关注（任意已登录用户均可关注他人）
+            if method == "POST" and route[2:] == ["follow"]:
+                follow_on = bool(self._read_json().get("follow", True))
+                ok, err, cnt = store.set_follow(me, uid, follow_on)
+                if not ok:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, err)
+                return {"ok": True, "following": follow_on, "followerCount": cnt}
             # 管理员兼容旧接口：重置口令 / 调整角色 / 删除账号 / 封禁
             if method == "POST" and route[2:] == ["reset-password"]:
                 if not store.is_admin(me):
@@ -1950,6 +2299,7 @@ def main() -> int:
     Handler.tile_cache_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "tiles")
     Handler.web_dir = args.web_dir
     Handler.downloads_dir = args.downloads_dir
+    Handler.listen_port = args.port
 
     def safe_print(msg: str) -> None:
         if sys.stdout is not None:

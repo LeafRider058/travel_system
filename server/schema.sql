@@ -153,6 +153,33 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_created ON admin_audit_logs(created_at DESC);
 
 -- ---------------------------------------------------------------------------
+-- 旅友关注关系（用户互通：关注 / 粉丝）
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_follows (
+    follower_uid INTEGER NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    followee_uid INTEGER NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL,
+    PRIMARY KEY (follower_uid, followee_uid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_follows_followee ON user_follows(followee_uid);
+
+-- ---------------------------------------------------------------------------
+-- 站内私信 / 旅友实时留言（受违禁词、禁言与封禁约束）
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_messages (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_uid   INTEGER NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    receiver_uid INTEGER NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    content      TEXT    NOT NULL,
+    is_read      INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_pair ON user_messages(sender_uid, receiver_uid, id);
+CREATE INDEX IF NOT EXISTS idx_messages_receiver ON user_messages(receiver_uid, is_read);
+
+-- ---------------------------------------------------------------------------
 -- 元数据（服务端版本、最后迁移时间等）
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS meta (

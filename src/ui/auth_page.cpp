@@ -5,6 +5,7 @@
 #include <QDesktopServices>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -342,6 +343,37 @@ QWidget* AuthPage::createLoginForm() {
     fillDemoBtn->setToolTip(QStringLiteral("演示账号口令统一为 demo1234，点击只做填入，不会绕过校验"));
     demoRow->addWidget(fillDemoBtn);
     demoRow->addStretch(1);
+    auto* switchSrvBtn = new QPushButton(QStringLiteral("⚙ 切换服务器"), form);
+    switchSrvBtn->setFlat(true);
+    switchSrvBtn->setCursor(Qt::PointingHandCursor);
+    switchSrvBtn->setFixedHeight(22);
+    switchSrvBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:transparent; color:#0f766e; font-size:12px; font-weight:600;"
+        "border:none; padding:0px; }"
+        "QPushButton:hover { text-decoration:underline; }"));
+    switchSrvBtn->setToolTip(QStringLiteral("配置本机 / 局域网主机 / 云端平台服务器地址，实现多机用户互通"));
+    connect(switchSrvBtn, &QPushButton::clicked, this, [this]() {
+        if (session_ == nullptr) return;
+        const QString cur = (session_->remoteStore() != nullptr)
+                                ? session_->remoteStore()->config().baseUrl
+                                : travel::net::RemoteConfig::load().baseUrl;
+        bool ok = false;
+        const QString url = QInputDialog::getText(
+            this, QStringLiteral("连接互通平台服务器"),
+            QStringLiteral("输入平台服务器地址（如本机 http://127.0.0.1:8710 或局域网 http://192.168.x.x:8710）："),
+            QLineEdit::Normal, cur, &ok).trimmed();
+        if (!ok || url.isEmpty()) return;
+        QString err;
+        if (!session_->connectToServer(url, &err)) {
+            QMessageBox::warning(this, QStringLiteral("连接失败"), err);
+            return;
+        }
+        refresh();
+        QMessageBox::information(this, QStringLiteral("连接成功"),
+                                 QStringLiteral("已切换至互通平台：%1").arg(url));
+    });
+    demoRow->addWidget(switchSrvBtn);
+    demoRow->addSpacing(10);
     auto* webAdminBtn = new QPushButton(QStringLiteral("🛡 Web 管理后台"), form);
     webAdminBtn->setFlat(true);
     webAdminBtn->setCursor(Qt::PointingHandCursor);

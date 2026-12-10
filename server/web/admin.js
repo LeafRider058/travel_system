@@ -803,9 +803,31 @@
     $("#logFilterBtn").addEventListener("click", loadLogs);
   }
 
+  // ---------- 实时同步心跳（其他端注册/评论/处置时自动刷新） ----------
+  let lastRevs = { usersRev: 0, diariesRev: 0, commentsRev: 0, bannedWordsRev: 0 };
+  async function pollAdminSync() {
+    if (!state.token || $("#appView").classList.contains("hidden")) return;
+    try {
+      const v = await api("GET", "/api/sync/version");
+      const first = lastRevs.commentsRev === 0;
+      const changed =
+        v.usersRev !== lastRevs.usersRev ||
+        v.diariesRev !== lastRevs.diariesRev ||
+        v.commentsRev !== lastRevs.commentsRev ||
+        v.bannedWordsRev !== lastRevs.bannedWordsRev;
+      lastRevs = v;
+      if (!first && changed) {
+        await loadCurrentView();
+      }
+    } catch {
+      // 忽略单次心跳超时
+    }
+  }
+
   // ---------- 启动校验 ----------
   async function boot() {
     bindEvents();
+    setInterval(pollAdminSync, 3000);
     if (!state.token) {
       showLogin();
       return;
@@ -816,6 +838,7 @@
       state.me = meResp.user || { name: "admin", uid: 0 };
       showApp();
       await switchView("dashboard");
+      pollAdminSync();
     } catch {
       signOut();
     }

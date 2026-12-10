@@ -10,6 +10,7 @@
 #include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 
 #include "remote_store.h"
 
@@ -110,6 +111,17 @@ QString LocalBackend::findPythonExecutable() {
     return QString();
 }
 
+bool LocalBackend::isLoopbackUrl(const QString& baseUrl, int* outPort) {
+    const QUrl url(baseUrl.trimmed());
+    const QString host = url.host().toLower();
+    const bool local = (host == QLatin1String("127.0.0.1") || host == QLatin1String("localhost"));
+    if (local && outPort != nullptr) {
+        const int p = url.port(-1);
+        *outPort = (p > 0) ? p : kDefaultPort;
+    }
+    return local;
+}
+
 bool LocalBackend::isRunning(int port) {
     return probeUrl(QStringLiteral("http://127.0.0.1:%1").arg(port), 250);
 }
@@ -144,9 +156,10 @@ bool LocalBackend::ensureRunning(QString* outBaseUrl, QString* outError, int por
     QDir().mkpath(dbDir);
     const QString dbPath = dbDir + QStringLiteral("/travel.db");
 
+    // 监听 0.0.0.0，既服务本机（127.0.0.1），也支持局域网内其他电脑/手机直连实现多端用户互通
     QStringList args = {
         serverScript,
-        QStringLiteral("--host"), QStringLiteral("127.0.0.1"),
+        QStringLiteral("--host"), QStringLiteral("0.0.0.0"),
         QStringLiteral("--port"), QString::number(port),
         QStringLiteral("--web-port"), QStringLiteral("0"),
         QStringLiteral("--db"), dbPath,

@@ -19,10 +19,12 @@
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QNetworkAccessManager;
 class QPushButton;
 class QStackedWidget;
 class QTabWidget;
 class QTableWidget;
+class QTimer;
 
 namespace ts {
 class AttractionCatalog;
@@ -47,6 +49,7 @@ public:
 signals:
     void loginRequested();
     void diariesChanged();
+    void usersChanged();
 
 private:
     QWidget* createGuardView();
@@ -94,6 +97,7 @@ private:
     // 快捷入口
     void onStartLocalBackend();
     void onOpenWebAdmin();
+    void pollLiveSync();
 
     UserSession* session_ = nullptr;
     const ts::AttractionCatalog* catalog_ = nullptr;
@@ -144,6 +148,15 @@ private:
     QComboBox* logActionCombo_ = nullptr;
     QTableWidget* logsTable_ = nullptr;
     QVector<travel::net::AdminAuditLogItem> cachedLogs_;
+
+    // 实时同步心跳
+    QNetworkAccessManager* syncNam_ = nullptr;
+    QTimer* liveSyncTimer_ = nullptr;
+    bool syncProbeInFlight_ = false;
+    qint64 lastUsersRev_ = 0;
+    qint64 lastCommentsRev_ = 0;
+    qint64 lastDiariesRev_ = 0;
+    qint64 lastWordsRev_ = 0;
 };
 
 }  // namespace travel::ui

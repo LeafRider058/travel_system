@@ -12,9 +12,14 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
@@ -23,8 +28,11 @@
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTextBrowser>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <memory>
 
 #include "app_theme.h"
 #include "local_backend.h"
@@ -125,6 +133,12 @@ AdminConsolePage::AdminConsolePage(UserSession* session, QWidget* parent)
         if (!ok && guardDesc_ != nullptr) guardDesc_->setText(err);
         if (rootStack_ != nullptr) rootStack_->setCurrentIndex(ok ? 1 : 0);
     }
+
+    syncNam_ = new QNetworkAccessManager(this);
+    liveSyncTimer_ = new QTimer(this);
+    liveSyncTimer_->setInterval(3000);
+    connect(liveSyncTimer_, &QTimer::timeout, this, &AdminConsolePage::pollLiveSync);
+    liveSyncTimer_->start();
 }
 
 QWidget* AdminConsolePage::createGuardView() {
@@ -1157,6 +1171,7 @@ void AdminConsolePage::openBanDialogForUser(int uid, const QString& name, const 
     refreshUsers();
     refreshComments();
     refreshLogs();
+    emit usersChanged();
     QMessageBox::information(this, QStringLiteral("操作成功"),
                              QStringLiteral("已更新用户「%1」的账号状态，并实时生效。").arg(name));
 }
@@ -1189,6 +1204,7 @@ void AdminConsolePage::onUnbanUser() {
     refreshUsers();
     refreshComments();
     refreshLogs();
+    emit usersChanged();
     QMessageBox::information(this, QStringLiteral("已解封"),
                              QStringLiteral("用户「%1」已恢复正常状态。").arg(u.name));
 }
@@ -1544,6 +1560,52 @@ void AdminConsolePage::onOpenWebAdmin() {
     }
     while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
     QDesktopServices::openUrl(QUrl(baseUrl + QStringLiteral("/admin")));
+}
+
+void AdminConsolePage::pollLiveSync() {
+    if (syncProbeInFlight_ || syncNam_ == nullptr || !isVisible()) return;
+    travel::net::RemoteStore* store = nullptr;
+    if (!ensureAdminRemote(&store)) return;
+
+    syncProbeInFlight_ = true;
+    QNetworkRequest req(QUrl(store->config().baseUrl + QStringLiteral("/api/sync/version")));
+    req.setTransferTimeout(2000);
+    QNetworkReply* reply = syncNam_->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        syncProbeInFlight_ = false;
+        const auto guard = std::unique_ptr<QNetworkReply, void (*)(QNetworkReply*)>(
+            reply, [](QNetworkReply* r) { r->deleteLater(); });
+        if (reply->error() != QNetworkReply::NoError) return;
+        const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
+        const qint64 uRev = static_cast<qint64>(obj.value(QStringLiteral("usersRev")).toDouble());
+        const qint64 cRev = static_cast<qint64>(obj.value(QStringLiteral("commentsRev")).toDouble());
+        const qint64 dRev = static_cast<qint64>(obj.value(QStringLiteral("diariesRev")).toDouble());
+        const qint64 wRev = static_cast<qint64>(obj.value(QStringLiteral("bannedWordsRev")).toDouble());
+        if (uRev <= 0 && cRev <= 0) return;
+
+        if (lastUsersRev_ == 0 && lastCommentsRev_ == 0) {
+            lastUsersRev_ = uRev;
+            lastCommentsRev_ = cRev;
+            lastDiariesRev_ = dRev;
+            lastWordsRev_ = wRev;
+            return;
+        }
+        const bool uChanged = (uRev != lastUsersRev_);
+        const bool cChanged = (cRev != lastCommentsRev_ || dRev != lastDiariesRev_);
+        const bool wChanged = (wRev != lastWordsRev_);
+        lastUsersRev_ = uRev;
+        lastCommentsRev_ = cRev;
+        lastDiariesRev_ = dRev;
+        lastWordsRev_ = wRev;
+
+        if (uChanged || cChanged || wChanged) {
+            refreshDashboard();
+            if (uChanged) refreshUsers(false);
+            if (cChanged) refreshComments(false);
+            if (wChanged) refreshBannedWords(false);
+            refreshLogs();
+        }
+    });
 }
 
 }  // namespace travel::ui

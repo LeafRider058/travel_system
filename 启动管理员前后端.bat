@@ -27,14 +27,17 @@ if not defined PY_EXE (
 
 if not exist "server\data" mkdir "server\data"
 
-echo [1/3] 启动后端服务（http://127.0.0.1:8710）...
-start "智游后端服务 (127.0.0.1:8710)" /min "%PY_EXE%" "%~dp0server\server.py" --host 127.0.0.1 --port 8710 --web-port 0 --db "%~dp0server\data\travel.db"
+echo [1/3] 启动互通平台后端服务（0.0.0.0:8710，支持本机与局域网多机互联）...
+start "智游互通平台后端 (0.0.0.0:8710)" /min "%PY_EXE%" "%~dp0server\server.py" --host 0.0.0.0 --port 8710 --web-port 0 --db "%~dp0server\data\travel.db"
 
 timeout /t 2 /nobreak >nul
 
-echo [2/3] 在浏览器打开独立 Web 管理员后台（http://127.0.0.1:8710/admin）...
+echo [2/3] 在浏览器打开 Web 用户社区平台（/community）与管理员后台（/admin）...
+echo       用户社区：      http://127.0.0.1:8710/community
+echo       管理员后台：    http://127.0.0.1:8710/admin
 echo       默认管理员账号：admin    默认密码：admin123456
 echo       默认演示账号：  xiaoyu   默认密码：demo1234
+start "" "http://127.0.0.1:8710/community"
 start "" "http://127.0.0.1:8710/admin"
 
 echo [3/3] 启动 Qt 6 桌面客户端并直连本地后端...

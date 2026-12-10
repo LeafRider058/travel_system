@@ -72,7 +72,7 @@ inline QIcon makeAppWindowIcon() {
     return icon;
 }
 
-enum class NavIconKind { Home, Discover, RouteMap, DiaryAi, AiChat, User, AdminShield };
+enum class NavIconKind { Home, Discover, RouteMap, DiaryAi, AiChat, User, Community, AdminShield };
 
 // 圆形渐变头像：首字母 + 按 uid 轮换的配色（不依赖任何外部图片）
 inline QPixmap makeUserAvatarPixmap(const QString& name, int size, int uid) {
@@ -204,6 +204,19 @@ inline QIcon makeNavIcon(NavIconKind kind, const QColor& stroke = QColor(226, 23
         shoulders.cubicTo(10.5, 23.5, 15.0, 21.2, 20.0, 21.2);
         shoulders.cubicTo(25.0, 21.2, 29.5, 23.5, 30.5, 31.5);
         p.drawPath(shoulders);
+    } else if (kind == NavIconKind::Community) {
+        // 旅友广场：双人互联轮廓
+        p.drawEllipse(QPointF(15.5, 14.5), 4.6, 4.6);
+        QPainterPath s1;
+        s1.moveTo(7.5, 30.0);
+        s1.cubicTo(8.5, 23.0, 12.0, 21.0, 15.5, 21.0);
+        s1.cubicTo(19.0, 21.0, 22.5, 23.0, 23.5, 30.0);
+        p.drawPath(s1);
+        p.drawEllipse(QPointF(26.2, 16.0), 3.6, 3.6);
+        QPainterPath s2;
+        s2.moveTo(23.5, 22.0);
+        s2.cubicTo(26.8, 21.5, 30.5, 23.5, 32.2, 29.5);
+        p.drawPath(s2);
     } else if (kind == NavIconKind::AdminShield) {
         // 管理员控制台：盾牌 + 金色对勾
         QPainterPath shield;

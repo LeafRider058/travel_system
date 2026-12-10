@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智游 · 旅友互通社区平台</title>
+  <link rel="stylesheet" href="/community.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-logo">✦</span>
+        <div>
+          <strong>智游 · 旅友社区平台</strong>
+          <small id="lanInfoText">多端实时同步 · 与 Qt 桌面端共用账号与数据</small>
+        </div>
+      </div>
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="diaries">📝 游记与评论</button>
+        <button class="tab-btn" data-tab="travelers">👥 旅友广场</button>
+        <button class="tab-btn" data-tab="messages">💬 旅友私信 <span id="unreadBadge" class="badge hidden">0</span></button>
+        <button class="tab-btn" data-tab="publish">✍️ 发布游记</button>
+      </nav>
+      <div class="top-right">
+        <span class="live-pill" id="liveSyncPill">● 实时同步</span>
+        <a class="link-btn" href="/admin">🛡 管理后台</a>
+        <div id="userArea" class="user-area">
+          <button id="openAuthBtn" class="btn btn-primary btn-sm">登录 / 注册</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- 1. 游记与实时评论 -->
+    <section id="tab-diaries" class="tab-pane active">
+      <div class="diary-layout">
+        <aside class="diary-list-col">
+          <div class="search-row">
+            <input id="diarySearchInput" type="search" placeholder="🔍 搜索游记标题、目的地或作者..." />
+            <button id="diaryRefreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+          </div>
+          <div id="diaryFeed" class="diary-feed"></div>
+        </aside>
+        <article class="diary-detail-col" id="diaryDetailCol">
+          <div class="empty-state">请从左侧选择一篇游记阅读并参与实时评价</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 2. 旅友广场 -->
+    <section id="tab-travelers" class="tab-pane">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>🌐 全站旅友名录（实时互通）</h2>
+            <p class="sub">所有在桌面端与 Web 端注册的真实用户实时汇聚于此，可查看主页、关注同好或发起私信</p>
+          </div>
+          <div class="search-row compact">
+            <input id="travelerSearchInput" type="search" placeholder="搜索旅友用户名或兴趣标签..." />
+            <button id="travelerSearchBtn" class="btn btn-primary btn-sm">搜索</button>
+          </div>
+        </div>
+        <div id="travelerGrid" class="traveler-grid"></div>
+      </div>
+    </section>
+
+    <!-- 3. 旅友私信 -->
+    <section id="tab-messages" class="tab-pane">
+      <div class="dm-layout">
+        <aside class="dm-sidebar">
+          <div class="dm-side-head">
+            <strong>会话列表</strong>
+            <button id="dmRefreshBtn" class="btn btn-ghost btn-xs">刷新</button>
+          </div>
+          <div id="convList" class="conv-list">
+            <div class="empty-mini">请先登录查看私信</div>
+          </div>
+        </aside>
+        <section class="dm-chat">
+          <div class="dm-chat-head" id="dmChatHead">选择一位旅友开始实时交流</div>
+          <div class="dm-messages" id="dmMessages">
+            <div class="empty-state">可在「旅友广场」点击任意旅友的「发私信」开启对话</div>
+          </div>
+          <form id="dmSendForm" class="dm-input-bar">
+            <input id="dmInput" type="text" placeholder="输入私信内容（受全站违禁词与禁言规则保护）..." disabled />
+            <button type="submit" id="dmSendBtn" class="btn btn-primary" disabled>发送</button>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <!-- 4. 发布新游记 -->
+    <section id="tab-publish" class="tab-pane">
+      <div class="card publish-card">
+        <h2>✍️ 发布新旅游游记（实时同步至所有桌面端与 Web 端）</h2>
+        <form id="publishForm" class="form-stack">
+          <div class="field-grid">
+            <label>
+              <span>游记标题 *</span>
+              <input id="pubTitle" type="text" required placeholder="如：杭州西湖秋日徒步避坑指南" />
+            </label>
+            <label>
+              <span>目的地景点 *</span>
+              <input id="pubDest" type="text" required placeholder="如：杭州西湖 / 故宫博物院" />
+            </label>
+          </div>
+          <label>
+            <span>标签（逗号分隔）</span>
+            <input id="pubTags" type="text" placeholder="如：摄影,山水,秋色,攻略" />
+          </label>
+          <label>
+            <span>游记正文 *</span>
+            <textarea id="pubContent" rows="8" required placeholder="分享你的真实游玩路线、门票建议与避坑体验..."></textarea>
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">立即发布到互通平台</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <!-- 登录 / 注册弹窗 -->
+  <div id="authModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="authModalTitle">登录智游互通平台</h3>
+        <button id="closeAuthModal" class="icon-btn">✕</button>
+      </div>
+      <div class="auth-switch">
+        <button id="swLogin" class="active" type="button">账号登录</button>
+        <button id="swRegister" type="button">注册新账号</button>
+      </div>
+      <form id="authForm" class="form-stack">
+        <label>
+          <span>用户名</span>
+          <input id="authUser" type="text" required placeholder="如：xiaoyu 或自定义用户名" />
+        </label>
+        <label>
+          <span>密码</span>
+          <input id="authPass" type="password" required placeholder="至少 4 位密码" />
+        </label>
+        <div id="authError" class="err-box hidden"></div>
+        <button type="submit" id="authSubmitBtn" class="btn btn-primary full">登录</button>
+        <p class="auth-hint">演示账号：<code>xiaoyu / demo1234</code> · 管理员请访问 <a href="/admin">/admin</a></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- 旅友公开主页弹窗 -->
+  <div id="profileModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="profileModalTitle">旅友公开主页</h3>
+        <button id="closeProfileModal" class="icon-btn">✕</button>
+      </div>
+      <div id="profileModalBody" class="profile-body"></div>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack"></div>
+  <script src="/community.js"></script>
+</body>
+</html>

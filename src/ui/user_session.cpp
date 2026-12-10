@@ -154,25 +154,60 @@ void UserSession::clearFailure(const QString& name) {
 }
 
 bool UserSession::connectLocalBackend(QString* error) {
+    return connectToServer(QStringLiteral("http://127.0.0.1:%1").arg(LocalBackend::kDefaultPort),
+                           error);
+}
+
+bool UserSession::connectToServer(const QString& rawUrl, QString* error) {
     if (remote_ == nullptr) {
         if (error != nullptr) *error = QStringLiteral("服务器通道未初始化");
         return false;
     }
-    QString baseUrl;
-    QString err;
-    if (!LocalBackend::ensureRunning(&baseUrl, &err)) {
-        if (error != nullptr) *error = err;
+    QString cleanUrl = rawUrl.trimmed();
+    if (cleanUrl.isEmpty()) {
+        if (error != nullptr) *error = QStringLiteral("服务器地址不能为空");
+        return false;
+    }
+    if (!cleanUrl.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
+        !cleanUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+        cleanUrl.prepend(QStringLiteral("http://"));
+    }
+    while (cleanUrl.endsWith(QLatin1Char('/'))) cleanUrl.chop(1);
+
+    int localPort = LocalBackend::kDefaultPort;
+    if (LocalBackend::isLoopbackUrl(cleanUrl, &localPort)) {
+        QString bootUrl, bootErr;
+        if (!LocalBackend::ensureRunning(&bootUrl, &bootErr, localPort)) {
+            if (error != nullptr) *error = bootErr;
+            return false;
+        }
+        cleanUrl = bootUrl;
+    }
+
+    const QString oldUrl = remote_->config().baseUrl;
+    const bool urlChanged = (remoteBacked_ && oldUrl != cleanUrl);
+
+    travel::net::RemoteConfig cfg = remote_->config();
+    cfg.baseUrl = cleanUrl;
+    cfg.enabled = true;
+    travel::net::RemoteStore probeStore(cfg);
+    QString probeErr;
+    if (!probeStore.probe(&probeErr)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("无法连接到 %1：%2").arg(cleanUrl, probeErr);
+        }
         return false;
     }
 
-    travel::net::RemoteConfig cfg = remote_->config();
-    cfg.baseUrl = baseUrl;
-    cfg.enabled = true;
+    if (urlChanged && currentUid_ > 0) {
+        logout();
+    }
+
     remote_->setConfig(cfg);
-    travel::net::RemoteStore::setGlobalOverride(baseUrl);
+    cfg.save();
+    travel::net::RemoteStore::setGlobalOverride(cleanUrl);
     remoteBacked_ = true;
 
-    // 同步服务端公开用户摘要到本地内存视图（保证注册重名提示与列表与服务端一致）
     QVector<travel::net::RemoteUserSummary> summaries;
     if (users_ != nullptr && remote_->listUsers(&summaries)) {
         users_->clear();
@@ -185,7 +220,7 @@ bool UserSession::connectLocalBackend(QString* error) {
         }
     }
 
-    emit remoteBackendChanged(true, baseUrl);
+    emit remoteBackendChanged(true, cleanUrl);
     emit usersChanged();
     return true;
 }

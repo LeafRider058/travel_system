@@ -38,6 +38,7 @@
 #include "app_icons.h"
 #include "app_theme.h"
 #include "auth_page.h"
+#include "local_backend.h"
 #include "map_tiles.h"
 #include "motion.h"
 #include "nearby_map_widget.h"
@@ -157,12 +158,22 @@ void MemberBMainWindow::loadBackendData() {
         ts::loadUsers(&users_, usersPath_.toStdString(), &error);
     }
 
-    // 探测服务器：可用则改用服务器上的账号数据（本地 CSV 仅作回退）
+    // 探测服务器：在线优先；若指向本机 127.0.0.1 且尚未启动，则自动静默拉起本地平台后端，
+    // 确保全部注册用户、游记、评论、关注与私信都沉淀在共享平台库中实现真正互通。
     QString probeError;
     remoteReady_ = remote_.probe(&probeError);
+    if (!remoteReady_ && remote_.config().isConfigured()) {
+        int localPort = LocalBackend::kDefaultPort;
+        if (LocalBackend::isLoopbackUrl(remote_.config().baseUrl, &localPort)) {
+            QString bootUrl, bootErr;
+            if (LocalBackend::ensureRunning(&bootUrl, &bootErr, localPort)) {
+                remoteReady_ = remote_.probe(&probeError);
+            }
+        }
+    }
     if (remoteReady_) {
         refreshUsersFromServer();
-        remoteStatus_ = QStringLiteral("服务器存储 · %1").arg(remote_.config().baseUrl);
+        remoteStatus_ = QStringLiteral("互通平台在线 · %1").arg(remote_.config().baseUrl);
     } else {
         remoteStatus_ = QStringLiteral("本地文件存储（服务器不可用：%1）").arg(probeError);
     }

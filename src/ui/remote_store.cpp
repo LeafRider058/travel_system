@@ -1418,4 +1418,276 @@ bool RemoteStore::adminListLogs(QVector<AdminAuditLogItem>* out, int limit, cons
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// 实时同步与旅友互通平台接口
+// ---------------------------------------------------------------------------
+bool RemoteStore::fetchSyncVersion(SyncVersionInfo* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/sync/version", QByteArray(), &status, &body, &err, 2500)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("同步版本号读取失败（HTTP %1）").arg(status);
+        return false;
+    }
+    if (out != nullptr) {
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        out->usersRev = static_cast<qint64>(obj.value("usersRev").toDouble());
+        out->diariesRev = static_cast<qint64>(obj.value("diariesRev").toDouble());
+        out->commentsRev = static_cast<qint64>(obj.value("commentsRev").toDouble());
+        out->bannedWordsRev = static_cast<qint64>(obj.value("bannedWordsRev").toDouble());
+        out->messagesRev = static_cast<qint64>(obj.value("messagesRev").toDouble());
+        out->serverTime = static_cast<qint64>(obj.value("serverTime").toDouble());
+    }
+    return true;
+}
+
+bool RemoteStore::fetchServerInfo(ServerInfo* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/server-info", QByteArray(), &status, &body, &err, 3000)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) *error = QStringLiteral("读取平台接入信息失败（HTTP %1）").arg(status);
+        return false;
+    }
+    if (out != nullptr) {
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        out->version = obj.value("version").toString();
+        out->port = obj.value("port").toInt(8710);
+        out->localUrl = obj.value("localUrl").toString();
+        out->lanUrls.clear();
+        for (const QJsonValue& v : obj.value("lanUrls").toArray()) {
+            out->lanUrls.append(v.toString());
+        }
+    }
+    return true;
+}
+
+bool RemoteStore::fetchCommunityUsers(QVector<CommunityUserItem>* out, const QString& query,
+                                      QString* error) {
+    QString path = QStringLiteral("/api/community/users");
+    if (!query.trimmed().isEmpty()) {
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("q"), query.trimmed());
+        path += QLatin1Char('?') + q.toString(QUrl::FullyEncoded);
+    }
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", path, QByteArray(), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("加载旅友名录失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray arr = QJsonDocument::fromJson(body).object().value("users").toArray();
+    for (const QJsonValue& value : arr) {
+        const QJsonObject u = value.toObject();
+        CommunityUserItem item;
+        item.uid = u.value("uid").toInt();
+        item.name = u.value("name").toString();
+        item.role = u.value("role").toString(QStringLiteral("user"));
+        item.status = u.value("status").toString(QStringLiteral("active"));
+        for (const QJsonValue& t : u.value("interests").toArray()) item.interests.append(t.toString());
+        item.followerCount = u.value("followerCount").toInt();
+        item.followingCount = u.value("followingCount").toInt();
+        item.diaryCount = u.value("diaryCount").toInt();
+        item.commentCount = u.value("commentCount").toInt();
+        item.favoriteCount = u.value("favoriteCount").toInt();
+        item.isFollowing = u.value("isFollowing").toBool(false);
+        item.isMe = u.value("isMe").toBool(false);
+        item.lastLoginAt = static_cast<qint64>(u.value("lastLoginAt").toDouble());
+        out->append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::fetchCommunityUserProfile(int uid, CommunityUserProfile* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", QStringLiteral("/api/community/users/%1").arg(uid), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取旅友主页失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    const QJsonObject u = QJsonDocument::fromJson(body).object().value("user").toObject();
+    *out = CommunityUserProfile{};
+    out->uid = u.value("uid").toInt();
+    out->name = u.value("name").toString();
+    out->role = u.value("role").toString(QStringLiteral("user"));
+    out->status = u.value("status").toString(QStringLiteral("active"));
+    for (const QJsonValue& t : u.value("interests").toArray()) out->interests.append(t.toString());
+    out->followerCount = u.value("followerCount").toInt();
+    out->followingCount = u.value("followingCount").toInt();
+    out->isFollowing = u.value("isFollowing").toBool(false);
+    for (const QJsonValue& v : u.value("diaries").toArray()) {
+        const QJsonObject d = v.toObject();
+        AdminUserDiaryItem item;
+        item.id = d.value("id").toInt();
+        item.title = d.value("title").toString();
+        item.destination = d.value("destination").toString();
+        item.views = d.value("views").toInt();
+        item.avgRating = d.value("avgRating").toDouble();
+        item.createdAt = static_cast<qint64>(d.value("createdAt").toDouble());
+        out->diaries.append(item);
+    }
+    for (const QJsonValue& v : u.value("comments").toArray()) {
+        const QJsonObject c = v.toObject();
+        AdminUserCommentItem item;
+        item.id = c.value("id").toInt();
+        item.diaryId = c.value("diaryId").toInt();
+        item.diaryTitle = c.value("diaryTitle").toString();
+        item.content = c.value("content").toString();
+        item.rating = c.value("rating").toDouble();
+        item.date = c.value("date").toString();
+        item.status = c.value("hidden").toBool(false) ? QStringLiteral("hidden") : QStringLiteral("normal");
+        out->comments.append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::setFollowUser(int targetUid, bool follow, int* outFollowerCount, QString* error) {
+    QJsonObject payload;
+    payload.insert("follow", follow);
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", QStringLiteral("/api/users/%1/follow").arg(targetUid), patchJson(payload),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("关注操作失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (outFollowerCount != nullptr) {
+        *outFollowerCount = QJsonDocument::fromJson(body).object().value("followerCount").toInt();
+    }
+    return true;
+}
+
+bool RemoteStore::fetchConversations(QVector<ConversationItem>* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", "/api/messages/conversations", QByteArray(), &status, &body, &err, -1,
+                 sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("加载私信会话失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray arr = QJsonDocument::fromJson(body).object().value("conversations").toArray();
+    for (const QJsonValue& value : arr) {
+        const QJsonObject c = value.toObject();
+        ConversationItem item;
+        item.peerUid = c.value("peerUid").toInt();
+        item.peerName = c.value("peerName").toString();
+        item.peerRole = c.value("peerRole").toString();
+        item.peerStatus = c.value("peerStatus").toString();
+        item.lastMessage = c.value("lastMessage").toString();
+        item.lastTime = static_cast<qint64>(c.value("lastTime").toDouble());
+        item.unreadCount = c.value("unreadCount").toInt();
+        out->append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::fetchMessages(int peerUid, QVector<DirectMessageItem>* out, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", QStringLiteral("/api/messages?peerUid=%1").arg(peerUid), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取私信记录失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray arr = QJsonDocument::fromJson(body).object().value("messages").toArray();
+    for (const QJsonValue& value : arr) {
+        const QJsonObject m = value.toObject();
+        DirectMessageItem item;
+        item.id = m.value("id").toInt();
+        item.senderUid = m.value("senderUid").toInt();
+        item.senderName = m.value("senderName").toString();
+        item.receiverUid = m.value("receiverUid").toInt();
+        item.content = m.value("content").toString();
+        item.isRead = m.value("isRead").toBool(false);
+        item.isMine = m.value("isMine").toBool(false);
+        item.createdAt = static_cast<qint64>(m.value("createdAt").toDouble());
+        out->append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::sendDirectMessage(int toUid, const QString& content, DirectMessageItem* out,
+                                    bool* outFiltered, QString* error) {
+    QJsonObject payload;
+    payload.insert("toUid", toUid);
+    payload.insert("content", content);
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("POST", "/api/messages", patchJson(payload), &status, &body, &err, -1,
+                 sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("发送私信失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    const QJsonObject m = QJsonDocument::fromJson(body).object().value("message").toObject();
+    if (outFiltered != nullptr) *outFiltered = m.value("filtered").toBool(false);
+    if (out != nullptr) {
+        out->id = m.value("id").toInt();
+        out->senderUid = m.value("senderUid").toInt();
+        out->senderName = m.value("senderName").toString();
+        out->receiverUid = m.value("receiverUid").toInt();
+        out->content = m.value("content").toString();
+        out->isMine = true;
+        out->createdAt = static_cast<qint64>(m.value("createdAt").toDouble());
+    }
+    return true;
+}
+
 }  // namespace travel::net

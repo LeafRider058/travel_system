@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
                                    QStringLiteral("启动后以指定账号登录（演示/验收用）：用户名:口令"),
                                    QStringLiteral("user:password"));
     QCommandLineOption pageOption(QStringLiteral("page"),
-                                  QStringLiteral("直达页面：主窗口 0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 AI / 5 个人中心 / 6 设置 / 7 管理后台；memberb 模式下为 Tab 序号"),
+                                  QStringLiteral("直达页面：主窗口 0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 AI / 5 个人中心 / 6 设置 / 7 管理后台 / 8 旅友广场；memberb 模式下为 Tab 序号"),
                                   QStringLiteral("index"));
     QCommandLineOption authTabOption(QStringLiteral("auth"),
                                      QStringLiteral("登录页初始标签：login（默认）或 register（截图/验收用）"),
@@ -353,10 +353,13 @@ int main(int argc, char** argv) {
         if (ok) {
             // 6 = 个人中心内部的设置页（本机偏好），导航仍高亮「个人中心」
             // 7 = 管理员专属控制中心（需先登录管理员账号）
+            // 8 = 旅友广场与多端互通中心
             if (page == 6) {
                 unifiedWindow.showSettingsPage();
             } else if (page == 7) {
                 unifiedWindow.showAdminPage();
+            } else if (page == 8) {
+                unifiedWindow.showCommunityPage();
             } else {
                 unifiedWindow.switchToPage(page);
             }

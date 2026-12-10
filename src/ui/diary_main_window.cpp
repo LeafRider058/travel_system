@@ -16,7 +16,12 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPixmap>
 #include <QRegularExpression>
 #include <QSplitter>
@@ -509,6 +514,15 @@ DiaryMainWindow::DiaryMainWindow(QWidget* parent) : QMainWindow(parent) {
     setupUi();
     onRefreshRecommend();
     refreshAigcDiarySelector();
+
+    // 启动轻量级异步实时同步心跳（2.5 秒检查一次 /api/sync/version）：
+    // 管理员在桌面管理后台或 Web 后台删除/屏蔽评论，或其他用户发表评论/点赞后，
+    // 本页无需重启或切换页面即可原地实时刷新评论状态。
+    syncNam_ = new QNetworkAccessManager(this);
+    liveSyncTimer_ = new QTimer(this);
+    liveSyncTimer_->setInterval(2500);
+    connect(liveSyncTimer_, &QTimer::timeout, this, &DiaryMainWindow::pollLiveSync);
+    liveSyncTimer_->start();
 }
 
 travel::net::RemoteStore* DiaryMainWindow::activeRemote() {
@@ -670,11 +684,86 @@ bool DiaryMainWindow::ensureServerSession(QString* outName) {
 }
 
 void DiaryMainWindow::reloadDiaries() {
+    if (!remoteReady_ && session_ != nullptr && session_->isRemoteBacked()) {
+        remoteReady_ = true;
+    }
+    const int keepId = selectedDiaryId_;
+    const int keepScroll = (detailBrowser_ != nullptr && detailBrowser_->verticalScrollBar() != nullptr)
+                               ? detailBrowser_->verticalScrollBar()->value()
+                               : 0;
     if (remoteReady_) {
         loadDiariesFromServer();
     }
-    onRefreshRecommend();
+
+    // 保留当前搜索词 / 分类，并在刷新后原地还原选中的游记与滚动位置
+    if (unifiedSearchInput_ != nullptr && !unifiedSearchInput_->text().trimmed().isEmpty()) {
+        onUnifiedSearch();
+    } else {
+        onRefreshRecommend();
+    }
     refreshAigcDiarySelector();
+
+    if (keepId >= 0) {
+        for (int i = 0; i < static_cast<int>(currentDisplayed_.size()); ++i) {
+            if (currentDisplayed_[static_cast<size_t>(i)].id == keepId) {
+                const QSignalBlocker b(diaryFeedList_);
+                diaryFeedList_->setCurrentRow(i);
+                for (int r = 0; r < diaryFeedList_->count(); ++r) {
+                    if (QWidget* w = diaryFeedList_->itemWidget(diaryFeedList_->item(r))) {
+                        w->setProperty("selected", r == i);
+                        w->style()->unpolish(w);
+                        w->style()->polish(w);
+                    }
+                }
+                selectedDiaryId_ = keepId;
+                break;
+            }
+        }
+        if (const DiaryEntry* latest = diaryService_.getById(keepId)) {
+            showDiaryDetail(*latest);
+            QTimer::singleShot(0, this, [this, keepScroll]() {
+                if (detailBrowser_ != nullptr && detailBrowser_->verticalScrollBar() != nullptr) {
+                    detailBrowser_->verticalScrollBar()->setValue(keepScroll);
+                }
+            });
+        }
+    }
+}
+
+void DiaryMainWindow::pollLiveSync() {
+    if (syncProbeInFlight_ || syncNam_ == nullptr || !isVisible()) return;
+    if (!remoteReady_ && session_ != nullptr && session_->isRemoteBacked()) {
+        remoteReady_ = true;
+    }
+    if (!remoteReady_) return;
+    auto* store = activeRemote();
+    if (store == nullptr || !store->config().isConfigured()) return;
+
+    syncProbeInFlight_ = true;
+    QNetworkRequest req(QUrl(store->config().baseUrl + QStringLiteral("/api/sync/version")));
+    req.setTransferTimeout(2000);
+    QNetworkReply* reply = syncNam_->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        syncProbeInFlight_ = false;
+        const auto guard = std::unique_ptr<QNetworkReply, void (*)(QNetworkReply*)>(
+            reply, [](QNetworkReply* r) { r->deleteLater(); });
+        if (reply->error() != QNetworkReply::NoError) return;
+        const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
+        const qint64 cRev = static_cast<qint64>(obj.value(QStringLiteral("commentsRev")).toDouble());
+        const qint64 dRev = static_cast<qint64>(obj.value(QStringLiteral("diariesRev")).toDouble());
+        if (cRev <= 0 && dRev <= 0) return;
+
+        if (lastCommentsRev_ == 0 && lastDiariesRev_ == 0) {
+            lastCommentsRev_ = cRev;
+            lastDiariesRev_ = dRev;
+            return;
+        }
+        if (cRev != lastCommentsRev_ || dRev != lastDiariesRev_) {
+            lastCommentsRev_ = cRev;
+            lastDiariesRev_ = dRev;
+            reloadDiaries();
+        }
+    });
 }
 
 // 从服务器拉取全部日记并重建内存索引（tdat 归档不再作为主存储）

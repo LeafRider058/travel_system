@@ -65,6 +65,8 @@ public:
 
     // 启动并切换到本地后端服务（http://127.0.0.1:8710），使离线模式可无缝升级为完整前后端模式
     bool connectLocalBackend(QString* error = nullptr);
+    // 切换并连接到任意指定的平台后端地址（本机 / 局域网 IP / 云端），并持久化到 config/server.json
+    bool connectToServer(const QString& baseUrl, QString* error = nullptr);
 
     // 注册并登录：成功返回新 uid，失败返回 -1
     int registerAndLogin(const QString& name, const QString& password, QString* error);

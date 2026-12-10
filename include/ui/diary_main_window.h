@@ -70,6 +70,9 @@ private slots:
 
     void onRunBenchmarks();
 
+    // 轻量级实时版本号轮询：管理员删评/屏蔽或其他用户发评后自动原地刷新评论区
+    void pollLiveSync();
+
     // 主题切换后重画富文本（内联样式是 QSS 换算器的盲区，必须重新渲染）
     void applyTheme();
 
@@ -195,6 +198,13 @@ private:
 
     // 当前详情页的原始（浅色）HTML，主题切换时据此重新渲染
     QString currentDetailHtml_;
+
+    // 跨端实时同步（异步非阻塞 /api/sync/version 心跳）
+    QNetworkAccessManager* syncNam_ = nullptr;
+    QTimer* liveSyncTimer_ = nullptr;
+    bool syncProbeInFlight_ = false;
+    qint64 lastCommentsRev_ = 0;
+    qint64 lastDiariesRev_ = 0;
 };
 
 }  // namespace travel::ui

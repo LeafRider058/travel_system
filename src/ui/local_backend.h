@@ -21,6 +21,9 @@ public:
     // 探测本机可用的 Python 3 解释器（PATH / TS_PYTHON / 常见 Miniconda/Python 安装路径）
     static QString findPythonExecutable();
 
+    // 判断给定 URL 是否指向本机（127.0.0.1 / localhost），同时解析端口号
+    static bool isLoopbackUrl(const QString& baseUrl, int* outPort = nullptr);
+
     // 快速探测本地后端是否已在运行（不启动进程）
     static bool isRunning(int port = kDefaultPort);
 

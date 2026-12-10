@@ -15,6 +15,7 @@
 
 #include "admin_console_page.h"
 #include "ai_chat_widget.h"
+#include "community_hub_page.h"
 #include "app_icons.h"
 #include "app_theme.h"
 #include "main_window.h"
@@ -54,7 +55,7 @@ void UnifiedAppWindow::setupNavigationShortcuts() {
                 if (authPage_ != nullptr) authPage_->focusLogin();
                 return;
             }
-            if (i == 6 && (session_ == nullptr || !session_->isAdmin())) return;
+            if (i == 7 && (session_ == nullptr || !session_->isAdmin())) return;
             switchToPage(i);
         });
     }
@@ -250,6 +251,15 @@ void UnifiedAppWindow::createPage(int index) {
             break;
 
         case 6:
+            if (communityPage_ == nullptr) {
+                communityPage_ = new CommunityHubPage(session_, stack_);
+                stack_->addWidget(communityPage_);
+                connect(communityPage_, &CommunityHubPage::loginRequested, this,
+                        [this]() { showAuthPage(); });
+            }
+            break;
+
+        case 7:
             if (adminPage_ == nullptr) {
                 adminPage_ = new AdminConsolePage(session_, stack_);
                 if (recommendPage_ != nullptr) {
@@ -261,6 +271,9 @@ void UnifiedAppWindow::createPage(int index) {
                 connect(adminPage_, &AdminConsolePage::diariesChanged, this, [this]() {
                     if (diaryPage_ != nullptr) diaryPage_->reloadDiaries();
                 });
+                connect(adminPage_, &AdminConsolePage::usersChanged, this, [this]() {
+                    if (communityPage_ != nullptr) communityPage_->refreshAll();
+                });
             }
             break;
 
@@ -271,13 +284,13 @@ void UnifiedAppWindow::createPage(int index) {
 
 void UnifiedAppWindow::warmUpLazyPages(int next) {
     // 与 createPage() 的索引严格对应，计时报告里不用再回头查表
-    static const char* const kPageNames[] = {"首页概览", "景点推荐", "地图导航",
-                                             "旅游日记", "AI 对话", "个人中心", "管理后台"};
-    static_assert(sizeof(kPageNames) / sizeof(kPageNames[0]) == 7,
+    static const char* const kPageNames[] = {"首页概览", "景点推荐", "地图导航", "旅游日记",
+                                             "AI 对话", "个人中心", "旅友广场", "管理后台"};
+    static_assert(sizeof(kPageNames) / sizeof(kPageNames[0]) == 8,
                   "页面名表必须和 kPageCount 保持一致");
 
     if (next >= kPageCount) {
-        ts::startupMark("预热完成（七页全部就绪）");
+        ts::startupMark("预热完成（八页全部就绪）");
         // 预热期间若用户没动过界面，这段报告就能确认「每页各花多少毫秒」；
         // 设 TRAVEL_TRACE_STARTUP=1 时才会打印，正常运行零开销。
         ts::StartupTrace::instance().dumpStage("warm-up");
@@ -400,6 +413,7 @@ QWidget* UnifiedAppWindow::createSidebar() {
         {QStringLiteral("  旅游日记与 AIGC"), QStringLiteral("旅游后：真实游记与评价社区、无损压缩、大模型 AI 动画"), NavIconKind::DiaryAi},
         {QStringLiteral("  AI 智游对话"), QStringLiteral("兼容 Gemini / Claude / GPT / DeepSeek / 通义千问 / 豆包 / Kimi / 智谱 / 混元 / 文心 / 本地 Ollama"), NavIconKind::AiChat},
         {QStringLiteral("  个人中心"), QStringLiteral("账号资料、兴趣画像、收藏足迹与本机设置"), NavIconKind::User},
+        {QStringLiteral("  旅友广场"), QStringLiteral("全平台真实用户互通：浏览旅友主页、互相关注、站内私信与多机服务器切换"), NavIconKind::Community},
         {QStringLiteral("  管理后台"), QStringLiteral("管理员专属：读取用户数据、封禁/禁言账号、封禁删除评论、配置违禁词库"), NavIconKind::AdminShield}
     };
 
@@ -413,7 +427,7 @@ QWidget* UnifiedAppWindow::createSidebar() {
         btn->setCursor(Qt::PointingHandCursor);
         btn->setMinimumHeight(40);
         btn->setToolTip(items[i].tip);
-        if (i == 6) {
+        if (i == 7) {
             // 仅在管理员登录后可见
             btn->setVisible(false);
         }
@@ -591,10 +605,10 @@ void UnifiedAppWindow::refreshAccountCard() {
     }
 
     // 侧栏「管理后台」入口仅对管理员可见；退出管理员后自动离开管理页
-    if (navButtons_.size() > 6 && navButtons_[6] != nullptr) {
-        navButtons_[6]->setVisible(isAdmin);
+    if (navButtons_.size() > 7 && navButtons_[7] != nullptr) {
+        navButtons_[7]->setVisible(isAdmin);
     }
-    if (!isAdmin && stack_ != nullptr && stack_->currentIndex() == 6) {
+    if (!isAdmin && stack_ != nullptr && stack_->currentIndex() == 7) {
         switchToPage(0);
     }
 }
@@ -960,7 +974,11 @@ void UnifiedAppWindow::switchToPage(int index) {
     if (!stack_ || index < 0 || index >= kPageCount) return;
     // 页面是懒创建的：切过去之前先把它（以及排在它前面、还没建出来的页）补上
     ensurePage(index);
-    if (index == 6 && adminPage_ != nullptr) {
+    if (index == 3 && diaryPage_ != nullptr) {
+        diaryPage_->reloadDiaries();
+    } else if (index == 6 && communityPage_ != nullptr) {
+        communityPage_->refreshAll();
+    } else if (index == 7 && adminPage_ != nullptr) {
         adminPage_->refreshAll();
     }
     // 任何页面切换都意味着「在主界面里」，顺手把启动门收起来
@@ -975,8 +993,12 @@ void UnifiedAppWindow::showSettingsPage() {
     if (personalPage_ != nullptr) personalPage_->showSettingsPage();
 }
 
-void UnifiedAppWindow::showAdminPage() {
+void UnifiedAppWindow::showCommunityPage() {
     switchToPage(6);
+}
+
+void UnifiedAppWindow::showAdminPage() {
+    switchToPage(7);
 }
 
 void UnifiedAppWindow::updateNavSelection(int index) {

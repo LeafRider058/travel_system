@@ -84,20 +84,22 @@ def run_tests() -> None:
                 "--admin-user", "admin",
                 "--admin-password", "admin123456",
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             wait_ready(base)
             print(f"[PASS] Server started at {base}")
 
-            # 1. 独立 Web 管理后台页面与静态资源可达
+            # 1. 独立 Web 管理后台与用户社区平台页面与静态资源可达
             for asset, marker in [
                 ("/admin", "管理员"),
                 ("/admin.css", "--primary"),
                 ("/admin.js", "/api/admin/login"),
-                ("/", "/admin"),
+                ("/community", "旅友社区平台"),
+                ("/community.css", ".traveler-grid"),
+                ("/community.js", "/api/sync/version"),
+                ("/", "/community"),
             ]:
                 st, text = api(base, "GET", asset)
                 assert st == 200, f"{asset} returned {st}"
@@ -330,7 +332,68 @@ def run_tests() -> None:
             st, _ = api(base, "DELETE", f"/api/admin/users/{alice_uid}", token=admin_token)
             assert st == 200
             print("[PASS] 9. Dashboard KPIs, Audit Logs, JSON Export, Reset Password & User Delete verified")
-            print("\n=== ALL ADMIN FULL-STACK BACKEND TESTS PASSED (9/9) ===")
+            # 10. 实时同步版本号 (/api/sync/version) + 旅友广场 / 关注 / 私信互通
+            st, srv_info = api(base, "GET", "/api/server-info")
+            assert st == 200 and srv_info["version"] == "2.1", srv_info
+
+            st, v0 = api(base, "GET", "/api/sync/version")
+            assert st == 200 and v0["commentsRev"] > 0 and v0["usersRev"] > 0, v0
+
+            # 注册第二名旅友 bob，验证 usersRev 递增且彼此在旅友广场可见
+            st, bob = api(base, "POST", "/api/register", {"name": "bob_travel", "password": "bob12345"})
+            assert st == 200, bob
+            bob_uid = bob["uid"]
+            bob_token = bob["token"]
+            st, v1 = api(base, "GET", "/api/sync/version")
+            assert v1["usersRev"] > v0["usersRev"], (v0, v1)
+
+            # 登录 xiaoyu 关注 bob 并查看 bob 公开主页
+            st, xy = api(base, "POST", "/api/login", {"name": "xiaoyu", "password": "demo1234"})
+            assert st == 200
+            xy_token = xy["token"]
+            xy_uid = xy["uid"]
+
+            st, flw = api(base, "POST", f"/api/users/{bob_uid}/follow", {"follow": True}, token=xy_token)
+            assert st == 200 and flw["following"] is True and flw["followerCount"] == 1, flw
+
+            st, sq = api(base, "GET", "/api/community/users?q=bob_travel", token=xy_token)
+            assert st == 200 and len(sq["users"]) == 1 and sq["users"][0]["isFollowing"] is True, sq
+
+            st, prof = api(base, "GET", f"/api/community/users/{bob_uid}", token=xy_token)
+            assert st == 200 and prof["user"]["followerCount"] == 1, prof
+
+            # 站内私信互通（含违禁词拦截 + 正常送达 + messagesRev 递增 + 未读计数）
+            st, dm_blk = api(base, "POST", "/api/messages",
+                             {"toUid": bob_uid, "content": "来刷单返现吧"}, token=xy_token)
+            assert st == 400 and "违禁词" in dm_blk.get("error", ""), dm_blk
+
+            st, dm_ok = api(base, "POST", "/api/messages",
+                            {"toUid": bob_uid, "content": "周末一起去故宫拍照吗？"}, token=xy_token)
+            assert st == 200 and dm_ok["message"]["content"] == "周末一起去故宫拍照吗？", dm_ok
+            st, v2 = api(base, "GET", "/api/sync/version")
+            assert v2["messagesRev"] > v1["messagesRev"]
+
+            st, convs = api(base, "GET", "/api/messages/conversations", token=bob_token)
+            assert st == 200 and len(convs["conversations"]) == 1
+            assert convs["conversations"][0]["peerUid"] == xy_uid
+            assert convs["conversations"][0]["unreadCount"] == 1
+
+            st, msgs = api(base, "GET", f"/api/messages?peerUid={xy_uid}", token=bob_token)
+            assert st == 200 and len(msgs["messages"]) == 1 and msgs["messages"][0]["content"] == "周末一起去故宫拍照吗？"
+
+            # 验证管理员删除评论时 commentsRev 立刻递增，驱动所有客户端实时刷新
+            st, c_rt = api(base, "POST", f"/api/diaries/{diary_id}/comments", {
+                "author": "bob_travel", "rating": 5.0, "content": "待实时删除测试评论",
+            }, token=bob_token)
+            assert st == 200
+            cid_rt = c_rt["id"]
+            st, v_before_del = api(base, "GET", "/api/sync/version")
+            assert api(base, "DELETE", f"/api/admin/comments/{cid_rt}", token=admin_token)[0] == 200
+            st, v_after_del = api(base, "GET", "/api/sync/version")
+            assert v_after_del["commentsRev"] > v_before_del["commentsRev"]
+
+            print("[PASS] 10. Real-time sync version, traveler square, follow, DMs & live comment delete rev verified")
+            print("\n=== ALL PLATFORM & ADMIN FULL-STACK TESTS PASSED (10/10) ===")
         finally:
             proc.terminate()
             try:

@@ -15,6 +15,7 @@ namespace travel::ui {
 class AdminConsolePage;
 class AiChatWidget;
 class AuthPage;
+class CommunityHubPage;
 class DiaryMainWindow;
 class MemberBMainWindow;
 class PersonalCenterPage;
@@ -32,6 +33,8 @@ public:
     void switchToPage(int index);
     // 直达个人中心里的「设置」页（本机偏好；截图 / 验收用，--page=6）
     void showSettingsPage();
+    // 直达旅友广场与互通页（--page=8）
+    void showCommunityPage();
     // 直达管理员专属控制中心（仅管理员可用，--page=7）
     void showAdminPage();
     // 当前身份中枢（由成员 B 创建）：供需要读取「谁登录了」的外部入口使用
@@ -110,11 +113,12 @@ private:
     MainWindow* routePage_ = nullptr;
     DiaryMainWindow* diaryPage_ = nullptr;
     AiChatWidget* aiChatPage_ = nullptr;
+    CommunityHubPage* communityPage_ = nullptr;
     AdminConsolePage* adminPage_ = nullptr;
 
-    // 页面总数固定为 7（0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 对话 / 5 个人中心 / 6 管理后台），
+    // 页面总数固定为 8（0 首页 / 1 推荐 / 2 导航 / 3 日记 / 4 对话 / 5 个人中心 / 6 旅友广场 / 7 管理后台），
     // 索引就是 QStackedWidget 的插入顺序。
-    static constexpr int kPageCount = 7;
+    static constexpr int kPageCount = 8;
 };
 
 }  // namespace travel::ui

@@ -173,6 +173,73 @@ struct AdminModerateTestResult {
     QString filteredText;
 };
 
+// ---- 实时同步版本号 & 用户互通平台模型 ----
+struct SyncVersionInfo {
+    qint64 usersRev = 0;
+    qint64 diariesRev = 0;
+    qint64 commentsRev = 0;
+    qint64 bannedWordsRev = 0;
+    qint64 messagesRev = 0;
+    qint64 serverTime = 0;
+};
+
+struct ServerInfo {
+    QString version;
+    int port = 8710;
+    QString localUrl;
+    QStringList lanUrls;
+};
+
+struct CommunityUserItem {
+    int uid = 0;
+    QString name;
+    QString role = QStringLiteral("user");
+    QString status = QStringLiteral("active");
+    QStringList interests;
+    int followerCount = 0;
+    int followingCount = 0;
+    int diaryCount = 0;
+    int commentCount = 0;
+    int favoriteCount = 0;
+    bool isFollowing = false;
+    bool isMe = false;
+    qint64 lastLoginAt = 0;
+};
+
+struct CommunityUserProfile {
+    int uid = 0;
+    QString name;
+    QString role = QStringLiteral("user");
+    QString status = QStringLiteral("active");
+    QStringList interests;
+    int followerCount = 0;
+    int followingCount = 0;
+    bool isFollowing = false;
+    QVector<AdminUserDiaryItem> diaries;
+    QVector<AdminUserCommentItem> comments;
+};
+
+struct ConversationItem {
+    int peerUid = 0;
+    QString peerName;
+    QString peerRole;
+    QString peerStatus;
+    QString lastMessage;
+    qint64 lastTime = 0;
+    int unreadCount = 0;
+};
+
+struct DirectMessageItem {
+    int id = 0;
+    int senderUid = 0;
+    QString senderName;
+    int receiverUid = 0;
+    QString content;
+    bool isRead = false;
+    bool isMine = false;
+    qint64 createdAt = 0;
+};
+
 class RemoteStore {
 public:
     explicit RemoteStore(RemoteConfig config = RemoteConfig::load());
@@ -251,6 +318,19 @@ public:
                               QString* error = nullptr);
     bool adminListLogs(QVector<AdminAuditLogItem>* out, int limit = 100,
                        const QString& action = QString(), QString* error = nullptr);
+
+    // ---- 实时同步与旅友互通平台接口 ----
+    bool fetchSyncVersion(SyncVersionInfo* out, QString* error = nullptr);
+    bool fetchServerInfo(ServerInfo* out, QString* error = nullptr);
+    bool fetchCommunityUsers(QVector<CommunityUserItem>* out, const QString& query = QString(),
+                             QString* error = nullptr);
+    bool fetchCommunityUserProfile(int uid, CommunityUserProfile* out, QString* error = nullptr);
+    bool setFollowUser(int targetUid, bool follow, int* outFollowerCount = nullptr,
+                       QString* error = nullptr);
+    bool fetchConversations(QVector<ConversationItem>* out, QString* error = nullptr);
+    bool fetchMessages(int peerUid, QVector<DirectMessageItem>* out, QString* error = nullptr);
+    bool sendDirectMessage(int toUid, const QString& content, DirectMessageItem* out = nullptr,
+                           bool* outFiltered = nullptr, QString* error = nullptr);
 
     // ---- 统计（迁移判定用）----
     bool stats(int* userCount, int* diaryCount, QString* error = nullptr);
