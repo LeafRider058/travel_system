@@ -20,6 +20,7 @@
 #include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsPixmapItem>
+#include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSimpleTextItem>
@@ -362,14 +363,18 @@ using travel::ui::isPlaceholderTile;
 
 QPointF mapPoint(double x, double y) { return QPointF(x, -y); }
 
-// 适配高德纯地名标注瓦片（style=8&ltype=4）的浅/深色皮肤：
-// 原始瓦片为卫星图设计的「白字 + 深描边 + 彩色小图标」；
-// 深色皮肤直接原样使用，浅色皮肤将白字转为深墨色、深描边转为白描边，彩色小图标原色保留。
+// 适配高德纯地名标注瓦片（style=8&ltype=4），使其与平面图其他标志视觉风格高度统一：
+// - 浅色皮肤：文字统一为 MapStyle::labelText (30,41,59)，描边统一为柔和白光晕，
+//   彩色小图标适度柔化饱和度，融入高德 2D 平面图整体清爽克制的视觉体系；
+// - 深色皮肤：文字统一为深色皮肤 labelText (216,225,239)，描边融入深蓝底色 (16,23,36)。
 QImage adaptPoiLabelForTheme(const QImage& src) {
-    if (src.isNull() || MapStyle::darkSkin) return src;
+    if (src.isNull()) return src;
     QImage out = (src.format() == QImage::Format_ARGB32)
                      ? src.copy()
                      : src.convertToFormat(QImage::Format_ARGB32);
+    const bool dark = MapStyle::darkSkin;
+    const QColor fg = dark ? QColor(216, 225, 239) : QColor(30, 41, 59);
+    const QColor halo = dark ? QColor(16, 23, 36) : QColor(255, 255, 255);
     const int w = out.width();
     const int h = out.height();
     for (int y = 0; y < h; ++y) {
@@ -383,23 +388,28 @@ QImage adaptPoiLabelForTheme(const QImage& src) {
             const int b = qBlue(px);
             const int mx = std::max({r, g, b});
             const int mn = std::min({r, g, b});
-            // 低饱和度灰阶像素（文字芯线与描边）：反转亮度以适应浅色高德平面图和纯路网
-            if ((mx - mn) <= 36) {
+            if ((mx - mn) <= 38) {
+                // 低饱和度灰阶像素（文字芯线与描边）：统一映射到平面图字体色与柔和光晕色
                 const int lum = (r * 30 + g * 59 + b * 11) / 100;
                 if (lum >= 175) {
-                    // 原白字芯 -> 深墨灰字芯
-                    row[x] = qRgba(28, 38, 54, a);
+                    row[x] = qRgba(fg.red(), fg.green(), fg.blue(), a);
                 } else if (lum <= 115) {
-                    // 原深黑描边 -> 清晰纯白光晕描边
-                    row[x] = qRgba(255, 255, 255, std::min(255, static_cast<int>(a * 1.15)));
+                    const int haloA = dark ? static_cast<int>(a * 0.90) : static_cast<int>(a * 0.86);
+                    row[x] = qRgba(halo.red(), halo.green(), halo.blue(), std::clamp(haloA, 0, 255));
                 } else {
-                    // 抗锯齿过渡像素线性映射，保证边缘圆润无锯齿
                     const double t = static_cast<double>(lum - 115) / 60.0;
-                    const int nr = static_cast<int>(255.0 * (1.0 - t) + 28.0 * t);
-                    const int ng = static_cast<int>(255.0 * (1.0 - t) + 38.0 * t);
-                    const int nb = static_cast<int>(255.0 * (1.0 - t) + 54.0 * t);
+                    const int nr = static_cast<int>(halo.red() * (1.0 - t) + fg.red() * t);
+                    const int ng = static_cast<int>(halo.green() * (1.0 - t) + fg.green() * t);
+                    const int nb = static_cast<int>(halo.blue() * (1.0 - t) + fg.blue() * t);
                     row[x] = qRgba(nr, ng, nb, a);
                 }
+            } else {
+                // 彩色小图标：温和降饱和 25% 以贴合平面图低饱和现代配色，避免突兀刺眼
+                const int gray = (r * 30 + g * 59 + b * 11) / 100;
+                const int nr = static_cast<int>(r * 0.75 + gray * 0.25);
+                const int ng = static_cast<int>(g * 0.75 + gray * 0.25);
+                const int nb = static_cast<int>(b * 0.75 + gray * 0.25);
+                row[x] = qRgba(nr, ng, nb, static_cast<int>(a * 0.92));
             }
         }
     }
@@ -889,6 +899,7 @@ void MapView::onGraphReplaced() {
     hideFacilityDetail();
     drawFacilityMarkers();
     redrawGraphOverlay();
+    refreshPoiLabelTiles(true);
 }
 
 void MapView::acceptFallbackGraph() {
@@ -930,6 +941,7 @@ void MapView::rebuild() {
     poiLabelWorld_ = QRectF();
     poiBaseReady_ = false;
     tileItems_.clear();
+    poiLabelClipItem_ = nullptr;
     poiLabelTileItems_.clear();
     nodeItems_.clear();
     facilityItems_.clear();
@@ -1892,9 +1904,15 @@ void MapView::refreshRasterTiles() {
 
 void MapView::clearPoiLabelTiles() {
     ++poiLabelGen_;
-    for (QGraphicsItem* it : poiLabelTileItems_) {
-        if (scene_ != nullptr) scene_->removeItem(it);
-        delete it;
+    if (poiLabelClipItem_ != nullptr) {
+        if (scene_ != nullptr) scene_->removeItem(poiLabelClipItem_);
+        delete poiLabelClipItem_;  // 自动销毁所有子瓦片图元
+        poiLabelClipItem_ = nullptr;
+    } else {
+        for (QGraphicsItem* it : poiLabelTileItems_) {
+            if (scene_ != nullptr) scene_->removeItem(it);
+            delete it;
+        }
     }
     poiLabelTileItems_.clear();
     activePoiLabelZoom_ = -1;
@@ -1903,12 +1921,12 @@ void MapView::clearPoiLabelTiles() {
 
 void MapView::refreshPoiLabelTiles(bool forceReload) {
     // 仅在「高德平面图」与「纯路网」模式下同步叠加卫星图同源的高德真实地点标签层（style=8&ltype=4）；
-    // 卫星图本身已在 layoutRasterGrid() 中叠加了 amaplbl 层。
+    // 严格裁剪在景区/校园边界 mapBounds_ 内，范围之外不加载也不显示任何标签。
     if (layerMode_ != MapLayerMode::Amap2D && layerMode_ != MapLayerMode::Schematic) {
-        if (!poiLabelTileItems_.isEmpty()) clearPoiLabelTiles();
+        if (poiLabelClipItem_ != nullptr || !poiLabelTileItems_.isEmpty()) clearPoiLabelTiles();
         return;
     }
-    if (!poiBaseReady_ || scene_ == nullptr || poiBaseCellW_ <= 1e-6) return;
+    if (!poiBaseReady_ || scene_ == nullptr || poiBaseCellW_ <= 1e-6 || mapBounds_.isEmpty()) return;
 
     double gcjLat = 0.0, gcjLon = 0.0;
     int baseZoom = poiBaseZoom_;
@@ -1921,9 +1939,16 @@ void MapView::refreshPoiLabelTiles(bool forceReload) {
     int want = static_cast<int>(std::lround(rawLevel));
     want = std::clamp(want, poiBaseZoom_, 18);
 
+    // 仅计算当前视口与景区/校园有效范围的交集，范围之外不拉取任何标签瓦片
     const QRectF vis = mapToScene(viewport()->rect()).boundingRect();
-    if (!forceReload && want == activePoiLabelZoom_ && !poiLabelWorld_.isEmpty() &&
-        poiLabelWorld_.contains(vis)) {
+    const QRectF need = vis.intersected(mapBounds_);
+    if (need.isEmpty()) {
+        clearPoiLabelTiles();
+        return;
+    }
+    if (!forceReload && want == activePoiLabelZoom_ && poiLabelClipItem_ != nullptr &&
+        poiLabelClipItem_->rect() == mapBounds_ && !poiLabelWorld_.isEmpty() &&
+        poiLabelWorld_.contains(need)) {
         return;
     }
 
@@ -1931,20 +1956,29 @@ void MapView::refreshPoiLabelTiles(bool forceReload) {
     activePoiLabelZoom_ = want;
     const int gen = poiLabelGen_;
 
+    // 创建严格裁剪到景区/校园范围 mapBounds_ 的容器，跨边界的瓦片超出部分将被精确裁除
+    poiLabelClipItem_ = new QGraphicsRectItem(mapBounds_);
+    poiLabelClipItem_->setPen(Qt::NoPen);
+    poiLabelClipItem_->setBrush(Qt::NoBrush);
+    poiLabelClipItem_->setFlag(QGraphicsItem::ItemClipsChildrenToShape, true);
+    poiLabelClipItem_->setAcceptedMouseButtons(Qt::NoButton);
+    poiLabelClipItem_->setZValue(1.6);  // 位于区块与路网之上，基础设施图标与起终点图钉之下
+    poiLabelClipItem_->setOpacity(0.92);
+    scene_->addItem(poiLabelClipItem_);
+
     const double ratio = std::pow(2.0, want - poiBaseZoom_);
     const double cellW = poiBaseCellW_ / ratio;
     if (cellW <= 1e-6) return;
 
-    // 换算当前视口在目标层级 want 上覆盖的瓦片范围，额外向外多铺 1 圈保证平移丝滑
-    const double leftFracBase = poiBaseStartX_ + vis.left() / poiBaseCellW_;
-    const double rightFracBase = poiBaseStartX_ + vis.right() / poiBaseCellW_;
-    const double topFracBase = poiBaseStartY_ + vis.top() / poiBaseCellW_;
-    const double bottomFracBase = poiBaseStartY_ + vis.bottom() / poiBaseCellW_;
+    const double leftFracBase = poiBaseStartX_ + need.left() / poiBaseCellW_;
+    const double rightFracBase = poiBaseStartX_ + need.right() / poiBaseCellW_;
+    const double topFracBase = poiBaseStartY_ + need.top() / poiBaseCellW_;
+    const double bottomFracBase = poiBaseStartY_ + need.bottom() / poiBaseCellW_;
 
-    int tx0 = static_cast<int>(std::floor(leftFracBase * ratio)) - 1;
-    int tx1 = static_cast<int>(std::floor(rightFracBase * ratio)) + 1;
-    int ty0 = static_cast<int>(std::floor(topFracBase * ratio)) - 1;
-    int ty1 = static_cast<int>(std::floor(bottomFracBase * ratio)) + 1;
+    int tx0 = static_cast<int>(std::floor(leftFracBase * ratio));
+    int tx1 = static_cast<int>(std::floor(rightFracBase * ratio));
+    int ty0 = static_cast<int>(std::floor(topFracBase * ratio));
+    int ty1 = static_cast<int>(std::floor(bottomFracBase * ratio));
 
     // 限制单屏最多 8x8 张标注瓦片，避免极端缩小时请求爆炸
     constexpr int kMaxSpan = 8;
@@ -1976,16 +2010,14 @@ void MapView::refreshPoiLabelTiles(bool forceReload) {
 
     for (int ty = ty0; ty <= ty1; ++ty) {
         for (int tx = tx0; tx <= tx1; ++tx) {
-            auto* item = new QGraphicsPixmapItem();
+            auto* item = new QGraphicsPixmapItem(poiLabelClipItem_);
             item->setTransformationMode(Qt::SmoothTransformation);
             item->setAcceptedMouseButtons(Qt::NoButton);
-            item->setZValue(1.6);  // 位于区块与路网之上，基础设施图标与起终点图钉之下
             item->setScale(itemScale);
             const double sx = (static_cast<double>(tx) / ratio - poiBaseStartX_) * poiBaseCellW_;
             const double sy = (static_cast<double>(ty) / ratio - poiBaseStartY_) * poiBaseCellW_;
             item->setPos(sx, sy);
             item->setVisible(false);
-            scene_->addItem(item);
             poiLabelTileItems_.append(item);
 
             const QString layerKey = QStringLiteral("amappoi");

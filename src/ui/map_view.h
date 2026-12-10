@@ -15,6 +15,7 @@
 
 class QFrame;
 class QGraphicsPixmapItem;
+class QGraphicsRectItem;
 class QGraphicsScene;
 class QKeyEvent;
 class QLabel;
@@ -181,6 +182,7 @@ private:
     QNetworkAccessManager* net_ = nullptr;
     QGraphicsItem* backdropItem_ = nullptr;
     QList<QGraphicsItem*> tileItems_;
+    QGraphicsRectItem* poiLabelClipItem_ = nullptr;
     QList<QGraphicsItem*> poiLabelTileItems_;
     QList<QGraphicsItem*> nodeItems_;
     QList<QGraphicsItem*> facilityItems_;
