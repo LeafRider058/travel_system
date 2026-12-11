@@ -286,7 +286,9 @@ travel_system/
 │   ├── 14_ui_redesign.md             # 界面视觉重设计：深海 → 极光主题与 token 体系
 │   ├── 15_dark_mode.md               # 双主题：浅色柔化、深色模式与语义感知颜色换算
 │   ├── 16_performance.md             # 响应性优化：流式对话、瓦片治理、启动提速
-│   └── 17_comment_reactions.md       # 评论点赞点踩与楼中楼回复：锚点伪按钮、一人一票
+│   ├── 17_comment_reactions.md       # 评论点赞点踩与楼中楼回复：锚点伪按钮、一人一票
+│   ├── 18_admin_console.md           # 管理员模式：Web 后台 + Qt 控制台 + 治理 API
+│   └── 19_interaction_notifications.md # 点赞/回复评论后的站内私信通知
 ├── data/
 │   ├── README.md                     # 字段字典、来源与许可、复现命令
 │   ├── raw/                          # 景点数据三阶段产物：SPARQL → 富化 → CSV（471 行）
@@ -491,6 +493,9 @@ TRAVEL_TRACE_STARTUP=1 ./build/bin/travel_system.exe --no-splash   # 冷启动�
   且**不参与打分**（只有顶层点评计入均分）；
 - **计数与「我投过什么票」都持久化**：离线存进 `data/diaries.tdat`（归档升到 v4，旧 v3 文件仍可读、自动补评论 id），
   联网读写服务器 `comment_reactions` 表。
+- **互动通知**：有人赞了/回复了你的点评，你的「旅友私信」会收到一条 `🔔` 通知（发送者就是那个人，
+  可以直接回话）；点踩不通知，反复取消再赞 1 小时内只提醒一次。详见
+  [docs/19_interaction_notifications.md](docs/19_interaction_notifications.md)。
 
 界面用的是「富文本锚点当按钮」：href 的生成与解析共用 `include/ui/comment_action.h` 一份协议，
 探针 `build/bin/anchor_probe.exe` 同时验证「锚点可点」和「点完能解读」（19 项）。
@@ -516,6 +521,13 @@ ctest --test-dir build --output-on-failure   # 一次跑完 7 个 CTest 目标
 
 此外 `stream_probe`（不进 ctest，需先起 `tools/fake_llm_server.py`）验证流式链路：
 增量分批到达、累积文本与最终结果一致、**生成期间主线程未被阻塞**（50 ms 心跳无一次超过 300 ms）。
+
+服务端还有两个全栈脚本（自己起临时 SQLite、随机端口，不碰线上库）：
+
+```bash
+python tests/test_notifications.py     # 点赞/回复 → 私信通知链路，24 项
+python tests/test_admin_backend.py     # 管理员 / 违禁词 / 私信 / 实时同步全栈回归，10 组
+```
 
 测试不依赖网络（`test_llm_api` 只测协议构造与解析）、不依赖 GUI、不依赖服务器，可在 CI 或干净机器上直接执行。
 
@@ -601,6 +613,8 @@ test(vector-tile): 补充 graphKey 缓存失效断言
 | [15 双主题：浅色柔化与深色模式](docs/15_dark_mode.md) | 语义感知颜色换算、幂等守卫、事件拦截、富文本与地图盲区、10 个坑 | ✅ |
 | [16 响应性优化](docs/16_performance.md) | 流式对话与 SSE 三家协议、回复缓存、指数退避重试、瓦片 LRU、启动提速 1654→985 ms | ✅ |
 | [17 评论点赞 / 点踩 / 回复](docs/17_comment_reactions.md) | 富文本锚点伪按钮、一人一票与赞踩互斥、楼中楼一层、服务端迁移坑、四个 bug | ✅ |
+| [18 管理员模式](docs/18_admin_console.md) | Web 管理后台 + Qt 控制台、封禁禁言、评论治理、违禁词与审计 | ✅ |
+| [19 互动通知](docs/19_interaction_notifications.md) | 点赞/回复复用站内私信、去重窗口、楼中楼收件人语义、客户端角标与琥珀气泡 | ✅ |
 | [data/README.md](data/README.md) | 数据来源与许可、字段字典、覆盖率与已知缺口 | ✅ |
 
 ---

@@ -1306,8 +1306,84 @@ class Store:
              c.get("date", "") or time.strftime("%Y-%m-%d"),
              int(time.time()), parent_id, str(c.get("ipLocation") or "")))
         c["id"] = int(cur.lastrowid)
+        # 回复别人的评论 → 给对方投一条互动通知私信（回复自己不算）
+        if parent_id > 0:
+            self.notify_comment_event(int(author_uid), parent_id, "reply",
+                                      reply_text=str(c.get("content", "")), dedupe_seconds=30)
         self.bump_rev("comments", "diaries")
         return True
+
+    # -- 互动通知（复用 user_messages，不新增表） --------------------------
+    #
+    # 为什么塞进私信表而不是新建 notifications 表：
+    #   桌面端「旅友私信」Tab 与 Web 社区都已经有会话列表、未读角标、2.5s 轮询，
+    #   通知本质上就是「对方发给你的一条消息」，复用同一张表即可自动获得这些能力，
+    #   schema 一行不用改，也就没有迁移风险。
+    # 代价是通知与真人对话并列，因此正文统一加 🔔 前缀，一眼能分辨。
+    NOTIFY_TAG = "🔔 "
+
+    @staticmethod
+    def _excerpt(text, limit: int = 60) -> str:
+        s = " ".join(str(text or "").split())
+        return s if len(s) <= limit else s[: max(1, limit - 1)] + "…"
+
+    def _comment_author_uid(self, comment_id: int) -> int:
+        """评论作者的 uid：优先 author_uid 列，老数据（author_uid=0）按昵称回查。"""
+        rows = self._q("SELECT author, author_uid FROM diary_comments WHERE id = ?",
+                       (comment_id,))
+        if not rows:
+            return 0
+        uid = int(rows[0]["author_uid"] or 0)
+        if uid > 0:
+            return uid
+        name = str(rows[0]["author"] or "").strip()
+        if not name:
+            return 0
+        hit = self._q("SELECT uid FROM users WHERE name = ?", (name,))
+        return int(hit[0]["uid"]) if hit else 0
+
+    def notify_comment_event(self, actor_uid: int, comment_id: int, event: str,
+                             reply_text: str = "", dedupe_seconds: int = 0) -> int:
+        """给评论作者投一条互动通知私信，返回新消息 id（0 表示没发）。
+
+        发送者是动作发起人（这样收件人能在会话里直接回话），正文描述发生了什么。
+        通知不做违禁词过滤：它是系统生成的事件描述，不是用户自由输入。
+        """
+        if actor_uid <= 0 or comment_id <= 0 or event not in ("like", "reply"):
+            return 0
+        info = self._q(
+            "SELECT c.content, d.title FROM diary_comments c"
+            " LEFT JOIN diaries d ON d.id = c.diary_id WHERE c.id = ?", (comment_id,))
+        if not info:
+            return 0
+        receiver_uid = self._comment_author_uid(comment_id)
+        if receiver_uid <= 0 or receiver_uid == actor_uid or not self.user_exists(receiver_uid):
+            return 0
+
+        title = self._excerpt(info[0]["title"] or "游记", 40)
+        excerpt = self._excerpt(info[0]["content"], 60)
+        if event == "like":
+            content = f"{self.NOTIFY_TAG}赞了你在《{title}》下的点评：「{excerpt}」"
+        else:
+            content = f"{self.NOTIFY_TAG}回复了你在《{title}》下的点评：「{excerpt}」"
+            if str(reply_text or "").strip():
+                content += f"\n{self._excerpt(reply_text, 120)}"
+        content = content[:1000]
+
+        now = int(time.time())
+        if dedupe_seconds > 0:
+            # 反复取消再点赞属于同一件事，短时间内不重复打扰
+            dup = self._q(
+                "SELECT 1 FROM user_messages WHERE sender_uid = ? AND receiver_uid = ?"
+                " AND content = ? AND created_at >= ?",
+                (actor_uid, receiver_uid, content, now - int(dedupe_seconds)))
+            if dup:
+                return 0
+        cur = self._x(
+            "INSERT INTO user_messages(sender_uid, receiver_uid, content, is_read, created_at)"
+            " VALUES(?,?,?,0,?)", (actor_uid, receiver_uid, content, now))
+        self.bump_rev("messages")
+        return int(cur.lastrowid)
 
     # -- 管理员评论治理 ---------------------------------------------------
     def admin_list_comments(self, q: str = "", status_filter: str = "all",
@@ -1459,6 +1535,9 @@ class Store:
                 " VALUES(?,?,?,?) ON CONFLICT(comment_id, uid)"
                 " DO UPDATE SET kind = excluded.kind, created_at = excluded.created_at",
                 (cid, uid, target, int(time.time())))
+        # 只在「从没赞/踩变成赞」时通知：取消再赞是同一件事的反复，1 小时内去重
+        if target == 1 and cur_kind != 1:
+            self.notify_comment_event(uid, cid, "like", dedupe_seconds=3600)
         self.bump_rev("comments")
         return target
 

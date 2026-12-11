@@ -59,6 +59,14 @@ QString fmtEpoch(qint64 ts) {
     return QDateTime::fromSecsSinceEpoch(ts).toString(QStringLiteral("MM-dd HH:mm"));
 }
 
+// 私信页签的两个固定标题：有未读时换成带数字的那个。
+// 「点赞/回复通知」也是私信消息，所以未读数把它们一并算进去，
+// 用户不用打开私信页就能看到「有 3 条未读」。
+const char* const kMessagesTabTitle = "💬 旅友站内私信（实时同步）";
+// 服务的通知正文统一带 🔔 前缀（server.py::Store::NOTIFY_TAG），这里据此区分
+// 「互动通知」与「真人对话」，列表图标和标题都能看出来。
+const char* const kNoticeTag = "🔔";
+
 }  // namespace
 
 CommunityHubPage::CommunityHubPage(UserSession* session, QWidget* parent)
@@ -83,8 +91,14 @@ CommunityHubPage::CommunityHubPage(UserSession* session, QWidget* parent)
         "QTabBar::tab:selected { background:#FFFFFF; color:#1D4ED8; border:1px solid #E2E8F0; "
         "border-bottom:2px solid #2563EB; }"));
     tabs_->addTab(createTravelersTab(), QStringLiteral("👥 旅友名录与关注互通"));
-    tabs_->addTab(createMessagesTab(), QStringLiteral("💬 旅友站内私信（实时同步）"));
+    tabs_->addTab(createMessagesTab(), QString::fromUtf8(kMessagesTabTitle));
     root->addWidget(tabs_, 1);
+
+    // 切到私信页就拉一次：点赞/回复产生的互动通知靠这一步立刻可见，
+    // 不必等 2.5s 心跳，也不要求用户先点「刷新」。
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
+        if (index == 1) refreshConversations(false);
+    });
 
     if (session_ != nullptr) {
         connect(session_, &UserSession::currentUserChanged, this, [this](int) {
@@ -355,6 +369,8 @@ void CommunityHubPage::refreshAll() {
     }
     refreshServerInfo();
     refreshTravelers(false);
+    // 每次「切进旅友广场」都重新判定一次：有未读互动通知就直接落在私信页
+    pendingInboxJump_ = true;
     refreshConversations(false);
 }
 
@@ -432,8 +448,10 @@ void CommunityHubPage::refreshConversations(bool interactive) {
     travel::net::RemoteStore* store = nullptr;
     if (!ensureOnline(&store)) return;
     if (session_ == nullptr || !session_->isLoggedIn()) {
+        cachedConvs_.clear();
         convList_->clear();
         convList_->addItem(QStringLiteral("请先登录账号以查看和发送站内私信"));
+        syncConversationUi();
         return;
     }
     QVector<travel::net::ConversationItem> list;
@@ -443,20 +461,52 @@ void CommunityHubPage::refreshConversations(bool interactive) {
         return;
     }
     cachedConvs_ = list;
-    const QSignalBlocker blocker(convList_);
-    convList_->clear();
-    int selectRow = -1;
-    for (int i = 0; i < list.size(); ++i) {
-        const auto& c = list[i];
-        const QString badge = c.unreadCount > 0 ? QStringLiteral(" [未读 %1]").arg(c.unreadCount) : QString();
-        convList_->addItem(QStringLiteral("💬 %1%2\n%3 · %4")
-                               .arg(c.peerName, badge, c.lastMessage.left(28), fmtEpoch(c.lastTime)));
-        if (c.peerUid == activePeerUid_) selectRow = i;
+    const int totalUnread = syncConversationUi();
+    // 刚切进本页且有未读（多半是点赞/回复通知）：直接停在私信页，省一次点击。
+    // 用 QSignalBlocker 挡住 currentChanged，避免切页签反过来再拉一次会话。
+    if (pendingInboxJump_) {
+        pendingInboxJump_ = false;
+        if (totalUnread > 0 && tabs_ != nullptr && tabs_->currentIndex() != 1) {
+            const QSignalBlocker blocker(tabs_);
+            tabs_->setCurrentIndex(1);
+        }
     }
-    if (selectRow >= 0) convList_->setCurrentRow(selectRow);
     if (activePeerUid_ > 0) {
         loadChatWith(activePeerUid_, activePeerName_, false);
     }
+}
+
+int CommunityHubPage::syncConversationUi() {
+    int totalUnread = 0;
+    for (const auto& c : cachedConvs_) totalUnread += c.unreadCount;
+    if (tabs_ != nullptr) {
+        // 互动通知也是私信消息，未读数一并统计：不用打开私信页就知道「有人赞/回复了我」
+        tabs_->setTabText(1, totalUnread > 0
+                                 ? QStringLiteral("💬 旅友站内私信（%1 条未读）").arg(totalUnread)
+                                 : QString::fromUtf8(kMessagesTabTitle));
+    }
+    if (convList_ == nullptr) return totalUnread;
+
+    const QSignalBlocker blocker(convList_);
+    convList_->clear();
+    if (cachedConvs_.isEmpty()) {
+        convList_->addItem(QStringLiteral("还没有私信或互动通知\n去「旅友名录」找个旅友聊聊吧"));
+        return totalUnread;
+    }
+    int selectRow = -1;
+    for (int i = 0; i < cachedConvs_.size(); ++i) {
+        const auto& c = cachedConvs_[i];
+        const QString badge =
+            c.unreadCount > 0 ? QStringLiteral(" [未读 %1]").arg(c.unreadCount) : QString();
+        // 通知会话（有人赞/回复了你的点评）用 🔔 打头，与真人对话区分开
+        const bool notice = c.lastMessage.startsWith(QString::fromUtf8(kNoticeTag));
+        convList_->addItem(QStringLiteral("%1 %2%3\n%4 · %5")
+                               .arg(notice ? QString::fromUtf8(kNoticeTag) : QStringLiteral("💬"),
+                                    c.peerName, badge, c.lastMessage.left(28), fmtEpoch(c.lastTime)));
+        if (c.peerUid == activePeerUid_) selectRow = i;
+    }
+    if (selectRow >= 0) convList_->setCurrentRow(selectRow);
+    return totalUnread;
 }
 
 void CommunityHubPage::loadChatWith(int peerUid, const QString& peerName, bool switchToChat) {
@@ -476,6 +526,17 @@ void CommunityHubPage::loadChatWith(int peerUid, const QString& peerName, bool s
     QString err;
     if (!store->fetchMessages(peerUid, &msgs, &err)) return;
 
+    // 打开会话即已读（服务端在 list_messages 里把对方发来的未读标记掉）：
+    // 这里同步清掉本地缓存与页签角标，不然刚看完还挂着「未读 3」很别扭。
+    bool clearedUnread = false;
+    for (auto& c : cachedConvs_) {
+        if (c.peerUid == peerUid && c.unreadCount != 0) {
+            c.unreadCount = 0;
+            clearedUnread = true;
+        }
+    }
+    if (clearedUnread) syncConversationUi();
+
     QString html = QStringLiteral("<div style='font-family:Microsoft YaHei UI;padding:4px;'>");
     if (msgs.isEmpty()) {
         html += QStringLiteral("<p style='text-align:center;color:#94a3b8;margin-top:40px;'>"
@@ -492,13 +553,19 @@ void CommunityHubPage::loadChatWith(int peerUid, const QString& peerName, bool s
                     "</td></tr></table>")
                             .arg(m.content.toHtmlEscaped(), fmtEpoch(m.createdAt));
             } else {
+                // 互动通知（👍/回复 触发）用淡琥珀底 + 琥珀描边，
+                // 和真人聊天白底泡泡区分开，但仍排在同一个会话流里可追溯。
+                const bool notice = m.content.startsWith(QString::fromUtf8(kNoticeTag));
                 html += QStringLiteral(
                     "<table width='100%' cellspacing='0' cellpadding='4'><tr>"
                     "<td align='left'>"
-                    "<div style='background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;padding:8px 12px;border-radius:10px;display:inline-block;'>%1</div><br/>"
-                    "<span style='font-size:10.5px;color:#64748b;'>%2 · %3</span>"
+                    "<div style='background:%1;color:#0f172a;border:1px solid %2;padding:8px 12px;border-radius:10px;display:inline-block;'>%3</div><br/>"
+                    "<span style='font-size:10.5px;color:#64748b;'>%4 · %5</span>"
                     "</td><td width='28%'></td></tr></table>")
-                            .arg(m.content.toHtmlEscaped(), m.senderName.toHtmlEscaped(), fmtEpoch(m.createdAt));
+                            .arg(QString::fromLatin1(notice ? "#fffbeb" : "#ffffff"),
+                                 QString::fromLatin1(notice ? "#fcd34d" : "#cbd5e1"),
+                                 m.content.toHtmlEscaped(), m.senderName.toHtmlEscaped(),
+                                 fmtEpoch(m.createdAt));
             }
         }
     }

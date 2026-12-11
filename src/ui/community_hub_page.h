@@ -48,6 +48,9 @@ private:
     void refreshServerInfo();
     void refreshTravelers(bool interactive = false);
     void refreshConversations(bool interactive = false);
+    // 用 cachedConvs_ 重绘会话列表与「未读」页签角标（不发网络请求，不触发聊天重载），
+    // 返回未读总数
+    int syncConversationUi();
     void loadChatWith(int peerUid, const QString& peerName, bool switchToChat = false);
 
     void onInspectProfile();
@@ -79,6 +82,9 @@ private:
     QVector<travel::net::ConversationItem> cachedConvs_;
     int activePeerUid_ = 0;
     QString activePeerName_;
+    // 只在「刚切进旅友广场」时自动落到私信页（有未读通知时），
+    // 心跳刷新不抢用户正在看的旅友名录
+    bool pendingInboxJump_ = false;
 
     // 实时同步心跳
     QNetworkAccessManager* syncNam_ = nullptr;

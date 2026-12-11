@@ -287,7 +287,9 @@ travel_system/
 │   ├── 14_ui_redesign.md             # UI redesign: deep-sea → aurora theme and token system
 │   ├── 15_dark_mode.md               # Dual theme: light softening, dark mode, semantic colour rewriting
 │   ├── 16_performance.md             # Responsiveness: streaming chat, tile governance, faster startup
-│   └── 17_comment_reactions.md       # Comment like/dislike and one-level replies: anchor pills, one vote per user
+│   ├── 17_comment_reactions.md       # Comment like/dislike and one-level replies: anchor pills, one vote per user
+│   ├── 18_admin_console.md           # Admin mode: web console + Qt console + moderation API
+│   └── 19_interaction_notifications.md # Like/reply notifications delivered as direct messages
 ├── data/
 │   ├── README.md                     # field dictionary, provenance, reproduction
 │   ├── raw/                          # attraction pipeline: SPARQL → enrich → CSV (471 rows)
@@ -498,6 +500,10 @@ Every review in the diary detail view carries **👍 / 👎 / reply** pills:
   the average score);
 - **Counts and "how I voted" persist**: offline into `data/diaries.tdat` (archive raised to v4, v3 files still
   readable with comment ids auto-assigned), online into the server `comment_reactions` table.
+- **Interaction notifications**: when someone likes or replies to your review, a `🔔` notice lands in your
+  "traveller DMs" (the sender is that person, so you can answer right there); dislikes never notify, and
+  like→cancel→like is collapsed into one message per hour. See
+  [docs/19_interaction_notifications.md](docs/19_interaction_notifications.md).
 
 The pills are rich-text anchors: href generation and parsing share one protocol in
 `include/ui/comment_action.h`, and `build/bin/anchor_probe.exe` verifies both "clickable" and
@@ -525,6 +531,13 @@ ctest --test-dir build --output-on-failure   # run all seven CTest targets
 `stream_probe` (not part of ctest; start `tools/fake_llm_server.py` first) verifies the streaming path:
 incremental delivery, accumulated text equal to the final reply, and **the main thread never blocked while
 generating** (50 ms heartbeat, no gap above 300 ms).
+
+Two full-stack scripts spin up their own temp SQLite on a random port (never touching the production DB):
+
+```bash
+python tests/test_notifications.py     # like/reply → direct-message notifications, 24 checks
+python tests/test_admin_backend.py     # admin / banned words / DMs / live sync regression, 10 groups
+```
 
 The tests need no network (the LLM test only builds and parses protocol payloads), no GUI and no server, so they run on a clean machine or in CI.
 
@@ -610,6 +623,8 @@ test(vector-tile): cover graphKey cache invalidation
 | [15 Dual theme: light softening and dark mode](docs/15_dark_mode.md) | Semantic colour rewriting, idempotence guard, event interception, rich-text and map blind spots, 10 pitfalls | ✅ |
 | [16 Responsiveness](docs/16_performance.md) | Streaming chat over three SSE protocols, reply cache, exponential backoff, tile LRU, startup 1654 → 985 ms | ✅ |
 | [17 Comment like / dislike / reply](docs/17_comment_reactions.md) | Rich-text anchor pills, one vote per user with like-dislike exclusion, one-level threads, server migration pitfalls, four bugs | ✅ |
+| [18 Admin mode](docs/18_admin_console.md) | Web admin console + Qt console, ban/mute, comment moderation, banned words and audit trail | ✅ |
+| [19 Interaction notifications](docs/19_interaction_notifications.md) | Like/reply events reuse direct messages, dedupe windows, nested-reply recipient rules, unread badge and amber bubbles | ✅ |
 | [data/README.md](data/README.md) | Provenance and licensing, field dictionary, coverage and known gaps | ✅ |
 
 ---
