@@ -33,6 +33,7 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFrame;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
@@ -40,6 +41,7 @@ class QListWidget;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QTimer;
 
 namespace travel::ui {
 class NearbyMapWidget;
@@ -153,6 +155,8 @@ private:
     void fillRecommendTable(const ts::ArrayList<ts::RecommendItem>& items);
     void updateSpotlightCard(int row);
     void updateQueryDetailCard(int row);
+    void renderQueryTable();
+    void syncQueryQuickPills();
     void updateNearestNearbyCard();
     void onResetQueryFilters();
     void onQuickUserSwitch(int index);
@@ -191,7 +195,8 @@ private:
 
     int currentUserId_ = -1;
     QVector<int> recommendUids_;  // 推荐结果行 -> POI uid
-    QVector<int> queryUids_;      // 查询结果行 -> POI uid
+    QVector<int> queryRawUids_;   // 后端返回原始命中 uid 顺序（供前端切换排序即时重排）
+    QVector<int> queryUids_;      // 查询结果当前展示行 -> POI uid
     QVector<int> nearbyNodeIds_;  // 周边结果行 -> 路网节点
 
     // ---- 顶部栏 ----
@@ -214,6 +219,7 @@ private:
     QLabel* spotCardHeat_ = nullptr;
     QPushButton* spotFavBtn_ = nullptr;
     QPushButton* spotNavBtn_ = nullptr;
+    QList<QPushButton*> recommendSceneBtns_;
     QString currentSpotName_;
     int currentSpotUid_ = -1;
 
@@ -231,8 +237,23 @@ private:
     QComboBox* queryModeCombo_ = nullptr;
     QTableWidget* queryTable_ = nullptr;
     QLabel* queryStatsLabel_ = nullptr;
+    QLabel* queryResultBadge_ = nullptr;
     QLabel* queryDetailTitle_ = nullptr;
     QLabel* queryDetailInfo_ = nullptr;
+    QLabel* queryDetailCatBadge_ = nullptr;
+    QLabel* queryDetailRegionBadge_ = nullptr;
+    QLabel* queryDetailTicketBadge_ = nullptr;
+    QLabel* queryDetailHoursBadge_ = nullptr;
+    QLabel* queryDetailRatingBadge_ = nullptr;
+    QLabel* queryDetailHeatBadge_ = nullptr;
+    QPushButton* queryFavBtn_ = nullptr;
+    QWidget* queryAdvancedPanel_ = nullptr;
+    QPushButton* queryAdvancedToggleBtn_ = nullptr;
+    QList<QPushButton*> queryQuickCatBtns_;
+    QList<QPushButton*> queryQuickRatingBtns_;
+    QList<QPushButton*> querySortBtns_;
+    QTimer* queryDebounceTimer_ = nullptr;
+    int querySortMode_ = 0;  // 0 综合相关 / 1 评分优先 / 2 热度优先 / 3 低价优先
     QString currentQuerySpotName_;
     int currentQuerySpotUid_ = -1;
     QLineEdit* autocompleteInput_ = nullptr;

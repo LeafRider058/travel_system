@@ -989,9 +989,9 @@ public:
         setFont(f);
 
         const QFontMetrics fm(f);
-        const int maxTextW = qMax(220, host->width() - 120);
+        const int maxTextW = qMax(260, host->width() - 140);
         const QRect br = fm.boundingRect(QRect(0, 0, maxTextW, 120), Qt::TextWordWrap, text_);
-        const int pillW = qMin(maxTextW + 54, br.width() + 54);
+        const int pillW = qMin(maxTextW + 64, br.width() + 68);
         const int pillH = qMax(40, br.height() + 20);
         // 四周留出阴影边距
         resize(pillW + 24, pillH + 24);
