@@ -45,6 +45,7 @@ class QTimer;
 
 namespace travel::ui {
 class NearbyMapWidget;
+class SpotPreviewCard;
 class UserSession;
 }
 
@@ -78,6 +79,9 @@ public:
     bool selectRegion(const QString& province, const QString& city = QString());
     // 演示 / 验收：预置推荐页兴趣标签，并立即刷新榜单（地名会自动转成地区筛选）
     void setInterestKeyword(const QString& text);
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override;
 
 signals:
     void navigateToSiteRequested(const QString& siteName,
@@ -157,6 +161,9 @@ private:
     void updateQueryDetailCard(int row);
     void renderQueryTable();
     void syncQueryQuickPills();
+    void setupSpotHoverPreview();
+    void triggerSpotHoverPreview();
+    void cancelSpotHoverPreview();
     void updateNearestNearbyCard();
     void onResetQueryFilters();
     void onQuickUserSwitch(int index);
@@ -258,6 +265,14 @@ private:
     int currentQuerySpotUid_ = -1;
     QLineEdit* autocompleteInput_ = nullptr;
     QListWidget* autocompleteList_ = nullptr;
+
+    // ---- 词条悬浮 3 秒实景图片预览 ----
+    SpotPreviewCard* spotPreviewCard_ = nullptr;
+    QTimer* hoverPreviewTimer_ = nullptr;
+    QWidget* hoverTargetView_ = nullptr;
+    int hoverTargetRow_ = -1;
+    QPoint hoverCursorGlobalPos_;
+    QRect hoverRowRectGlobal_;
 
     // ---- Tab 3：周边 ----
     QComboBox* siteCombo_ = nullptr;

@@ -23,9 +23,11 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTableWidget>
@@ -45,6 +47,7 @@
 #include "map_tiles.h"
 #include "motion.h"
 #include "nearby_map_widget.h"
+#include "spot_preview_card.h"
 #include "user_session.h"
 #include "common/poi_types.h"
 #include "storage/user_store.h"
@@ -383,6 +386,7 @@ void MemberBMainWindow::setupUi() {
     tabs_->addTab(createUserTab(), QStringLiteral("④ 多用户与兴趣画像"));
     root->addWidget(tabs_, 1);
 
+    setupSpotHoverPreview();
     setCentralWidget(central);
 }
 
@@ -2014,6 +2018,175 @@ void MemberBMainWindow::onQueryRowClicked(int row, int col) {
 
 void MemberBMainWindow::setQueryStatus(const QString& text) {
     if (queryStatsLabel_ != nullptr) queryStatsLabel_->setText(text);
+}
+
+// ---------------------------------------------------------------------------
+// 悬浮 3 秒景点图片预览控制器（支持检索结果、Trie 前缀联想与推荐榜单）
+// ---------------------------------------------------------------------------
+void MemberBMainWindow::setupSpotHoverPreview() {
+    hoverPreviewTimer_ = new QTimer(this);
+    hoverPreviewTimer_->setSingleShot(true);
+    hoverPreviewTimer_->setInterval(3000);
+    connect(hoverPreviewTimer_, &QTimer::timeout, this,
+            &MemberBMainWindow::triggerSpotHoverPreview);
+
+    auto attachView = [this](QAbstractItemView* view) {
+        if (view == nullptr || view->viewport() == nullptr) return;
+        view->setMouseTracking(true);
+        view->viewport()->setMouseTracking(true);
+        view->viewport()->installEventFilter(this);
+        if (QScrollBar* sb = view->verticalScrollBar()) {
+            connect(sb, &QScrollBar::valueChanged, this,
+                    [this](int) { cancelSpotHoverPreview(); });
+        }
+    };
+    attachView(queryTable_);
+    attachView(autocompleteList_);
+    attachView(recommendTable_);
+
+    if (tabs_ != nullptr) {
+        connect(tabs_, &QTabWidget::currentChanged, this,
+                [this](int) { cancelSpotHoverPreview(); });
+    }
+}
+
+void MemberBMainWindow::cancelSpotHoverPreview() {
+    if (hoverPreviewTimer_ != nullptr) hoverPreviewTimer_->stop();
+    hoverTargetView_ = nullptr;
+    hoverTargetRow_ = -1;
+    if (spotPreviewCard_ != nullptr) {
+        spotPreviewCard_->hideSmooth();
+    }
+}
+
+bool MemberBMainWindow::eventFilter(QObject* obj, QEvent* event) {
+    QWidget* vp = qobject_cast<QWidget*>(obj);
+    const bool isTrackedViewport =
+        (vp != nullptr) &&
+        ((queryTable_ != nullptr && vp == queryTable_->viewport()) ||
+         (autocompleteList_ != nullptr && vp == autocompleteList_->viewport()) ||
+         (recommendTable_ != nullptr && vp == recommendTable_->viewport()));
+
+    if (isTrackedViewport) {
+        switch (event->type()) {
+            case QEvent::MouseMove: {
+                auto* me = static_cast<QMouseEvent*>(event);
+                const QPoint pos = me->position().toPoint();
+                const QPoint globalPos = me->globalPosition().toPoint();
+                int row = -1;
+                QRect itemRectLocal;
+                QWidget* ownerView = nullptr;
+
+                if (queryTable_ != nullptr && vp == queryTable_->viewport()) {
+                    ownerView = queryTable_;
+                    const QModelIndex idx = queryTable_->indexAt(pos);
+                    if (idx.isValid()) {
+                        row = idx.row();
+                        itemRectLocal = queryTable_->visualRect(idx);
+                    }
+                } else if (autocompleteList_ != nullptr && vp == autocompleteList_->viewport()) {
+                    ownerView = autocompleteList_;
+                    const QModelIndex idx = autocompleteList_->indexAt(pos);
+                    if (idx.isValid()) {
+                        row = idx.row();
+                        itemRectLocal = autocompleteList_->visualRect(idx);
+                    }
+                } else if (recommendTable_ != nullptr && vp == recommendTable_->viewport()) {
+                    ownerView = recommendTable_;
+                    const QModelIndex idx = recommendTable_->indexAt(pos);
+                    if (idx.isValid()) {
+                        row = idx.row();
+                        itemRectLocal = recommendTable_->visualRect(idx);
+                    }
+                }
+
+                if (row < 0) {
+                    cancelSpotHoverPreview();
+                } else if (ownerView == hoverTargetView_ && row == hoverTargetRow_) {
+                    hoverCursorGlobalPos_ = globalPos;
+                } else {
+                    if (hoverPreviewTimer_ != nullptr) hoverPreviewTimer_->stop();
+                    if (spotPreviewCard_ != nullptr) spotPreviewCard_->hideSmooth();
+                    hoverTargetView_ = ownerView;
+                    hoverTargetRow_ = row;
+                    hoverCursorGlobalPos_ = globalPos;
+                    hoverRowRectGlobal_ =
+                        QRect(vp->mapToGlobal(itemRectLocal.topLeft()), itemRectLocal.size());
+                    if (hoverPreviewTimer_ != nullptr) hoverPreviewTimer_->start();
+                }
+                break;
+            }
+            case QEvent::Leave:
+            case QEvent::Wheel:
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::Hide:
+                cancelSpotHoverPreview();
+                break;
+            default:
+                break;
+        }
+    }
+    return QMainWindow::eventFilter(obj, event);
+}
+
+void MemberBMainWindow::triggerSpotHoverPreview() {
+    if (hoverTargetView_ == nullptr || hoverTargetRow_ < 0 || !isVisible()) return;
+
+    const ts::PoiCandidate* poi = nullptr;
+    QString fallbackName;
+
+    if (hoverTargetView_ == queryTable_) {
+        if (hoverTargetRow_ < queryUids_.size()) {
+            poi = catalog_.byUid(queryUids_[hoverTargetRow_]);
+        }
+    } else if (hoverTargetView_ == recommendTable_) {
+        if (hoverTargetRow_ < recommendUids_.size()) {
+            poi = catalog_.byUid(recommendUids_[hoverTargetRow_]);
+        }
+    } else if (hoverTargetView_ == autocompleteList_) {
+        if (QListWidgetItem* item = autocompleteList_->item(hoverTargetRow_)) {
+            fallbackName = item->text().trimmed();
+            if (catalogReady_ && !fallbackName.isEmpty()) {
+                const auto& all = catalog_.items();
+                for (int i = 0; i < all.size(); ++i) {
+                    if (toQt(all[i].name) == fallbackName) {
+                        poi = &all[i];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    SpotPreviewData data;
+    if (poi != nullptr) {
+        data.uid = poi->uid;
+        data.name = toQt(poi->name);
+        data.category = toQt(poi->category);
+        data.region = toQt(poi->region);
+        data.ticket = toQt(poi->ticket);
+        data.rating = poi->rating;
+        data.heat = poi->heat;
+    } else if (!fallbackName.isEmpty()) {
+        data.name = fallbackName;
+    } else {
+        return;
+    }
+
+    QWidget* hostWin = window() != nullptr ? window() : this;
+    if (spotPreviewCard_ == nullptr) {
+        spotPreviewCard_ = new SpotPreviewCard(hostWin);
+    } else if (spotPreviewCard_->parentWidget() != hostWin) {
+        spotPreviewCard_->setParent(hostWin);
+    }
+
+    const QString baseUrl =
+        (session_ != nullptr && session_->remoteStore() != nullptr)
+            ? session_->remoteStore()->config().baseUrl
+            : remote_.config().baseUrl;
+    spotPreviewCard_->setServerBaseUrl(baseUrl);
+    spotPreviewCard_->showForSpot(data, hoverCursorGlobalPos_, hoverRowRectGlobal_);
 }
 
 // ---------------------------------------------------------------------------

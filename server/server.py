@@ -36,11 +36,100 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import Request, urlopen
 
 _IP_GEO_CACHE: dict[str, str] = {}
 _IP_GEO_LOCK = threading.Lock()
+_SPOT_IMG_MISS_CACHE: dict[str, float] = {}
+_SPOT_IMG_LOCK = threading.Lock()
+
+
+def _detect_image_type(data: bytes) -> tuple[str, str] | None:
+    if not data or len(data) < 1024 or len(data) > 4 * 1024 * 1024:
+        return None
+    if data.startswith(b"\xff\xd8\xff"):
+        return ("image/jpeg", ".jpg")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image/png", ".png")
+    return None
+
+
+def _download_valid_image(url: str, timeout: float = 4.5, referer: str = "") -> tuple[bytes, str, str] | None:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+        "Accept": "image/jpeg,image/png,image/*,*/*;q=0.8",
+    }
+    if referer:
+        headers["Referer"] = referer
+    try:
+        req = Request(url, headers=headers)
+        with urlopen(req, timeout=timeout) as resp:
+            data = resp.read(4 * 1024 * 1024 + 1)
+            detected = _detect_image_type(data)
+            if detected:
+                return data, detected[0], detected[1]
+    except Exception:
+        pass
+    return None
+
+
+def fetch_spot_image_from_web(name: str, region: str = "") -> tuple[bytes, str, str] | None:
+    """按景点名从公开百科/图库拉取实景缩略图（仅返回标准 JPEG/PNG，确保桌面端与 Web 端通用）。"""
+    clean_name = (name or "").strip()
+    if not clean_name:
+        return None
+    hdr = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+    }
+
+    # 1) 百度百科开放摘要接口（精准匹配官方景点词条主图，转 640px 标准 JPEG）
+    try:
+        baike_url = (
+            "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi"
+            f"?scope=103&format=json&appid=379020&bk_key={quote(clean_name)}"
+        )
+        with urlopen(Request(baike_url, headers=hdr), timeout=3.5) as resp:
+            info = json.loads(resp.read(65536).decode("utf-8", errors="ignore"))
+            pic = str(info.get("image") or info.get("pic") or "").strip()
+            if pic.startswith("http"):
+                base_pic = pic.split("?")[0]
+                if "bcebos.com" in base_pic:
+                    got = _download_valid_image(
+                        base_pic + "?x-bce-process=image/resize,w_640/format,f_jpg",
+                        timeout=4.0,
+                        referer="https://baike.baidu.com/",
+                    )
+                    if got:
+                        return got
+                got = _download_valid_image(pic, timeout=4.0, referer="https://baike.baidu.com/")
+                if got:
+                    return got
+    except Exception:
+        pass
+
+    # 2) 备选：Bing 中国图库检索（覆盖偏门景点或带地区消歧的景点）
+    query_text = f"{clean_name} {region.strip()} 风景".strip() if region.strip() else f"{clean_name} 风景"
+    try:
+        bing_url = f"https://cn.bing.com/images/search?q={quote(query_text)}&first=1&count=6"
+        with urlopen(Request(bing_url, headers=hdr), timeout=4.0) as resp:
+            html = resp.read(262144).decode("utf-8", errors="ignore")
+        thumbs = re.findall(r'https://tse\d+-(?:mm\.)?cn\.bing\.net/th/id/OIP[^"&\\]+', html)
+        if not thumbs:
+            thumbs = re.findall(r'https://tse\d+\.mm\.bing\.net/th\?id=[^"&\\]+', html)
+        for raw_u in thumbs[:4]:
+            cand = raw_u.replace("&amp;", "&")
+            if "w=" in cand:
+                cand = re.sub(r'w=\d+', 'w=560', cand)
+            else:
+                cand += ("&" if "?" in cand else "?") + "w=560"
+            got = _download_valid_image(cand, timeout=4.0, referer="https://cn.bing.com/")
+            if got:
+                return got
+    except Exception:
+        pass
+
+    return None
 
 
 def _normalize_region_name(raw: str) -> str:
@@ -1610,6 +1699,7 @@ class Handler(BaseHTTPRequestHandler):
     signer: TokenSigner
     tile_cache_dir: str = ""
     avatar_dir: str = ""
+    spot_image_dir: str = ""
     web_dir: str = ""
     downloads_dir: str = ""
     listen_port: int = 8710
@@ -1881,6 +1971,63 @@ class Handler(BaseHTTPRequestHandler):
         self._send_binary(HTTPStatus.OK, "image/png", data,
                           {"Cache-Control": "public, max-age=300"})
 
+    def _serve_spot_image(self, query: dict) -> None:
+        """景点实景预览图云端代理与缓存：客户端不落盘，命中服务端缓存直接返回，缺失时自动联网抓取。"""
+        name = str((query.get("name") or [""])[0]).strip()
+        region = str((query.get("region") or [""])[0]).strip()
+        if not name or len(name) > 80:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "缺少有效的景点名称")
+        if not self.spot_image_dir:
+            raise ApiError(HTTPStatus.NOT_FOUND, "图片缓存目录未配置")
+
+        key_hash = hashlib.sha256(f"{name}|{region}".encode("utf-8")).hexdigest()[:24]
+        os.makedirs(self.spot_image_dir, exist_ok=True)
+
+        # 1) 命中服务端本地缓存
+        for ext, ctype in ((".jpg", "image/jpeg"), (".png", "image/png")):
+            cached = os.path.join(self.spot_image_dir, key_hash + ext)
+            if os.path.isfile(cached) and os.path.getsize(cached) >= 1024:
+                with open(cached, "rb") as f:
+                    data = f.read()
+                self._send_binary(HTTPStatus.OK, ctype, data,
+                                  {"Cache-Control": "public, max-age=86400",
+                                   "X-Spot-Image-Cache": "HIT"})
+                return
+
+        # 短暂负缓存（5 分钟内刚失败过的冷门词条避免反复超时）
+        now = time.time()
+        with _SPOT_IMG_LOCK:
+            miss_at = _SPOT_IMG_MISS_CACHE.get(key_hash, 0.0)
+        if miss_at > 0 and (now - miss_at) < 300:
+            raise ApiError(HTTPStatus.NOT_FOUND, "暂未找到该景点实景图片")
+
+        # 2) 未命中：联网检索下载并落盘到服务端缓存目录
+        fetched = fetch_spot_image_from_web(name, region)
+        if fetched is None:
+            with _SPOT_IMG_LOCK:
+                if len(_SPOT_IMG_MISS_CACHE) > 2048:
+                    _SPOT_IMG_MISS_CACHE.clear()
+                _SPOT_IMG_MISS_CACHE[key_hash] = now
+            raise ApiError(HTTPStatus.NOT_FOUND, "暂未找到该景点实景图片")
+
+        data, ctype, ext = fetched
+        final_path = os.path.join(self.spot_image_dir, key_hash + ext)
+        tmp_path = final_path + f".{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp_path, "wb") as f:
+                f.write(data)
+            os.replace(tmp_path, final_path)
+        except OSError:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+
+        self._send_binary(HTTPStatus.OK, ctype, data,
+                          {"Cache-Control": "public, max-age=86400",
+                           "X-Spot-Image-Cache": "MISS"})
+
     def _dispatch(self, method: str):
         try:
             parts, query = self._path_parts()
@@ -1895,6 +2042,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if method == "GET" and len(route) == 3 and route[0] == "users" and route[1].isdigit() and route[2] == "avatar":
                 self._serve_avatar(int(route[1]))
+                return
+            if method == "GET" and route == ["spots", "image"]:
+                self._serve_spot_image(query)
                 return
             handler = self._route(method, route, query)
             self._send(HTTPStatus.OK, handler)
@@ -2468,6 +2618,7 @@ def main() -> int:
     Handler.signer = TokenSigner(secret)
     Handler.tile_cache_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "tiles")
     Handler.avatar_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "avatars")
+    Handler.spot_image_dir = os.path.join(os.path.dirname(os.path.abspath(args.db)), "spot_images")
     Handler.web_dir = args.web_dir
     Handler.downloads_dir = args.downloads_dir
     Handler.listen_port = args.port
