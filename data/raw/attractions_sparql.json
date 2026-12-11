@@ -70,14 +70,14 @@
    "qid": "Q80290",
    "wd_url": "http://www.wikidata.org/entity/Q80290",
    "label": "故宫",
-   "description": "中國明清兩個朝代二十四位皇帝的皇宫",
+   "description": "中国明清两个朝代二十四位皇帝的皇宫",
    "lon": 116.390833333,
    "lat": 39.915833333,
    "sitelinks": 107,
    "zhwiki_title": "故宫",
    "types": [
-    "博物館",
-    "宮殿",
+    "博物馆",
+    "宫殿",
     "建筑群",
     "国家5A级旅游景区"
    ],
@@ -117,7 +117,7 @@
    "sitelinks": 3,
    "zhwiki_title": "苏州摩天轮乐园",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -145,7 +145,7 @@
    "sitelinks": 4,
    "zhwiki_title": "太极洞",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "溶洞"
    ],
    "types_en": [
@@ -201,14 +201,14 @@
    "qid": "Q71229",
    "wd_url": "http://www.wikidata.org/entity/Q71229",
    "label": "布达拉宫",
-   "description": "位於中國西藏拉薩瑪布日山上的宮堡式建築群",
+   "description": "位于中国西藏拉萨玛布日山上的宫堡式建筑群",
    "lon": 91.116944444,
    "lat": 29.657777777,
    "sitelinks": 86,
    "zhwiki_title": "布达拉宫",
    "types": [
-    "宮殿",
-    "聖地",
+    "宫殿",
+    "圣地",
     "国家5A级旅游景区",
     "佛寺"
    ],
@@ -273,7 +273,7 @@
    "sitelinks": 6,
    "zhwiki_title": "七星岩 (桂林)",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "溶洞"
    ],
    "types_en": [
@@ -302,7 +302,7 @@
    "sitelinks": 5,
    "zhwiki_title": "善卷洞",
    "types": [
-    "觀光洞穴"
+    "观光洞穴"
    ],
    "types_en": [
     "show cave"
@@ -358,7 +358,7 @@
    "sitelinks": 4,
    "zhwiki_title": "双龙风景名胜区",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "溶洞"
    ],
    "types_en": [
@@ -395,14 +395,14 @@
   {
    "qid": "Q7537147",
    "wd_url": "http://www.wikidata.org/entity/Q7537147",
-   "label": "天際100香港觀景台",
+   "label": "天际100香港观景台",
    "description": "360-degree indoor observation deck in Hong Kong",
    "lon": 114.160169,
    "lat": 22.303392,
    "sitelinks": 9,
-   "zhwiki_title": "天際100",
+   "zhwiki_title": "天际100",
    "types": [
-    "觀景台"
+    "观景台"
    ],
    "types_en": [
     "observation deck"
@@ -422,14 +422,14 @@
   {
    "qid": "Q83332",
    "wd_url": "http://www.wikidata.org/entity/Q83332",
-   "label": "偽滿皇宮博物院",
+   "label": "伪满皇宫博物院",
    "description": "文物保护单位",
    "lon": 125.342222222,
    "lat": 43.903611111,
    "sitelinks": 11,
-   "zhwiki_title": "偽滿皇宮博物院",
+   "zhwiki_title": "伪满皇宫博物院",
    "types": [
-    "博物館",
+    "博物馆",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -585,7 +585,7 @@
    "sitelinks": 5,
    "zhwiki_title": "南京红山森林动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -610,26 +610,26 @@
   {
    "qid": "Q7195678",
    "wd_url": "http://www.wikidata.org/entity/Q7195678",
-   "label": "屏山文物徑",
-   "description": "位於香港的兩條古跡及文物步行徑之一。",
+   "label": "屏山文物径",
+   "description": "位于香港的两条古迹及文物步行径之一。",
    "lon": 114.007508754,
    "lat": 22.444818032,
    "sitelinks": 4,
-   "zhwiki_title": "屏山文物徑",
+   "zhwiki_title": "屏山文物径",
    "types": [
-    "遺產路徑"
+    "遗产路径"
    ],
    "types_en": [
     "heritage trail"
    ],
    "admins": [
-    "元朗區",
+    "元朗区",
     "香港"
    ],
    "ancestors": [
     "香港",
     "中华人民共和国",
-    "元朗區"
+    "元朗区"
    ],
    "provinces": [],
    "websites": []
@@ -644,7 +644,7 @@
    "sitelinks": 9,
    "zhwiki_title": "芦笛岩",
    "types": [
-    "觀光洞穴"
+    "观光洞穴"
    ],
    "types_en": [
     "show cave"
@@ -806,17 +806,17 @@
     "Chinese AAAAA-rated tourist attraction"
    ],
    "admins": [
-    "山東省",
+    "山东省",
     "蓬莱区"
    ],
    "ancestors": [
     "烟台市",
-    "山東省",
+    "山东省",
     "蓬莱区",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -824,7 +824,7 @@
    "qid": "Q2057397",
    "wd_url": "http://www.wikidata.org/entity/Q2057397",
    "label": "湄洲妈祖祖庙",
-   "description": "中國福建莆田湄洲島媽祖廟",
+   "description": "中国福建莆田湄洲岛妈祖庙",
    "lon": 119.14302,
    "lat": 25.09367,
    "sitelinks": 6,
@@ -865,7 +865,7 @@
    "zhwiki_title": "洪洞大槐树",
    "types": [
     "国家5A级旅游景区",
-    "文化遺產"
+    "文化遗产"
    ],
    "types_en": [
     "Chinese AAAAA-rated tourist attraction",
@@ -1014,24 +1014,24 @@
     "垦利区",
     "东营市",
     "中华人民共和国",
-    "山東省"
+    "山东省"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
   {
    "qid": "Q2193497",
    "wd_url": "http://www.wikidata.org/entity/Q2193497",
-   "label": "馳車天地",
+   "label": "驰车天地",
    "description": "attraction at Disney theme parks",
    "lon": -117.916,
    "lat": 33.8126,
    "sitelinks": 8,
-   "zhwiki_title": "馳車天地",
+   "zhwiki_title": "驰车天地",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -1059,7 +1059,7 @@
    "sitelinks": 5,
    "zhwiki_title": "措宗寺",
    "types": [
-    "藏傳佛教寺院",
+    "藏传佛教寺院",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -1130,7 +1130,7 @@
    "sitelinks": 3,
    "zhwiki_title": "梁祝文化公园",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -1179,7 +1179,7 @@
    "sitelinks": 2,
    "zhwiki_title": "武汉动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -1289,12 +1289,12 @@
   {
    "qid": "Q11284539",
    "wd_url": "http://www.wikidata.org/entity/Q11284539",
-   "label": "航空探知館",
+   "label": "航空探知馆",
    "description": "",
    "lon": 113.9376,
    "lat": 22.3172,
    "sitelinks": 3,
-   "zhwiki_title": "航空探知館",
+   "zhwiki_title": "航空探知馆",
    "types": [
     "游乐园"
    ],
@@ -1316,7 +1316,7 @@
    "sitelinks": 3,
    "zhwiki_title": "老虎滩海洋公园",
    "types": [
-    "城市公園",
+    "城市公园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -1333,25 +1333,25 @@
   {
    "qid": "Q13651230",
    "wd_url": "http://www.wikidata.org/entity/Q13651230",
-   "label": "美利樓",
-   "description": "香港建築物",
+   "label": "美利楼",
+   "description": "香港建筑物",
    "lon": 114.21,
    "lat": 22.2182,
    "sitelinks": 5,
-   "zhwiki_title": "美利樓",
+   "zhwiki_title": "美利楼",
    "types": [
     "建筑物",
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "building",
     "tourist attraction"
    ],
    "admins": [
-    "南區"
+    "南区"
    ],
    "ancestors": [
-    "南區",
+    "南区",
     "中华人民共和国",
     "香港"
    ],
@@ -1361,14 +1361,14 @@
   {
    "qid": "Q13961773",
    "wd_url": "http://www.wikidata.org/entity/Q13961773",
-   "label": "華僑城",
+   "label": "华侨城",
    "description": "位于深圳市南山区的旅游度假区",
    "lon": 113.983,
    "lat": 22.5352,
    "sitelinks": 5,
-   "zhwiki_title": "華僑城",
+   "zhwiki_title": "华侨城",
    "types": [
-    "人類聚居地",
+    "人类聚居地",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -1408,16 +1408,16 @@
     "Chinese AAAAA-rated tourist attraction"
    ],
    "admins": [
-    "嶗山區"
+    "崂山区"
    ],
    "ancestors": [
-    "山東省",
+    "山东省",
     "青岛市",
-    "嶗山區",
+    "崂山区",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -1455,13 +1455,13 @@
    "qid": "Q1791988",
    "wd_url": "http://www.wikidata.org/entity/Q1791988",
    "label": "塔尔寺",
-   "description": "青海湟中縣的藏傳佛教格魯派寺院",
+   "description": "青海湟中县的藏传佛教格鲁派寺院",
    "lon": 101.567121,
    "lat": 36.49011,
    "sitelinks": 16,
    "zhwiki_title": "塔尔寺",
    "types": [
-    "藏傳佛教寺院",
+    "藏传佛教寺院",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -1492,7 +1492,7 @@
    "sitelinks": 15,
    "zhwiki_title": "永定门",
    "types": [
-    "城門",
+    "城门",
     "地标建筑"
    ],
    "types_en": [
@@ -1543,26 +1543,26 @@
   {
    "qid": "Q18119458",
    "wd_url": "http://www.wikidata.org/entity/Q18119458",
-   "label": "香港摩天輪",
+   "label": "香港摩天轮",
    "description": "Ferris wheel in Hong Kong",
    "lon": 114.1617,
    "lat": 22.2853,
    "sitelinks": 7,
-   "zhwiki_title": "香港摩天輪",
+   "zhwiki_title": "香港摩天轮",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
    ],
    "admins": [
-    "中西區",
+    "中西区",
     "香港"
    ],
    "ancestors": [
     "中华人民共和国",
     "香港",
-    "中西區"
+    "中西区"
    ],
    "provinces": [],
    "websites": [
@@ -1579,7 +1579,7 @@
    "sitelinks": 11,
    "zhwiki_title": "北京环球影城",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -1606,7 +1606,7 @@
    "sitelinks": 9,
    "zhwiki_title": "北京奥林匹克塔",
    "types": [
-    "觀光塔"
+    "观光塔"
    ],
    "types_en": [
     "observation tower"
@@ -1631,7 +1631,7 @@
    "sitelinks": 19,
    "zhwiki_title": "涠洲岛",
    "types": [
-    "島嶼",
+    "岛屿",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -1661,7 +1661,7 @@
    "sitelinks": 9,
    "zhwiki_title": "天津之眼",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -1792,7 +1792,7 @@
    ],
    "ancestors": [
     "灵武市",
-    "銀川市",
+    "银川市",
     "中华人民共和国",
     "宁夏回族自治区"
    ],
@@ -1802,15 +1802,15 @@
   {
    "qid": "Q19851614",
    "wd_url": "http://www.wikidata.org/entity/Q19851614",
-   "label": "上海海昌極地海洋公園",
+   "label": "上海海昌极地海洋公园",
    "description": "theme park",
    "lon": 121.902388888,
    "lat": 30.915361111,
    "sitelinks": 6,
    "zhwiki_title": "上海海昌海洋公园",
    "types": [
-    "水族館",
-    "主題公園",
+    "水族馆",
+    "主题公园",
     "动物主题公园"
    ],
    "types_en": [
@@ -1841,7 +1841,7 @@
    "sitelinks": 2,
    "zhwiki_title": "怀远楼",
    "types": [
-    "文化遺產",
+    "文化遗产",
     "土楼"
    ],
    "types_en": [
@@ -1874,7 +1874,7 @@
    "sitelinks": 38,
    "zhwiki_title": "都江堰",
    "types": [
-    "運河",
+    "运河",
     "国家5A级旅游景区",
     "文物保护单位"
    ],
@@ -1919,7 +1919,7 @@
    ],
    "ancestors": [
     "林州市",
-    "安陽市",
+    "安阳市",
     "中华人民共和国",
     "河南省"
    ],
@@ -1948,12 +1948,12 @@
    ],
    "ancestors": [
     "台儿庄区",
-    "山東省",
+    "山东省",
     "枣庄市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": [
     "http://www.tezgc.com/"
@@ -1969,7 +1969,7 @@
    "sitelinks": 4,
    "zhwiki_title": "成都动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -2053,8 +2053,8 @@
    "sitelinks": 6,
    "zhwiki_title": "上海乐高乐园",
    "types": [
-    "主題公園",
-    "樂高樂園"
+    "主题公园",
+    "乐高乐园"
    ],
    "types_en": [
     "theme park"
@@ -2101,12 +2101,12 @@
   {
    "qid": "Q22101247",
    "wd_url": "http://www.wikidata.org/entity/Q22101247",
-   "label": "明園遊樂場",
+   "label": "明园游乐场",
    "description": "amusement park in Yau Ma Ti/Mong Kok",
    "lon": 114.17111,
    "lat": 22.31613,
    "sitelinks": 1,
-   "zhwiki_title": "明園遊樂場",
+   "zhwiki_title": "明园游乐场",
    "types": [
     "游乐园"
    ],
@@ -2114,10 +2114,10 @@
     "amusement park"
    ],
    "admins": [
-    "油尖旺區"
+    "油尖旺区"
    ],
    "ancestors": [
-    "油尖旺區",
+    "油尖旺区",
     "中华人民共和国",
     "香港"
    ],
@@ -2134,7 +2134,7 @@
    "sitelinks": 8,
    "zhwiki_title": "创极速光轮",
    "types": [
-    "雲霄飛車"
+    "云霄飞车"
    ],
    "types_en": [
     "roller coaster"
@@ -2250,13 +2250,13 @@
    "qid": "Q740442",
    "wd_url": "http://www.wikidata.org/entity/Q740442",
    "label": "横店影视城",
-   "description": "中國影視拍攝基地",
+   "description": "中国影视拍摄基地",
    "lon": 120.298083,
    "lat": 29.179068,
    "sitelinks": 17,
    "zhwiki_title": "横店影视城",
    "types": [
-    "電影製片廠",
+    "电影制片厂",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -2283,24 +2283,24 @@
   {
    "qid": "Q1568304",
    "wd_url": "http://www.wikidata.org/entity/Q1568304",
-   "label": "澳門旅遊塔會展娛樂中心",
+   "label": "澳门旅游塔会展娱乐中心",
    "description": "observation tower in Macau",
    "lon": 113.536666666,
    "lat": 22.179722222,
    "sitelinks": 28,
-   "zhwiki_title": "澳門旅遊塔會展娛樂中心",
+   "zhwiki_title": "澳门旅游塔会展娱乐中心",
    "types": [
-    "觀光塔"
+    "观光塔"
    ],
    "types_en": [
     "observation tower"
    ],
    "admins": [
-    "澳門"
+    "澳门"
    ],
    "ancestors": [
     "中华人民共和国",
-    "澳門"
+    "澳门"
    ],
    "provinces": [],
    "websites": [
@@ -2351,7 +2351,7 @@
     "考古遗址",
     "国家5A级旅游景区",
     "史前艺术洞穴",
-    "壁畫"
+    "壁画"
    ],
    "types_en": [
     "archaeological site",
@@ -2444,7 +2444,7 @@
    "sitelinks": 5,
    "zhwiki_title": "分界洲",
    "types": [
-    "島嶼",
+    "岛屿",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -2473,7 +2473,7 @@
    "sitelinks": 2,
    "zhwiki_title": "北京野生动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -2493,12 +2493,12 @@
   {
    "qid": "Q10904587",
    "wd_url": "http://www.wikidata.org/entity/Q10904587",
-   "label": "史劉蓮德博士眺望台",
-   "description": "澳門氹仔的公園",
+   "label": "史刘莲德博士眺望台",
+   "description": "澳门氹仔的公园",
    "lon": 113.55897,
    "lat": 22.15343,
    "sitelinks": 2,
-   "zhwiki_title": "十字花園",
+   "zhwiki_title": "十字花园",
    "types": [
     "风景点"
    ],
@@ -2506,10 +2506,10 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "澳門"
+    "澳门"
    ],
    "ancestors": [
-    "澳門",
+    "澳门",
     "中华人民共和国"
    ],
    "provinces": [],
@@ -2518,28 +2518,28 @@
   {
    "qid": "Q10916203",
    "wd_url": "http://www.wikidata.org/entity/Q10916203",
-   "label": "史諾比開心世界",
+   "label": "史诺比开心世界",
    "description": "small theme park in Hong Kong",
    "lon": 114.1893,
    "lat": 22.3819,
    "sitelinks": 2,
-   "zhwiki_title": "史諾比開心世界",
+   "zhwiki_title": "史诺比开心世界",
    "types": [
     "游乐园",
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "amusement park",
     "theme park"
    ],
    "admins": [
-    "沙田區",
+    "沙田区",
     "香港"
    ],
    "ancestors": [
     "香港",
     "中华人民共和国",
-    "沙田區"
+    "沙田区"
    ],
    "provinces": [],
    "websites": []
@@ -2585,7 +2585,7 @@
    "sitelinks": 1,
    "zhwiki_title": "周村古商业街",
    "types": [
-    "文化遺產",
+    "文化遗产",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -2595,16 +2595,16 @@
    "admins": [
     "淄博市",
     "周村区",
-    "山東省"
+    "山东省"
    ],
    "ancestors": [
-    "山東省",
+    "山东省",
     "中华人民共和国",
     "周村区",
     "淄博市"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -2618,7 +2618,7 @@
    "sitelinks": 16,
    "zhwiki_title": "天府熊猫塔",
    "types": [
-    "觀光塔"
+    "观光塔"
    ],
    "types_en": [
     "observation tower"
@@ -2639,7 +2639,7 @@
   {
    "qid": "Q2182970",
    "wd_url": "http://www.wikidata.org/entity/Q2182970",
-   "label": "七個小矮人礦山車",
+   "label": "七个小矮人矿山车",
    "description": "steel roller coaster",
    "lon": -81.58,
    "lat": 28.4206,
@@ -2667,7 +2667,7 @@
    "sitelinks": 4,
    "zhwiki_title": "深圳野生动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -2755,7 +2755,7 @@
    "sitelinks": 3,
    "zhwiki_title": "哈尔滨冰雪大世界",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -2907,7 +2907,7 @@
    "sitelinks": 2,
    "zhwiki_title": "宁波野生动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -2950,11 +2950,11 @@
     "大店镇",
     "莒南县",
     "中华人民共和国",
-    "山東省",
+    "山东省",
     "临沂市"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -2981,7 +2981,7 @@
    "ancestors": [
     "新宁县",
     "湖南省",
-    "邵陽市",
+    "邵阳市",
     "中华人民共和国"
    ],
    "provinces": [
@@ -3059,7 +3059,7 @@
    "sitelinks": 3,
    "zhwiki_title": "广州动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -3150,7 +3150,7 @@
    "sitelinks": 2,
    "zhwiki_title": "振福楼",
    "types": [
-    "文化遺產",
+    "文化遗产",
     "土楼"
    ],
    "types_en": [
@@ -3236,7 +3236,7 @@
    "sitelinks": 6,
    "zhwiki_title": "杭州动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -3256,8 +3256,8 @@
    "sitelinks": 2,
    "zhwiki_title": "宋城",
    "types": [
-    "主題公園",
-    "表演藝術場地"
+    "主题公园",
+    "表演艺术场地"
    ],
    "types_en": [
     "theme park",
@@ -3273,12 +3273,12 @@
   {
    "qid": "Q11103124",
    "wd_url": "http://www.wikidata.org/entity/Q11103124",
-   "label": "東區遊樂場",
+   "label": "东区游乐场",
    "description": "",
    "lon": 114.18672,
    "lat": 22.27926,
    "sitelinks": 2,
-   "zhwiki_title": "東區遊樂場",
+   "zhwiki_title": "东区游乐场",
    "types": [
     "游乐园"
    ],
@@ -3298,7 +3298,7 @@
    "lon": 113.273911111,
    "lat": 23.191211111,
    "sitelinks": 2,
-   "zhwiki_title": "東方樂園",
+   "zhwiki_title": "东方乐园",
    "types": [
     "游乐园",
     "建筑物"
@@ -3324,12 +3324,12 @@
   {
    "qid": "Q11104296",
    "wd_url": "http://www.wikidata.org/entity/Q11104296",
-   "label": "松園仙館",
+   "label": "松园仙馆",
    "description": "",
    "lon": 114.15588,
    "lat": 22.45466,
    "sitelinks": 2,
-   "zhwiki_title": "松園仙館",
+   "zhwiki_title": "松园仙馆",
    "types": [
     "游乐园"
    ],
@@ -3337,10 +3337,10 @@
     "amusement park"
    ],
    "admins": [
-    "大埔區"
+    "大埔区"
    ],
    "ancestors": [
-    "大埔區",
+    "大埔区",
     "中华人民共和国",
     "香港"
    ],
@@ -3351,7 +3351,7 @@
    "qid": "Q36034",
    "wd_url": "http://www.wikidata.org/entity/Q36034",
    "label": "黄山",
-   "description": "中國安徽省的国家级风景名胜区",
+   "description": "中国安徽省的国家级风景名胜区",
    "lon": 118.166667,
    "lat": 30.125,
    "sitelinks": 67,
@@ -3466,15 +3466,15 @@
    "qid": "Q1025339",
    "wd_url": "http://www.wikidata.org/entity/Q1025339",
    "label": "鼓浪屿",
-   "description": "位於福建廈門的世界遺產",
+   "description": "位于福建厦门的世界遗产",
    "lon": 118.061944444,
    "lat": 24.4475,
    "sitelinks": 40,
    "zhwiki_title": "鼓浪屿",
    "types": [
-    "島嶼",
+    "岛屿",
     "无车区",
-    "中國租界",
+    "中国租界",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -3509,7 +3509,7 @@
    "zhwiki_title": "曲阜孔庙、孔林和孔府",
    "types": [
     "结构或建筑群",
-    "三者並稱",
+    "三者并称",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -3524,10 +3524,10 @@
     "曲阜市",
     "济宁市",
     "中华人民共和国",
-    "山東省"
+    "山东省"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -3541,7 +3541,7 @@
    "sitelinks": 40,
    "zhwiki_title": "承德避暑山庄及其周围寺庙",
    "types": [
-    "中國園林",
+    "中国园林",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -3581,10 +3581,10 @@
     "Chinese AAAAA-rated tourist attraction"
    ],
    "admins": [
-    "雁塔區"
+    "雁塔区"
    ],
    "ancestors": [
-    "雁塔區",
+    "雁塔区",
     "西安市",
     "陕西省",
     "中华人民共和国"
@@ -3598,11 +3598,11 @@
    "qid": "Q3569978",
    "wd_url": "http://www.wikidata.org/entity/Q3569978",
    "label": "环球动漫嬉戏谷",
-   "description": "中國遊樂園",
+   "description": "中国游乐园",
    "lon": 119.989,
    "lat": 31.8133,
    "sitelinks": 6,
-   "zhwiki_title": "環球動漫嬉戲谷",
+   "zhwiki_title": "环球动漫嬉戏谷",
    "types": [
     "游乐园"
    ],
@@ -3650,15 +3650,15 @@
   {
    "qid": "Q3959995",
    "wd_url": "http://www.wikidata.org/entity/Q3959995",
-   "label": "東北虎林園",
+   "label": "东北虎林园",
    "description": "zoological park in Harbin, China",
    "lon": 126.59639,
    "lat": 45.81333,
    "sitelinks": 7,
-   "zhwiki_title": "東北虎林園",
+   "zhwiki_title": "东北虎林园",
    "types": [
     "自然保护区",
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "nature reserve",
@@ -3712,7 +3712,7 @@
    "sitelinks": 6,
    "zhwiki_title": "天津动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -3744,7 +3744,7 @@
     "核电站",
     "兴建中",
     "中国政府计划",
-    "旅遊景點",
+    "旅游景点",
     "大型项目"
    ],
    "types_en": [
@@ -3772,7 +3772,7 @@
    "qid": "Q4857485",
    "wd_url": "http://www.wikidata.org/entity/Q4857485",
    "label": "趵突泉",
-   "description": "山東省濟南市的泉",
+   "description": "山东省济南市的泉",
    "lon": 117.0094,
    "lat": 36.6607,
    "sitelinks": 5,
@@ -3789,12 +3789,12 @@
     "济南市"
    ],
    "ancestors": [
-    "山東省",
+    "山东省",
     "济南市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -3808,7 +3808,7 @@
    "sitelinks": 9,
    "zhwiki_title": "丽江黑龙潭",
    "types": [
-    "公園",
+    "公园",
     "国家4A级旅游景区",
     "文物保护单位"
    ],
@@ -3864,14 +3864,14 @@
   {
    "qid": "Q5304557",
    "wd_url": "http://www.wikidata.org/entity/Q5304557",
-   "label": "孫中山史蹟徑",
+   "label": "孙中山史迹径",
    "description": "Chinese revolutionary's commemorative historical trail",
    "lon": 114.151,
    "lat": 22.2822,
    "sitelinks": 5,
-   "zhwiki_title": "孫中山史蹟徑",
+   "zhwiki_title": "孙中山史迹径",
    "types": [
-    "遺產路徑"
+    "遗产路径"
    ],
    "types_en": [
     "heritage trail"
@@ -3928,7 +3928,7 @@
    "zhwiki_title": "世界大观",
    "types": [
     "游乐园",
-    "迷你模型公園"
+    "迷你模型公园"
    ],
    "types_en": [
     "amusement park",
@@ -3949,7 +3949,7 @@
    "sitelinks": 6,
    "zhwiki_title": "黄龙洞 (张家界)",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "溶洞"
    ],
    "types_en": [
@@ -3979,7 +3979,7 @@
    "sitelinks": 6,
    "zhwiki_title": "上海野生动物园",
    "types": [
-    "動物園",
+    "动物园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -4077,7 +4077,7 @@
    "sitelinks": 6,
    "zhwiki_title": "连岛",
    "types": [
-    "島嶼",
+    "岛屿",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -4130,8 +4130,8 @@
    "sitelinks": 6,
    "zhwiki_title": "三坊七巷",
    "types": [
-    "近鄰社區",
-    "文化遺產",
+    "近邻社区",
+    "文化遗产",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -4185,7 +4185,7 @@
    "sitelinks": 4,
    "zhwiki_title": "波月洞",
    "types": [
-    "觀光洞穴"
+    "观光洞穴"
    ],
    "types_en": [
     "show cave"
@@ -4260,14 +4260,14 @@
   {
    "qid": "Q32169382",
    "wd_url": "http://www.wikidata.org/entity/Q32169382",
-   "label": "百萬葵園",
+   "label": "百万葵园",
    "description": "",
    "lon": 113.61508,
    "lat": 22.631352,
    "sitelinks": 3,
    "zhwiki_title": "百万葵园",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -4296,7 +4296,7 @@
    "sitelinks": 3,
    "zhwiki_title": "航天奇观",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -4348,7 +4348,7 @@
    "sitelinks": 2,
    "zhwiki_title": "云栖竹径",
    "types": [
-    "旅遊公路"
+    "旅游公路"
    ],
    "types_en": [
     "scenic route"
@@ -4376,7 +4376,7 @@
    "sitelinks": 3,
    "zhwiki_title": "金石滩",
    "types": [
-    "風景區",
+    "风景区",
     "度假村",
     "国家5A级旅游景区"
    ],
@@ -4391,7 +4391,7 @@
    "ancestors": [
     "金州区",
     "辽宁省",
-    "大連市",
+    "大连市",
     "中华人民共和国"
    ],
    "provinces": [
@@ -4441,7 +4441,7 @@
    "sitelinks": 5,
    "zhwiki_title": "长沙生态动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -4461,7 +4461,7 @@
    "lon": 113.328888888,
    "lat": 22.998611111,
    "sitelinks": 5,
-   "zhwiki_title": "廣州長隆旅遊度假區",
+   "zhwiki_title": "广州长隆旅游度假区",
    "types": [
     "度假村",
     "国家5A级旅游景区"
@@ -4496,7 +4496,7 @@
    "zhwiki_title": "北京环球度假区",
    "types": [
     "游乐园",
-    "企業"
+    "企业"
    ],
    "types_en": [
     "amusement park",
@@ -4526,7 +4526,7 @@
    "sitelinks": 3,
    "zhwiki_title": "哈尔滨北方森林动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -4546,8 +4546,8 @@
    "sitelinks": 4,
    "zhwiki_title": "厦门市园林植物园",
    "types": [
-    "植物園",
-    "植物標本館",
+    "植物园",
+    "植物标本馆",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -4602,12 +4602,12 @@
   {
    "qid": "Q109377435",
    "wd_url": "http://www.wikidata.org/entity/Q109377435",
-   "label": "振成樓",
+   "label": "振成楼",
    "description": "Tulou building in Yongding, Longyan, Fujian",
    "lon": 116.973463888,
    "lat": 24.663241666,
    "sitelinks": 2,
-   "zhwiki_title": "振成樓",
+   "zhwiki_title": "振成楼",
    "types": [
     "土楼"
    ],
@@ -4697,7 +4697,7 @@
    "lon": 113.299965206,
    "lat": 23.005291894,
    "sitelinks": 1,
-   "zhwiki_title": "飛龍世界遊樂城",
+   "zhwiki_title": "飞龙世界游乐城",
    "types": [
     "游乐园"
    ],
@@ -4728,7 +4728,7 @@
    "sitelinks": 3,
    "zhwiki_title": "吉林市北山风景区",
    "types": [
-    "公園",
+    "公园",
     "国家4A级旅游景区"
    ],
    "types_en": [
@@ -4759,7 +4759,7 @@
    "sitelinks": 5,
    "zhwiki_title": "湾区之光",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -4783,7 +4783,7 @@
    "qid": "Q106975835",
    "wd_url": "http://www.wikidata.org/entity/Q106975835",
    "label": "黄河石林国家地质公园",
-   "description": "甘肅景區",
+   "description": "甘肃景区",
    "lon": 104.316666666,
    "lat": 36.883333333,
    "sitelinks": 3,
@@ -4813,23 +4813,23 @@
   {
    "qid": "Q108460649",
    "wd_url": "http://www.wikidata.org/entity/Q108460649",
-   "label": "香港海洋公園水上樂園",
+   "label": "香港海洋公园水上乐园",
    "description": "",
    "lon": 114.168075,
    "lat": 22.236486111,
    "sitelinks": 3,
-   "zhwiki_title": "香港海洋公園水上樂園",
+   "zhwiki_title": "香港海洋公园水上乐园",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
    ],
    "admins": [
-    "南區"
+    "南区"
    ],
    "ancestors": [
-    "南區",
+    "南区",
     "中华人民共和国",
     "香港"
    ],
@@ -4842,13 +4842,13 @@
    "qid": "Q1048381",
    "wd_url": "http://www.wikidata.org/entity/Q1048381",
    "label": "山海关",
-   "description": "中國長城關隘",
+   "description": "中国长城关隘",
    "lon": 119.75357,
    "lat": 40.00916,
    "sitelinks": 43,
    "zhwiki_title": "山海关",
    "types": [
-    "城門",
+    "城门",
     "城堡",
     "国家5A级旅游景区",
     "文物保护单位"
@@ -4876,7 +4876,7 @@
   {
    "qid": "Q1059996",
    "wd_url": "http://www.wikidata.org/entity/Q1059996",
-   "label": "亞丁",
+   "label": "亚丁",
    "description": "中国自然保护区",
    "lon": 100.2812,
    "lat": 28.4635,
@@ -4916,7 +4916,7 @@
    "sitelinks": 13,
    "zhwiki_title": "成都大熊猫繁育研究基地",
    "types": [
-    "動物園",
+    "动物园",
     "研究机构"
    ],
    "types_en": [
@@ -4948,8 +4948,8 @@
    "sitelinks": 6,
    "zhwiki_title": "明斯克航母世界",
    "types": [
-    "博物館船",
-    "主題公園"
+    "博物馆船",
+    "主题公园"
    ],
    "types_en": [
     "museum ship",
@@ -4971,12 +4971,12 @@
   {
    "qid": "Q1089272",
    "wd_url": "http://www.wikidata.org/entity/Q1089272",
-   "label": "西溪濕地",
+   "label": "西溪湿地",
    "description": "protected area",
    "lon": 120.062,
    "lat": 30.2706,
    "sitelinks": 7,
-   "zhwiki_title": "西溪濕地",
+   "zhwiki_title": "西溪湿地",
    "types": [
     "保护区",
     "国家5A级旅游景区"
@@ -4993,14 +4993,14 @@
   {
    "qid": "Q1108580",
    "wd_url": "http://www.wikidata.org/entity/Q1108580",
-   "label": "玩具兵團跳降傘",
+   "label": "玩具兵团跳降伞",
    "description": "amusement ride",
    "lon": 2.77731,
    "lat": 48.8671,
    "sitelinks": 6,
-   "zhwiki_title": "玩具兵團跳降傘",
+   "zhwiki_title": "玩具兵团跳降伞",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -5048,7 +5048,7 @@
    "qid": "Q1144337",
    "wd_url": "http://www.wikidata.org/entity/Q1144337",
    "label": "苏州园林",
-   "description": "庭園",
+   "description": "庭园",
    "lon": 120.62555556,
    "lat": 31.32666667,
    "sitelinks": 38,
@@ -5113,9 +5113,9 @@
    "sitelinks": 20,
    "zhwiki_title": "大明宫",
    "types": [
-    "博物館",
+    "博物馆",
     "考古遗址",
-    "宮殿",
+    "宫殿",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -5149,7 +5149,7 @@
    "types": [
     "国家5A级旅游景区",
     "山脉",
-    "世界地質公園網絡"
+    "世界地质公园网络"
    ],
    "types_en": [
     "Chinese AAAAA-rated tourist attraction",
@@ -5172,8 +5172,8 @@
   {
    "qid": "Q1193122",
    "wd_url": "http://www.wikidata.org/entity/Q1193122",
-   "label": "嘉峪關",
-   "description": "中國關隘",
+   "label": "嘉峪关",
+   "description": "中国关隘",
    "lon": 98.21618,
    "lat": 39.80146,
    "sitelinks": 29,
@@ -5189,10 +5189,10 @@
     "cultural heritage of China"
    ],
    "admins": [
-    "嘉峪關市"
+    "嘉峪关市"
    ],
    "ancestors": [
-    "嘉峪關市",
+    "嘉峪关市",
     "甘肃省",
     "中华人民共和国"
    ],
@@ -5204,12 +5204,12 @@
   {
    "qid": "Q1207908",
    "wd_url": "http://www.wikidata.org/entity/Q1207908",
-   "label": "香港海洋公園",
-   "description": "香港主題公園",
+   "label": "香港海洋公园",
+   "description": "香港主题公园",
    "lon": 114.175916666,
    "lat": 22.245861111,
    "sitelinks": 12,
-   "zhwiki_title": "香港海洋公園",
+   "zhwiki_title": "香港海洋公园",
    "types": [
     "动物主题公园"
    ],
@@ -5217,10 +5217,10 @@
     "animal theme park"
    ],
    "admins": [
-    "南區"
+    "南区"
    ],
    "ancestors": [
-    "南區",
+    "南区",
     "中华人民共和国",
     "香港"
    ],
@@ -5252,11 +5252,11 @@
    ],
    "ancestors": [
     "青岛市",
-    "山東省",
+    "山东省",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -5294,14 +5294,14 @@
   {
    "qid": "Q3486711",
    "wd_url": "http://www.wikidata.org/entity/Q3486711",
-   "label": "轉轉彈弓狗",
+   "label": "转转弹弓狗",
    "description": "amusement ride at Walt Disney Studios Park, Hong Kong Disneyland, and Shanghai Disneyland Park",
    "lon": 2.77687,
    "lat": 48.8672,
    "sitelinks": 6,
-   "zhwiki_title": "轉轉彈弓狗",
+   "zhwiki_title": "转转弹弓狗",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -5454,7 +5454,7 @@
    "types": [
     "保护区",
     "谷地",
-    "國家公園",
+    "国家公园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -5488,7 +5488,7 @@
    "zhwiki_title": "中卫市沙坡头旅游景区",
    "types": [
     "国家5A级旅游景区",
-    "公園"
+    "公园"
    ],
    "types_en": [
     "Chinese AAAAA-rated tourist attraction",
@@ -5516,7 +5516,7 @@
    "lon": 113.3093,
    "lat": 23.0056,
    "sitelinks": 3,
-   "zhwiki_title": "長隆野生動物世界",
+   "zhwiki_title": "长隆野生动物世界",
    "types": [
     "野生动物园"
    ],
@@ -5571,7 +5571,7 @@
    "qid": "Q10870562",
    "wd_url": "http://www.wikidata.org/entity/Q10870562",
    "label": "东江水库",
-   "description": "中國水庫",
+   "description": "中国水库",
    "lon": 113.36,
    "lat": 25.83,
    "sitelinks": 5,
@@ -5607,7 +5607,7 @@
    "zhwiki_title": "长江三峡水利枢纽工程",
    "types": [
     "水电站",
-    "船隻升降機",
+    "船只升降机",
     "重力坝",
     "国家5A级旅游景区"
    ],
@@ -5643,17 +5643,17 @@
    "zhwiki_title": "太平山 (香港)",
    "types": [
     "山",
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "mountain",
     "tourist attraction"
    ],
    "admins": [
-    "中西區"
+    "中西区"
    ],
    "ancestors": [
-    "中西區",
+    "中西区",
     "中华人民共和国",
     "香港"
    ],
@@ -5670,7 +5670,7 @@
    "sitelinks": 4,
    "zhwiki_title": "义龙洞",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "溶洞"
    ],
    "types_en": [
@@ -5747,12 +5747,12 @@
   {
    "qid": "Q8421505",
    "wd_url": "http://www.wikidata.org/entity/Q8421505",
-   "label": "荔園",
+   "label": "荔园",
    "description": "former amusement park in Hong Kong",
    "lon": 114.137,
    "lat": 22.3426,
    "sitelinks": 5,
-   "zhwiki_title": "荔園",
+   "zhwiki_title": "荔园",
    "types": [
     "游乐园"
    ],
@@ -5779,7 +5779,7 @@
    "sitelinks": 5,
    "zhwiki_title": "济南动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -5788,13 +5788,13 @@
     "天桥区"
    ],
    "ancestors": [
-    "山東省",
+    "山东省",
     "天桥区",
     "济南市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -5808,7 +5808,7 @@
    "sitelinks": 4,
    "zhwiki_title": "昆明世界园艺博览园",
    "types": [
-    "植物園",
+    "植物园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -5855,12 +5855,12 @@
   {
    "qid": "Q10513289",
    "wd_url": "http://www.wikidata.org/entity/Q10513289",
-   "label": "落馬洲花園",
+   "label": "落马洲花园",
    "description": "public park and lookout in Hong Kong",
    "lon": 114.079216,
    "lat": 22.510489,
    "sitelinks": 4,
-   "zhwiki_title": "落馬洲花園",
+   "zhwiki_title": "落马洲花园",
    "types": [
     "园林",
     "风景点"
@@ -5870,13 +5870,13 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "元朗區",
+    "元朗区",
     "香港"
    ],
    "ancestors": [
     "香港",
     "中华人民共和国",
-    "元朗區"
+    "元朗区"
    ],
    "provinces": [],
    "websites": []
@@ -5891,7 +5891,7 @@
    "sitelinks": 6,
    "zhwiki_title": "重庆动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -5941,7 +5941,7 @@
    "zhwiki_title": "广州塔",
    "types": [
     "电视塔",
-    "觀光塔",
+    "观光塔",
     "双曲面结构"
    ],
    "types_en": [
@@ -6043,7 +6043,7 @@
    "sitelinks": 23,
    "zhwiki_title": "南昌之星",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -6065,7 +6065,7 @@
    "qid": "Q207692",
    "wd_url": "http://www.wikidata.org/entity/Q207692",
    "label": "武夷山",
-   "description": "世界文化與自然雙遺產",
+   "description": "世界文化与自然双遗产",
    "lon": 117.683333,
    "lat": 27.716667,
    "sitelinks": 55,
@@ -6094,13 +6094,13 @@
    "qid": "Q220083",
    "wd_url": "http://www.wikidata.org/entity/Q220083",
    "label": "北京动物园",
-   "description": "中國北京的動物園",
+   "description": "中国北京的动物园",
    "lon": 116.333333333,
    "lat": 39.938611111,
    "sitelinks": 30,
    "zhwiki_title": "北京动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -6122,16 +6122,16 @@
   {
    "qid": "Q220207",
    "wd_url": "http://www.wikidata.org/entity/Q220207",
-   "label": "香港動植物公園",
-   "description": "香港動物與植物的公園",
+   "label": "香港动植物公园",
+   "description": "香港动物与植物的公园",
    "lon": 114.156388888,
    "lat": 22.277777777,
    "sitelinks": 10,
-   "zhwiki_title": "香港動植物公園",
+   "zhwiki_title": "香港动植物公园",
    "types": [
-    "植物園",
-    "城市公園",
-    "動物園"
+    "植物园",
+    "城市公园",
+    "动物园"
    ],
    "types_en": [
     "botanical garden",
@@ -6139,10 +6139,10 @@
     "zoo"
    ],
    "admins": [
-    "中西區"
+    "中西区"
    ],
    "ancestors": [
-    "中西區",
+    "中西区",
     "中华人民共和国",
     "香港"
    ],
@@ -6155,7 +6155,7 @@
    "qid": "Q232771",
    "wd_url": "http://www.wikidata.org/entity/Q232771",
    "label": "少林寺",
-   "description": "中國佛教名寺，位於河南省登封市嵩山",
+   "description": "中国佛教名寺，位于河南省登封市嵩山",
    "lon": 112.93569,
    "lat": 34.50709,
    "sitelinks": 61,
@@ -6188,12 +6188,12 @@
   {
    "qid": "Q259336",
    "wd_url": "http://www.wikidata.org/entity/Q259336",
-   "label": "炳靈寺石窟",
+   "label": "炳灵寺石窟",
    "description": "甘肃省临夏回族自治州永靖县王台镇的石窟",
    "lon": 103.044378,
    "lat": 35.80551,
    "sitelinks": 23,
-   "zhwiki_title": "炳靈寺石窟",
+   "zhwiki_title": "炳灵寺石窟",
    "types": [
     "岩石浮雕",
     "考古遗址",
@@ -6225,16 +6225,16 @@
   {
    "qid": "Q223207",
    "wd_url": "http://www.wikidata.org/entity/Q223207",
-   "label": "東方明珠廣播電視塔",
-   "description": "位於上海陸家嘴的廣播電視塔",
+   "label": "东方明珠广播电视塔",
+   "description": "位于上海陆家嘴的广播电视塔",
    "lon": 121.494716666,
    "lat": 31.241669444,
    "sitelinks": 52,
    "zhwiki_title": "东方明珠广播电视塔",
    "types": [
-    "摩天大樓",
+    "摩天大楼",
     "电视塔",
-    "觀光塔",
+    "观光塔",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -6256,12 +6256,12 @@
   {
    "qid": "Q308805",
    "wd_url": "http://www.wikidata.org/entity/Q308805",
-   "label": "雲岡石窟",
-   "description": "山西大同的佛教寺廟石窟",
+   "label": "云冈石窟",
+   "description": "山西大同的佛教寺庙石窟",
    "lon": 113.122222222,
    "lat": 40.109722222,
    "sitelinks": 51,
-   "zhwiki_title": "雲岡石窟",
+   "zhwiki_title": "云冈石窟",
    "types": [
     "国家5A级旅游景区",
     "石洞"
@@ -6316,7 +6316,7 @@
    "sitelinks": 9,
    "zhwiki_title": "本溪水洞",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -6382,10 +6382,10 @@
     "Chinese AAAAA-rated tourist attraction"
    ],
    "admins": [
-    "安陽市"
+    "安阳市"
    ],
    "ancestors": [
-    "安陽市",
+    "安阳市",
     "河南省",
     "中华人民共和国"
    ],
@@ -6398,7 +6398,7 @@
    "qid": "Q273834",
    "wd_url": "http://www.wikidata.org/entity/Q273834",
    "label": "龙门石窟",
-   "description": "中国洛陽的佛教遗迹",
+   "description": "中国洛阳的佛教遗迹",
    "lon": 112.469722222,
    "lat": 34.555555555,
    "sitelinks": 52,
@@ -6416,7 +6416,7 @@
    ],
    "ancestors": [
     "洛龙区",
-    "洛陽市",
+    "洛阳市",
     "中华人民共和国",
     "河南省"
    ],
@@ -6493,7 +6493,7 @@
    "qid": "Q502371",
    "wd_url": "http://www.wikidata.org/entity/Q502371",
    "label": "西湖",
-   "description": "中國浙江省杭州湖泊",
+   "description": "中国浙江省杭州湖泊",
    "lon": 120.140833333,
    "lat": 30.2375,
    "sitelinks": 59,
@@ -6522,12 +6522,12 @@
   {
    "qid": "Q512139",
    "wd_url": "http://www.wikidata.org/entity/Q512139",
-   "label": "长白山脈",
+   "label": "长白山脉",
    "description": "位于中国吉林省东南部的山脉",
    "lon": 128.067,
    "lat": 41.733,
    "sitelinks": 40,
-   "zhwiki_title": "長白山脈",
+   "zhwiki_title": "长白山脉",
    "types": [
     "山脉",
     "国家5A级旅游景区"
@@ -6544,12 +6544,12 @@
   {
    "qid": "Q549739",
    "wd_url": "http://www.wikidata.org/entity/Q549739",
-   "label": "灰熊山極速礦車",
+   "label": "灰熊山极速矿车",
    "description": "Roller coaster at Hong Kong Disneyland",
    "lon": 114.042528,
    "lat": 22.31019,
    "sitelinks": 8,
-   "zhwiki_title": "灰熊山極速礦車",
+   "zhwiki_title": "灰熊山极速矿车",
    "types": [],
    "types_en": [
     "steel roller coaster"
@@ -6574,7 +6574,7 @@
    "sitelinks": 5,
    "zhwiki_title": "南京海底世界",
    "types": [
-    "水族館"
+    "水族馆"
    ],
    "types_en": [
     "public aquarium"
@@ -6589,14 +6589,14 @@
   {
    "qid": "Q594513",
    "wd_url": "http://www.wikidata.org/entity/Q594513",
-   "label": "北京朝天輪",
+   "label": "北京朝天轮",
    "description": "Ferris wheel in Beijing, China",
    "lon": 116.479722222,
    "lat": 39.949444444,
    "sitelinks": 7,
-   "zhwiki_title": "北京朝天輪",
+   "zhwiki_title": "北京朝天轮",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -6934,25 +6934,25 @@
   {
    "qid": "Q7966981",
    "wd_url": "http://www.wikidata.org/entity/Q7966981",
-   "label": "灣仔歷史文物徑",
-   "description": "香港文物徑",
+   "label": "湾仔历史文物径",
+   "description": "香港文物径",
    "lon": 114.177,
    "lat": 22.2775,
    "sitelinks": 4,
-   "zhwiki_title": "灣仔歷史文物徑",
+   "zhwiki_title": "湾仔历史文物径",
    "types": [
-    "遺產路徑"
+    "遗产路径"
    ],
    "types_en": [
     "heritage trail"
    ],
    "admins": [
-    "灣仔區"
+    "湾仔区"
    ],
    "ancestors": [
     "中华人民共和国",
     "香港",
-    "灣仔區"
+    "湾仔区"
    ],
    "provinces": [],
    "websites": []
@@ -7014,7 +7014,7 @@
    "sitelinks": 7,
    "zhwiki_title": "中国科学院西双版纳热带植物园",
    "types": [
-    "植物園",
+    "植物园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -7060,7 +7060,7 @@
    ],
    "ancestors": [
     "南岳区",
-    "衡陽市",
+    "衡阳市",
     "中华人民共和国",
     "湖南省"
    ],
@@ -7101,13 +7101,13 @@
    "qid": "Q716232",
    "wd_url": "http://www.wikidata.org/entity/Q716232",
    "label": "普陀山",
-   "description": "浙江舟山群島的島嶼",
+   "description": "浙江舟山群岛的岛屿",
    "lon": 122.385,
    "lat": 30.009722222,
    "sitelinks": 30,
    "zhwiki_title": "普陀山",
    "types": [
-    "島嶼",
+    "岛屿",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -7145,10 +7145,10 @@
     "Chinese AAAAA-rated tourist attraction"
    ],
    "admins": [
-    "寧安市"
+    "宁安市"
    ],
    "ancestors": [
-    "寧安市",
+    "宁安市",
     "牡丹江市",
     "中华人民共和国",
     "黑龙江省"
@@ -7168,7 +7168,7 @@
    "sitelinks": 13,
    "zhwiki_title": "崇圣寺三塔",
    "types": [
-    "三者並稱",
+    "三者并称",
     "塔",
     "国家5A级旅游景区",
     "文物保护单位"
@@ -7199,25 +7199,25 @@
   {
    "qid": "Q605959",
    "wd_url": "http://www.wikidata.org/entity/Q605959",
-   "label": "香港迪士尼樂園",
-   "description": "香港主題公園、香港迪士尼樂園度假區的主要部份",
+   "label": "香港迪士尼乐园",
+   "description": "香港主题公园、香港迪士尼乐园度假区的主要部份",
    "lon": 114.043333333,
    "lat": 22.313333333,
    "sitelinks": 34,
-   "zhwiki_title": "香港迪士尼樂園",
+   "zhwiki_title": "香港迪士尼乐园",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
    ],
    "admins": [
-    "荃灣區",
-    "離島區"
+    "荃湾区",
+    "离岛区"
    ],
    "ancestors": [
-    "離島區",
-    "荃灣區",
+    "离岛区",
+    "荃湾区",
     "中华人民共和国",
     "香港"
    ],
@@ -7235,7 +7235,7 @@
    "qid": "Q611206",
    "wd_url": "http://www.wikidata.org/entity/Q611206",
    "label": "博斯腾湖",
-   "description": "中国新疆博湖縣的湖泊",
+   "description": "中国新疆博湖县的湖泊",
    "lon": 87.0,
    "lat": 42.0,
    "sitelinks": 42,
@@ -7261,12 +7261,12 @@
   {
    "qid": "Q15910068",
    "wd_url": "http://www.wikidata.org/entity/Q15910068",
-   "label": "芒碭山",
+   "label": "芒砀山",
    "description": "中国河南山峰",
    "lon": 116.4967,
    "lat": 34.1925,
    "sitelinks": 5,
-   "zhwiki_title": "芒碭山",
+   "zhwiki_title": "芒砀山",
    "types": [
     "国家5A级旅游景区"
    ],
@@ -7346,7 +7346,7 @@
    "sitelinks": 4,
    "zhwiki_title": "世界之窗 (长沙)",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -7467,7 +7467,7 @@
    "sitelinks": 1,
    "zhwiki_title": "北京八达岭野生动物世界",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -7487,7 +7487,7 @@
   {
    "qid": "Q15943627",
    "wd_url": "http://www.wikidata.org/entity/Q15943627",
-   "label": "采石磯",
+   "label": "采石矶",
    "description": "安徽省地名",
    "lon": 118.44,
    "lat": 31.7,
@@ -7525,9 +7525,9 @@
    "zhwiki_title": "长隆海洋王国",
    "types": [
     "动物主题公园",
-    "海洋哺乳類動物公園",
-    "水族館",
-    "主題公園"
+    "海洋哺乳类动物公园",
+    "水族馆",
+    "主题公园"
    ],
    "types_en": [
     "animal theme park",
@@ -7536,12 +7536,12 @@
     "theme park"
    ],
    "admins": [
-    "橫琴島"
+    "横琴岛"
    ],
    "ancestors": [
     "广东省",
     "珠海市",
-    "橫琴島",
+    "横琴岛",
     "横琴粤澳深度合作区",
     "中华人民共和国"
    ],
@@ -7594,7 +7594,7 @@
    "sitelinks": 5,
    "zhwiki_title": "云龙湖",
    "types": [
-    "城市公園",
+    "城市公园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -7616,7 +7616,7 @@
    "sitelinks": 1,
    "zhwiki_title": "西峡恐龙遗址园",
    "types": [
-    "城市公園",
+    "城市公园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -7711,7 +7711,7 @@
    "sitelinks": 2,
    "zhwiki_title": "蝴蝶泉",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -7740,7 +7740,7 @@
    "sitelinks": 2,
    "zhwiki_title": "衍香楼",
    "types": [
-    "文化遺產",
+    "文化遗产",
     "土楼"
    ],
    "types_en": [
@@ -7801,7 +7801,7 @@
    "sitelinks": 3,
    "zhwiki_title": "冯小刚电影公社",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -7877,7 +7877,7 @@
    "ancestors": [
     "栾川县",
     "河南省",
-    "洛陽市",
+    "洛阳市",
     "中华人民共和国"
    ],
    "provinces": [
@@ -7957,7 +7957,7 @@
    "sitelinks": 4,
    "zhwiki_title": "沈阳植物园",
    "types": [
-    "植物園",
+    "植物园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -7989,7 +7989,7 @@
    "sitelinks": 6,
    "zhwiki_title": "五公祠",
    "types": [
-    "紀念建築",
+    "纪念建筑",
     "风景点",
     "文物保护单位"
    ],
@@ -8198,7 +8198,7 @@
    "qid": "Q838905",
    "wd_url": "http://www.wikidata.org/entity/Q838905",
    "label": "西樵山",
-   "description": "廣東佛山南海的山",
+   "description": "广东佛山南海的山",
    "lon": 112.97277778,
    "lat": 22.92722222,
    "sitelinks": 14,
@@ -8228,7 +8228,7 @@
    "qid": "Q839287",
    "wd_url": "http://www.wikidata.org/entity/Q839287",
    "label": "南四湖",
-   "description": "山東省湖泊",
+   "description": "山东省湖泊",
    "lon": 117.2,
    "lat": 34.6,
    "sitelinks": 10,
@@ -8243,15 +8243,15 @@
    ],
    "admins": [
     "济宁市",
-    "山東省"
+    "山东省"
    ],
    "ancestors": [
-    "山東省",
+    "山东省",
     "济宁市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -8265,7 +8265,7 @@
    "sitelinks": 10,
    "zhwiki_title": "刘公岛",
    "types": [
-    "島嶼",
+    "岛屿",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -8279,10 +8279,10 @@
     "环翠区",
     "威海市",
     "中华人民共和国",
-    "山東省"
+    "山东省"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -8304,10 +8304,10 @@
     "Chinese AAAAA-rated tourist attraction"
    ],
    "admins": [
-    "鎮江市"
+    "镇江市"
    ],
    "ancestors": [
-    "鎮江市",
+    "镇江市",
     "江苏省",
     "中华人民共和国"
    ],
@@ -8378,7 +8378,7 @@
    "sitelinks": 16,
    "zhwiki_title": "上海科技馆",
    "types": [
-    "博物館",
+    "博物馆",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -8420,7 +8420,7 @@
     "乾县"
    ],
    "ancestors": [
-    "咸陽市",
+    "咸阳市",
     "中华人民共和国",
     "陕西省",
     "乾县"
@@ -8458,13 +8458,13 @@
    "qid": "Q2470528",
    "wd_url": "http://www.wikidata.org/entity/Q2470528",
    "label": "千岛湖",
-   "description": "浙江水庫",
+   "description": "浙江水库",
    "lon": 118.99,
    "lat": 29.609166666,
    "sitelinks": 23,
    "zhwiki_title": "千岛湖",
    "types": [
-    "水庫",
+    "水库",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -8504,29 +8504,29 @@
    ],
    "admins": [
     "临沂市",
-    "山東省"
+    "山东省"
    ],
    "ancestors": [
-    "山東省",
+    "山东省",
     "临沂市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
   {
    "qid": "Q2611856",
    "wd_url": "http://www.wikidata.org/entity/Q2611856",
-   "label": "瘋帽子旋轉杯",
+   "label": "疯帽子旋转杯",
    "description": "attraction at Disney theme parks",
    "lon": -117.918,
    "lat": 33.8135,
    "sitelinks": 6,
-   "zhwiki_title": "瘋帽子旋轉杯",
+   "zhwiki_title": "疯帽子旋转杯",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -8545,7 +8545,7 @@
    "qid": "Q2665615",
    "wd_url": "http://www.wikidata.org/entity/Q2665615",
    "label": "白洋淀",
-   "description": "中國河北省雄安新區的淡水湖",
+   "description": "中国河北省雄安新区的淡水湖",
    "lon": 116.0,
    "lat": 38.85,
    "sitelinks": 15,
@@ -8582,7 +8582,7 @@
    "sitelinks": 16,
    "zhwiki_title": "恭王府",
    "types": [
-    "宮殿",
+    "宫殿",
     "建筑群",
     "国家5A级旅游景区"
    ],
@@ -8636,24 +8636,24 @@
   {
    "qid": "Q3274095",
    "wd_url": "http://www.wikidata.org/entity/Q3274095",
-   "label": "澳門漁人碼頭",
+   "label": "澳门渔人码头",
    "description": "Theme park in Macau",
    "lon": 113.55660833,
    "lat": 22.19145278,
    "sitelinks": 8,
-   "zhwiki_title": "澳門漁人碼頭",
+   "zhwiki_title": "澳门渔人码头",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
    ],
    "admins": [
-    "澳門"
+    "澳门"
    ],
    "ancestors": [
     "中华人民共和国",
-    "澳門"
+    "澳门"
    ],
    "provinces": [],
    "websites": [
@@ -8670,7 +8670,7 @@
    "sitelinks": 14,
    "zhwiki_title": "成吉思汗陵",
    "types": [
-    "慰靈碑",
+    "慰灵碑",
     "陵墓",
     "国家5A级旅游景区"
    ],
@@ -8757,7 +8757,7 @@
    "qid": "Q3322129",
    "wd_url": "http://www.wikidata.org/entity/Q3322129",
    "label": "太姥山",
-   "description": "福建著名山岳、閩越古神太姥娘娘道場",
+   "description": "福建著名山岳、闽越古神太姥娘娘道场",
    "lon": 120.182,
    "lat": 27.1244,
    "sitelinks": 9,
@@ -8944,8 +8944,8 @@
    "sitelinks": 25,
    "zhwiki_title": "奥林匹克公园 (北京)",
    "types": [
-    "城市公園",
-    "近鄰社區",
+    "城市公园",
+    "近邻社区",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -9108,7 +9108,7 @@
    "zhwiki_title": "神仙居",
    "types": [
     "国家5A级旅游景区",
-    "公園"
+    "公园"
    ],
    "types_en": [
     "Chinese AAAAA-rated tourist attraction",
@@ -9174,7 +9174,7 @@
     "龙亭区"
    ],
    "ancestors": [
-    "開封市",
+    "开封市",
     "中华人民共和国",
     "龙亭区",
     "河南省"
@@ -9209,7 +9209,7 @@
     "越城区",
     "中华人民共和国",
     "浙江省",
-    "紹興市"
+    "绍兴市"
    ],
    "provinces": [
     "浙江省"
@@ -9220,13 +9220,13 @@
    "qid": "Q14594862",
    "wd_url": "http://www.wikidata.org/entity/Q14594862",
    "label": "青岛水族馆",
-   "description": "建築",
+   "description": "建筑",
    "lon": 120.33597,
    "lat": 36.05686,
    "sitelinks": 4,
    "zhwiki_title": "青岛水族馆",
    "types": [
-    "水族館"
+    "水族馆"
    ],
    "types_en": [
     "public aquarium"
@@ -9237,10 +9237,10 @@
    "ancestors": [
     "青岛市",
     "中华人民共和国",
-    "山東省"
+    "山东省"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": [
     "http://www.qdunderwaterworld.com/"
@@ -9296,14 +9296,14 @@
   {
    "qid": "Q15058263",
    "wd_url": "http://www.wikidata.org/entity/Q15058263",
-   "label": "鐵甲奇俠總部",
+   "label": "铁甲奇侠总部",
    "description": "attraction at Hong Kong Disneyland",
    "lon": 114.0425921,
    "lat": 22.3143717,
    "sitelinks": 5,
-   "zhwiki_title": "鐵甲奇俠飛行之旅",
+   "zhwiki_title": "铁甲奇侠飞行之旅",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -9354,14 +9354,14 @@
    "qid": "Q877445",
    "wd_url": "http://www.wikidata.org/entity/Q877445",
    "label": "扎什伦布寺",
-   "description": "日喀則市的寺廟",
+   "description": "日喀则市的寺庙",
    "lon": 88.870511,
    "lat": 29.26706,
    "sitelinks": 27,
    "zhwiki_title": "扎什伦布寺",
    "types": [
     "文物保护单位",
-    "藏傳佛教寺院",
+    "藏传佛教寺院",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -9391,9 +9391,9 @@
    "sitelinks": 35,
    "zhwiki_title": "圆明园",
    "types": [
-    "廢墟",
+    "废墟",
     "保护区",
-    "中國園林",
+    "中国园林",
     "宫殿建筑群",
     "国家5A级旅游景区"
    ],
@@ -9440,7 +9440,7 @@
    ],
    "ancestors": [
     "天涯区",
-    "三亞市",
+    "三亚市",
     "中华人民共和国",
     "海南省"
    ],
@@ -9457,9 +9457,9 @@
    "lon": 121.657,
    "lat": 31.144,
    "sitelinks": 23,
-   "zhwiki_title": "上海迪士尼樂園",
+   "zhwiki_title": "上海迪士尼乐园",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -9520,7 +9520,7 @@
    "zhwiki_title": "满铁图书馆旧址",
    "types": [
     "文物保护单位",
-    "圖書館",
+    "图书馆",
     "地标建筑"
    ],
    "types_en": [
@@ -9583,14 +9583,14 @@
    "qid": "Q2735583",
    "wd_url": "http://www.wikidata.org/entity/Q2735583",
    "label": "石林风景名胜区",
-   "description": "位於中國雲南省石林彝族自治縣",
+   "description": "位于中国云南省石林彝族自治县",
    "lon": 103.325,
    "lat": 24.8178,
    "sitelinks": 29,
    "zhwiki_title": "石林风景名胜区",
    "types": [
     "保护区",
-    "世界地質公園網絡",
+    "世界地质公园网络",
     "地质公园",
     "国家5A级旅游景区"
    ],
@@ -9617,26 +9617,26 @@
   {
    "qid": "Q2775778",
    "wd_url": "http://www.wikidata.org/entity/Q2775778",
-   "label": "翱翔·飛越地平線",
+   "label": "翱翔·飞越地平线",
    "description": "flight motion simulator attraction at Disney parks",
    "lon": -117.92,
    "lat": 33.8083,
    "sitelinks": 9,
    "zhwiki_title": "翱翔 (迪士尼)",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
    ],
    "admins": [
-    "阿納海姆"
+    "阿纳海姆"
    ],
    "ancestors": [
-    "美國",
-    "阿納海姆",
+    "美国",
+    "阿纳海姆",
     "加利福尼亚州",
-    "橙縣"
+    "橙县"
    ],
    "provinces": [],
    "websites": []
@@ -9651,7 +9651,7 @@
    "sitelinks": 6,
    "zhwiki_title": "上海海洋水族馆",
    "types": [
-    "水族館"
+    "水族馆"
    ],
    "types_en": [
     "public aquarium"
@@ -9704,7 +9704,7 @@
    "sitelinks": 5,
    "zhwiki_title": "中华恐龙园",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -9826,7 +9826,7 @@
    "sitelinks": 3,
    "zhwiki_title": "延安革命纪念馆",
    "types": [
-    "博物館",
+    "博物馆",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -9886,7 +9886,7 @@
    "sitelinks": 1,
    "zhwiki_title": "深圳乐高乐园",
    "types": [
-    "樂高樂園"
+    "乐高乐园"
    ],
    "types_en": [],
    "admins": [
@@ -9953,7 +9953,7 @@
    "sitelinks": 2,
    "zhwiki_title": "天津市泰达航母主题公园",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -9975,14 +9975,14 @@
    "qid": "Q137382946",
    "wd_url": "http://www.wikidata.org/entity/Q137382946",
    "label": "海花岛童世界海洋乐园",
-   "description": "海南主題公園",
+   "description": "海南主题公园",
    "lon": 109.17737,
    "lat": 19.66504,
    "sitelinks": 1,
    "zhwiki_title": "海花岛童世界海洋乐园",
    "types": [
     "游乐园",
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "amusement park",
@@ -10010,7 +10010,7 @@
    "sitelinks": 1,
    "zhwiki_title": "昆明动物园",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -10048,12 +10048,12 @@
    ],
    "ancestors": [
     "青州市",
-    "山東省",
+    "山东省",
     "潍坊市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -10128,8 +10128,8 @@
    "sitelinks": 14,
    "zhwiki_title": "上海动物园",
    "types": [
-    "動物園",
-    "城市公園"
+    "动物园",
+    "城市公园"
    ],
    "types_en": [
     "zoo",
@@ -10155,9 +10155,9 @@
    "sitelinks": 7,
    "zhwiki_title": "瘦西湖",
    "types": [
-    "護城河",
+    "护城河",
     "湖泊",
-    "公園",
+    "公园",
     "历史街区",
     "国家5A级旅游景区"
    ],
@@ -10187,14 +10187,14 @@
   {
    "qid": "Q3261080",
    "wd_url": "http://www.wikidata.org/entity/Q3261080",
-   "label": "迷離大宅",
+   "label": "迷离大宅",
    "description": "Hong Kong Disneyland attraction",
    "lon": 114.041175,
    "lat": 22.309758,
    "sitelinks": 7,
-   "zhwiki_title": "迷離大宅",
+   "zhwiki_title": "迷离大宅",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -10237,7 +10237,7 @@
    "qid": "Q3127204",
    "wd_url": "http://www.wikidata.org/entity/Q3127204",
    "label": "深圳欢乐谷",
-   "description": "主題公園",
+   "description": "主题公园",
    "lon": 113.973949,
    "lat": 22.541574,
    "sitelinks": 7,
@@ -10333,7 +10333,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -10354,14 +10354,14 @@
   {
    "qid": "Q964565",
    "wd_url": "http://www.wikidata.org/entity/Q964565",
-   "label": "小飛象 (遊樂設施)",
+   "label": "小飞象 (游乐设施)",
    "description": "aerial carousel-style ride located in Fantasyland",
    "lon": -117.919,
    "lat": 33.8137,
    "sitelinks": 6,
    "zhwiki_title": "",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -10404,7 +10404,7 @@
    "sitelinks": 4,
    "zhwiki_title": "",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride",
@@ -10425,7 +10425,7 @@
    "sitelinks": 3,
    "zhwiki_title": "",
    "types": [
-    "雲霄飛車"
+    "云霄飞车"
    ],
    "types_en": [
     "roller coaster"
@@ -10445,7 +10445,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -10466,7 +10466,7 @@
   {
    "qid": "Q1569572",
    "wd_url": "http://www.wikidata.org/entity/Q1569572",
-   "label": "動感快車",
+   "label": "动感快车",
    "description": "floorless roller coaster in Hong Kong",
    "lon": 114.172,
    "lat": 22.2357,
@@ -10496,7 +10496,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "雲霄飛車"
+    "云霄飞车"
    ],
    "types_en": [
     "roller coaster"
@@ -10603,14 +10603,14 @@
   {
    "qid": "Q2776790",
    "wd_url": "http://www.wikidata.org/entity/Q2776790",
-   "label": "天文軌道飛行器",
+   "label": "天文轨道飞行器",
    "description": "attraction at Disney theme parks",
    "lon": -117.9183,
    "lat": 33.8121,
    "sitelinks": 7,
    "zhwiki_title": "",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -10628,14 +10628,14 @@
   {
    "qid": "Q2785728",
    "wd_url": "http://www.wikidata.org/entity/Q2785728",
-   "label": "小熊維尼歷險之旅",
+   "label": "小熊维尼历险之旅",
    "description": "dark ride at Disney theme parks themed after Disney's Winnie the Pooh",
    "lon": -81.5804,
    "lat": 28.4201,
    "sitelinks": 6,
    "zhwiki_title": "",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -10708,7 +10708,7 @@
   {
    "qid": "Q3127198",
    "wd_url": "http://www.wikidata.org/entity/Q3127198",
-   "label": "歡樂谷（成都）",
+   "label": "欢乐谷（成都）",
    "description": "theme park in Jinniu, Chengdu, Sichuan, China",
    "lon": 104.032824,
    "lat": 30.723521,
@@ -10737,7 +10737,7 @@
    "sitelinks": 6,
    "zhwiki_title": "",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -10821,7 +10821,7 @@
    "sitelinks": 3,
    "zhwiki_title": "",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "溶洞"
    ],
    "types_en": [
@@ -10854,7 +10854,7 @@
    "ancestors": [
     "金州区",
     "中华人民共和国",
-    "大連市",
+    "大连市",
     "辽宁省"
    ],
    "provinces": [
@@ -10867,27 +10867,27 @@
   {
    "qid": "Q7675839",
    "wd_url": "http://www.wikidata.org/entity/Q7675839",
-   "label": "大潭水務文物徑",
+   "label": "大潭水务文物径",
    "description": "heritage trail in Hong Kong",
    "lon": 114.223,
    "lat": 22.2393,
    "sitelinks": 3,
    "zhwiki_title": "",
    "types": [
-    "遺產路徑"
+    "遗产路径"
    ],
    "types_en": [
     "heritage trail"
    ],
    "admins": [
-    "南區",
+    "南区",
     "香港",
-    "東區"
+    "东区"
    ],
    "ancestors": [
     "中华人民共和国",
-    "南區",
-    "東區",
+    "南区",
+    "东区",
     "香港"
    ],
    "provinces": [],
@@ -10903,7 +10903,7 @@
    "sitelinks": 5,
    "zhwiki_title": "",
    "types": [
-    "島嶼",
+    "岛屿",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -10932,7 +10932,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -10960,7 +10960,7 @@
    "zhwiki_title": "中原福塔",
    "types": [
     "电视塔",
-    "觀光塔"
+    "观光塔"
    ],
    "types_en": [
     "television tower",
@@ -11029,7 +11029,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -11084,7 +11084,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "水上遊樂園"
+    "水上游乐园"
    ],
    "types_en": [
     "water park"
@@ -11104,7 +11104,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "觀光洞穴",
+    "观光洞穴",
     "溶洞"
    ],
    "types_en": [
@@ -11177,16 +11177,16 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "觀光塔"
+    "观光塔"
    ],
    "types_en": [
     "observation tower"
    ],
    "admins": [
-    "大連市"
+    "大连市"
    ],
    "ancestors": [
-    "大連市",
+    "大连市",
     "中华人民共和国",
     "辽宁省"
    ],
@@ -11205,7 +11205,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -11261,7 +11261,7 @@
    "sitelinks": 4,
    "zhwiki_title": "",
    "types": [
-    "觀光洞穴"
+    "观光洞穴"
    ],
    "types_en": [
     "show cave"
@@ -11324,7 +11324,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "水上遊樂園"
+    "水上游乐园"
    ],
    "types_en": [
     "water park"
@@ -11376,7 +11376,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "雲霄飛車"
+    "云霄飞车"
    ],
    "types_en": [
     "roller coaster"
@@ -11536,7 +11536,7 @@
    "zhwiki_title": "",
    "types": [
     "游乐园",
-    "水上遊樂園"
+    "水上游乐园"
    ],
    "types_en": [
     "amusement park",
@@ -11568,7 +11568,7 @@
    "sitelinks": 3,
    "zhwiki_title": "",
    "types": [
-    "公園",
+    "公园",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -11594,15 +11594,15 @@
    "qid": "Q10881671",
    "wd_url": "http://www.wikidata.org/entity/Q10881671",
    "label": "五大连池世界地质公园",
-   "description": "黑龍江省黑河市的地質公園",
+   "description": "黑龙江省黑河市的地质公园",
    "lon": 126.222,
    "lat": 48.6667,
    "sitelinks": 3,
    "zhwiki_title": "",
    "types": [
-    "城市公園",
+    "城市公园",
     "保护区",
-    "世界地質公園網絡",
+    "世界地质公园网络",
     "国家5A级旅游景区"
    ],
    "types_en": [
@@ -11626,14 +11626,14 @@
   {
    "qid": "Q10968241",
    "wd_url": "http://www.wikidata.org/entity/Q10968241",
-   "label": "挪亞方舟博覽館",
+   "label": "挪亚方舟博览馆",
    "description": "Tourist attraction in Hong Kong",
    "lon": 114.06155556,
    "lat": 22.34819444,
    "sitelinks": 5,
    "zhwiki_title": "",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "leisure park",
@@ -11737,7 +11737,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "摩天輪"
+    "摩天轮"
    ],
    "types_en": [
     "Ferris wheel"
@@ -11805,7 +11805,7 @@
    "zhwiki_title": "",
    "types": [
     "游乐园",
-    "水上遊樂園"
+    "水上游乐园"
    ],
    "types_en": [
     "amusement park",
@@ -11903,7 +11903,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "文化遺產",
+    "文化遗产",
     "土楼"
    ],
    "types_en": [
@@ -12080,12 +12080,12 @@
    ],
    "ancestors": [
     "奎文区",
-    "山東省",
+    "山东省",
     "潍坊市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -12099,7 +12099,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "水族館"
+    "水族馆"
    ],
    "types_en": [
     "public aquarium"
@@ -12185,7 +12185,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "水上遊樂園"
+    "水上游乐园"
    ],
    "types_en": [
     "water park"
@@ -12205,7 +12205,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -12233,10 +12233,10 @@
     "resort"
    ],
    "admins": [
-    "大埔區"
+    "大埔区"
    ],
    "ancestors": [
-    "大埔區",
+    "大埔区",
     "中华人民共和国",
     "香港"
    ],
@@ -12253,7 +12253,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "家庭娛樂中心"
+    "家庭娱乐中心"
    ],
    "types_en": [
     "family entertainment center"
@@ -12309,7 +12309,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "公園",
+    "公园",
     "风景点"
    ],
    "types_en": [
@@ -12331,7 +12331,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -12342,10 +12342,10 @@
    "ancestors": [
     "临沂市",
     "中华人民共和国",
-    "山東省"
+    "山东省"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": [
     "http://lydzwy.cn"
@@ -12463,7 +12463,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "雲霄飛車"
+    "云霄飞车"
    ],
    "types_en": [
     "roller coaster"
@@ -12483,16 +12483,16 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "觀光塔"
+    "观光塔"
    ],
    "types_en": [
     "observation tower"
    ],
    "admins": [
-    "大埔區"
+    "大埔区"
    ],
    "ancestors": [
-    "大埔區",
+    "大埔区",
     "中华人民共和国",
     "香港"
    ],
@@ -12509,16 +12509,16 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "觀景台"
+    "观景台"
    ],
    "types_en": [
     "observation deck"
    ],
    "admins": [
-    "葵青區"
+    "葵青区"
    ],
    "ancestors": [
-    "葵青區",
+    "葵青区",
     "中华人民共和国",
     "香港"
    ],
@@ -12586,7 +12586,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "水族館"
+    "水族馆"
    ],
    "types_en": [
     "public aquarium"
@@ -12641,7 +12641,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "觀光塔"
+    "观光塔"
    ],
    "types_en": [
     "observation tower"
@@ -12661,7 +12661,7 @@
    "sitelinks": 2,
    "zhwiki_title": "",
    "types": [
-    "機動遊戲"
+    "机动游戏"
    ],
    "types_en": [
     "amusement ride"
@@ -12686,9 +12686,9 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "海洋哺乳類動物公園",
-    "水族館",
-    "主題公園"
+    "海洋哺乳类动物公园",
+    "水族馆",
+    "主题公园"
    ],
    "types_en": [
     "marine mammal park",
@@ -12696,10 +12696,10 @@
     "theme park"
    ],
    "admins": [
-    "橫琴島"
+    "横琴岛"
    ],
    "ancestors": [
-    "橫琴島",
+    "横琴岛",
     "横琴粤澳深度合作区",
     "中华人民共和国",
     "广东省",
@@ -12726,11 +12726,11 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "沙田區"
+    "沙田区"
    ],
    "ancestors": [
     "香港",
-    "沙田區",
+    "沙田区",
     "中华人民共和国"
    ],
    "provinces": [],
@@ -12752,10 +12752,10 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "屯門區"
+    "屯门区"
    ],
    "ancestors": [
-    "屯門區",
+    "屯门区",
     "中华人民共和国",
     "香港"
    ],
@@ -12772,7 +12772,7 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "觀景台"
+    "观景台"
    ],
    "types_en": [
     "observation deck"
@@ -12803,10 +12803,10 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "觀塘區"
+    "观塘区"
    ],
    "ancestors": [
-    "觀塘區",
+    "观塘区",
     "中华人民共和国",
     "香港"
    ],
@@ -12829,11 +12829,11 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "沙田區"
+    "沙田区"
    ],
    "ancestors": [
     "香港",
-    "沙田區",
+    "沙田区",
     "中华人民共和国"
    ],
    "provinces": [],
@@ -12849,7 +12849,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -12876,7 +12876,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -12962,16 +12962,16 @@
    "admins": [
     "龙口市",
     "烟台市",
-    "山東省"
+    "山东省"
    ],
    "ancestors": [
-    "山東省",
+    "山东省",
     "烟台市",
     "中华人民共和国",
     "龙口市"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -12992,17 +12992,17 @@
    ],
    "admins": [
     "临沂市",
-    "山東省",
+    "山东省",
     "沂水县"
    ],
    "ancestors": [
     "沂水县",
     "中华人民共和国",
-    "山東省",
+    "山东省",
     "临沂市"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -13044,16 +13044,16 @@
    "sitelinks": 1,
    "zhwiki_title": "",
    "types": [
-    "觀景台"
+    "观景台"
    ],
    "types_en": [
     "observation deck"
    ],
    "admins": [
-    "東區"
+    "东区"
    ],
    "ancestors": [
-    "東區",
+    "东区",
     "中华人民共和国",
     "香港"
    ],
@@ -13076,11 +13076,11 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "沙田區"
+    "沙田区"
    ],
    "ancestors": [
     "香港",
-    "沙田區",
+    "沙田区",
     "中华人民共和国"
    ],
    "provinces": [],
@@ -13130,10 +13130,10 @@
     "scenic viewpoint"
    ],
    "admins": [
-    "西貢區"
+    "西贡区"
    ],
    "ancestors": [
-    "西貢區",
+    "西贡区",
     "中华人民共和国",
     "香港"
    ],
@@ -13161,10 +13161,10 @@
    "ancestors": [
     "威海市",
     "中华人民共和国",
-    "山東省"
+    "山东省"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -13209,7 +13209,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "動物園"
+    "动物园"
    ],
    "types_en": [
     "zoo"
@@ -13231,17 +13231,17 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
    ],
    "admins": [
     "铁山区",
-    "黃石市"
+    "黄石市"
    ],
    "ancestors": [
-    "黃石市",
+    "黄石市",
     "铁山区",
     "中华人民共和国",
     "湖北省"
@@ -13267,10 +13267,10 @@
     "Chinese AAAA-rated tourist attractions"
    ],
    "admins": [
-    "臨清縣"
+    "临清县"
    ],
    "ancestors": [
-    "臨清縣",
+    "临清县",
     "濮州",
     "东昌府",
     "中华人民共和国",
@@ -13278,19 +13278,19 @@
     "安徽省",
     "元朝",
     "河南省",
-    "山東省",
+    "山东省",
     "明朝",
     "北宋",
-    "京東西路",
+    "京东西路",
     "山东承宣布政使司",
     "曹州府",
     "河南道",
-    "腹裏",
-    "山東省 (清朝)"
+    "腹里",
+    "山东省 (清朝)"
    ],
    "provinces": [
     "河南省",
-    "山東省",
+    "山东省",
     "江苏省",
     "安徽省"
    ],
@@ -13306,7 +13306,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "主題公園"
+    "主题公园"
    ],
    "types_en": [
     "theme park"
@@ -13335,7 +13335,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13347,11 +13347,11 @@
     "铜井镇",
     "沂南县",
     "中华人民共和国",
-    "山東省",
+    "山东省",
     "临沂市"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -13365,7 +13365,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13377,11 +13377,11 @@
     "铜井镇",
     "沂南县",
     "中华人民共和国",
-    "山東省",
+    "山东省",
     "临沂市"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -13395,7 +13395,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13407,11 +13407,11 @@
     "铜井镇",
     "沂南县",
     "中华人民共和国",
-    "山東省",
+    "山东省",
     "临沂市"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   },
@@ -13425,7 +13425,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13454,7 +13454,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13483,7 +13483,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13507,14 +13507,14 @@
   {
    "qid": "Q142274756",
    "wd_url": "http://www.wikidata.org/entity/Q142274756",
-   "label": "白雲古寨",
-   "description": "四川省都江堰市青城山後山的山間村落",
+   "label": "白云古寨",
+   "description": "四川省都江堰市青城山后山的山间村落",
    "lon": 103.482138888,
    "lat": 30.944694444,
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13543,7 +13543,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13572,7 +13572,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "旅遊景點"
+    "旅游景点"
    ],
    "types_en": [
     "tourist attraction"
@@ -13601,7 +13601,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "水上遊樂園"
+    "水上游乐园"
    ],
    "types_en": [
     "water park"
@@ -13630,7 +13630,7 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "水族館"
+    "水族馆"
    ],
    "types_en": [
     "public aquarium"
@@ -13659,22 +13659,22 @@
    "sitelinks": 0,
    "zhwiki_title": "",
    "types": [
-    "水族館"
+    "水族馆"
    ],
    "types_en": [
     "public aquarium"
    ],
    "admins": [
-    "嶗山區"
+    "崂山区"
    ],
    "ancestors": [
-    "嶗山區",
-    "山東省",
+    "崂山区",
+    "山东省",
     "青岛市",
     "中华人民共和国"
    ],
    "provinces": [
-    "山東省"
+    "山东省"
    ],
    "websites": []
   }

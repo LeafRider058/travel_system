@@ -46,7 +46,7 @@ _SPOT_IMG_LOCK = threading.Lock()
 
 
 def _detect_image_type(data: bytes) -> tuple[str, str] | None:
-    if not data or len(data) < 1024 or len(data) > 4 * 1024 * 1024:
+    if not data or len(data) < 4096 or len(data) > 4 * 1024 * 1024:
         return None
     if data.startswith(b"\xff\xd8\xff"):
         return ("image/jpeg", ".jpg")
@@ -74,23 +74,62 @@ def _download_valid_image(url: str, timeout: float = 4.5, referer: str = "") -> 
     return None
 
 
+def _is_scenic_baike_desc(desc: str) -> bool:
+    d = (desc or "").strip()
+    if not d:
+        return True
+    non_scenic = ("歌曲", "专辑", "电影", "电视剧", "小说", "漫画", "游戏", "演员", "歌手", "主持人", "作家", "球员", "品牌", "公司")
+    scenic = ("景", "旅游", "山", "湖", "河", "海", "岛", "园", "寺", "庙", "宫", "殿", "塔", "城", "馆",
+              "窟", "桥", "村", "镇", "街", "路", "广场", "遗址", "保护单位", "文化遗产", "瀑布", "峡谷",
+              "湿地", "森林", "草原", "沙漠", "温泉", "洞", "峰", "岭", "省", "市", "区", "县", "大学", "学院")
+    if any(w in d for w in scenic):
+        return True
+    if any(w in d for w in non_scenic):
+        return False
+    return True
+
+
 def fetch_spot_image_from_web(name: str, region: str = "") -> tuple[bytes, str, str] | None:
-    """按景点名从公开百科/图库拉取实景缩略图（仅返回标准 JPEG/PNG，确保桌面端与 Web 端通用）。"""
+    """按景点名从公开百科/图库拉取高相关度实景图（过滤非景点词条与过小图标，返回标准 JPEG/PNG）。"""
     clean_name = (name or "").strip()
+    clean_region = (region or "").strip()
     if not clean_name:
         return None
     hdr = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
     }
 
-    # 1) 百度百科开放摘要接口（精准匹配官方景点词条主图，转 640px 标准 JPEG）
-    try:
-        baike_url = (
-            "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi"
-            f"?scope=103&format=json&appid=379020&bk_key={quote(clean_name)}"
-        )
-        with urlopen(Request(baike_url, headers=hdr), timeout=3.5) as resp:
-            info = json.loads(resp.read(65536).decode("utf-8", errors="ignore"))
+    # 拆解括号消歧（如 "白云山 (洛阳)" / "欢乐谷（成都）"）
+    m = re.match(r"^(.+?)\s*[（(]([^）)]+)[）)]$", clean_name)
+    base_name = m.group(1).strip() if m else clean_name
+    paren_loc = m.group(2).strip() if m else ""
+    city_hint = paren_loc or (clean_region.split()[-1] if clean_region else "")
+
+    baike_candidates: list[str] = []
+    if paren_loc:
+        baike_candidates.append(f"{paren_loc}{base_name}")
+    baike_candidates.append(clean_name)
+    if base_name != clean_name:
+        baike_candidates.append(base_name)
+    if city_hint and city_hint not in base_name:
+        baike_candidates.append(f"{city_hint}{base_name}")
+
+    # 1) 百度百科开放摘要接口（精准匹配官方景点词条主图，校验词条描述与地区相关度）
+    seen_q: set[str] = set()
+    for q in baike_candidates:
+        if not q or q in seen_q:
+            continue
+        seen_q.add(q)
+        try:
+            baike_url = (
+                "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi"
+                f"?scope=103&format=json&appid=379020&bk_key={quote(q)}"
+            )
+            with urlopen(Request(baike_url, headers=hdr), timeout=3.5) as resp:
+                info = json.loads(resp.read(65536).decode("utf-8", errors="ignore"))
+            desc = str(info.get("desc") or "")
+            if not _is_scenic_baike_desc(desc):
+                continue
             pic = str(info.get("image") or info.get("pic") or "").strip()
             if pic.startswith("http"):
                 base_pic = pic.split("?")[0]
@@ -105,29 +144,42 @@ def fetch_spot_image_from_web(name: str, region: str = "") -> tuple[bytes, str, 
                 got = _download_valid_image(pic, timeout=4.0, referer="https://baike.baidu.com/")
                 if got:
                     return got
-    except Exception:
-        pass
+        except Exception:
+            pass
 
-    # 2) 备选：Bing 中国图库检索（覆盖偏门景点或带地区消歧的景点）
-    query_text = f"{clean_name} {region.strip()} 风景".strip() if region.strip() else f"{clean_name} 风景"
-    try:
-        bing_url = f"https://cn.bing.com/images/search?q={quote(query_text)}&first=1&count=6"
-        with urlopen(Request(bing_url, headers=hdr), timeout=4.0) as resp:
-            html = resp.read(262144).decode("utf-8", errors="ignore")
-        thumbs = re.findall(r'https://tse\d+-(?:mm\.)?cn\.bing\.net/th/id/OIP[^"&\\]+', html)
-        if not thumbs:
-            thumbs = re.findall(r'https://tse\d+\.mm\.bing\.net/th\?id=[^"&\\]+', html)
-        for raw_u in thumbs[:4]:
-            cand = raw_u.replace("&amp;", "&")
-            if "w=" in cand:
-                cand = re.sub(r'w=\d+', 'w=560', cand)
-            else:
-                cand += ("&" if "?" in cand else "?") + "w=560"
-            got = _download_valid_image(cand, timeout=4.0, referer="https://cn.bing.com/")
-            if got:
-                return got
-    except Exception:
-        pass
+    # 2) 备选：Bing 中国图库检索（带地区与「景区 风景」限定词，优选横向高清图；英文名自动用英文检索词）
+    is_ascii = all(ord(ch) < 128 for ch in base_name)
+    bing_queries = []
+    if is_ascii:
+        bing_queries.append((f"{base_name} China attraction", "&qft=+filterui:aspect-wide"))
+        bing_queries.append((base_name, ""))
+    else:
+        query_parts = [p for p in (city_hint if city_hint not in base_name else "", base_name, "景区 风景") if p]
+        bing_queries.append((" ".join(query_parts), "&qft=+filterui:aspect-wide"))
+        bing_queries.append((f"{base_name} 旅游", ""))
+
+    for query_text, extra_qft in bing_queries:
+        try:
+            bing_url = (
+                f"https://cn.bing.com/images/search?q={quote(query_text)}"
+                f"&first=1&count=8{extra_qft}"
+            )
+            with urlopen(Request(bing_url, headers=hdr), timeout=4.0) as resp:
+                html = resp.read(262144).decode("utf-8", errors="ignore")
+            thumbs = re.findall(r'https://tse\d+-(?:mm\.)?cn\.bing\.net/th/id/OIP[^"&\\]+', html)
+            if not thumbs:
+                thumbs = re.findall(r'https://tse\d+\.mm\.bing\.net/th\?id=[^"&\\]+', html)
+            for raw_u in thumbs[:5]:
+                cand = raw_u.replace("&amp;", "&")
+                if "w=" in cand:
+                    cand = re.sub(r'w=\d+', 'w=560', cand)
+                else:
+                    cand += ("&" if "?" in cand else "?") + "w=560"
+                got = _download_valid_image(cand, timeout=4.0, referer="https://cn.bing.com/")
+                if got:
+                    return got
+        except Exception:
+            pass
 
     return None
 
