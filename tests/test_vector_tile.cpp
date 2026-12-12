@@ -614,6 +614,38 @@ void testRoadExtractorImprovements() {
         check(usedShuttle, "提取路网上的长途混合交通方案应实际使用电瓶车路段");
         check(rm.cost + 10.0 < rw.cost, "提取路网上的混合交通方案应明显快于纯步行");
     }
+
+    // 6. 隔水/隔谷的两条平行山路（相距 36px）绝不能被跨水假直线强行桥接
+    {
+        QImage img(360, 260, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setPen(QPen(QColor(245, 245, 245, 255), 4));
+        // 北岸道路 y=80（带支路，成为主分量）
+        p.drawLine(40, 80, 320, 80);
+        p.drawLine(120, 40, 120, 80);
+        p.drawLine(240, 40, 240, 80);
+        // 南岸道路 y=116（与北岸隔 36px 水面平行）
+        p.drawLine(40, 116, 320, 116);
+        p.drawLine(180, 116, 180, 180);
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 2.0, site, &g, &pois);
+        check(ok, "隔水双岸平行路网应提取成功");
+        bool crossedWater = false;
+        for (int e = 0; e < g.edgeCount(); ++e) {
+            const auto& ed = g.edge(e);
+            const double ya = -g.node(ed.u).y / 2.0;
+            const double yb = -g.node(ed.v).y / 2.0;
+            if ((ya <= 86.0 && yb >= 110.0) || (yb <= 86.0 && ya >= 110.0)) {
+                crossedWater = true;
+                break;
+            }
+        }
+        check(!crossedWater, "相距 36px 的隔水平行路绝不能被跨水假桥接直线相连");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -638,6 +670,23 @@ void testAllScenicCoordinatesUnique() {
     checkSiteNear(50, 30.55, 114.30, "索引 50（黄鹤楼）应落在武汉而非回绕到周庄");
     checkSiteNear(85, 41.80, 123.46, "索引 85（沈阳故宫）应落在沈阳");
     checkSiteNear(99, 43.78, 87.62, "索引 99（国际大巴扎）应落在乌鲁木齐");
+    // 山地/湖泊自然景区（含神农架及后续景区）应校准至有效路网核心区并扩展网格框选完整景区
+    checkSiteNear(8, 42.04, 128.06, "索引 8（长白山）应落在天池北坡核心区");
+    checkSiteNear(21, 27.74, 100.75, "索引 21（泸沽湖）应落在里格半岛湖岸区");
+    checkSiteNear(22, 27.12, 100.25, "索引 22（玉龙雪山）应落在蓝月谷/甘海子核心区");
+    checkSiteNear(24, 31.47, 110.40, "索引 24（神农架）应落在官门山/木鱼核心景区");
+    checkSiteNear(25, 28.37, 121.07, "索引 25（雁荡山）应落在灵岩/灵峰核心景区");
+    checkSiteNear(26, 43.89, 88.13, "索引 26（天山天池）应覆盖完整天池湖面与步道");
+    checkSiteNear(27, 36.59, 100.47, "索引 27（青海湖）应落在二郎剑景区湖岸");
+    check(siteGeoFor(ts::Dataset::siteInfo(24)).gridX >= 5 &&
+              siteGeoFor(ts::Dataset::siteInfo(24)).gridY >= 4,
+          "神农架应扩展瓦片网格以完整呈现山地景区");
+    check(siteGeoFor(ts::Dataset::siteInfo(26)).gridX >= 6 &&
+              siteGeoFor(ts::Dataset::siteInfo(26)).gridY >= 5,
+          "天山天池应扩展瓦片网格以完整呈现天池湖面与步道");
+    check(siteGeoFor(ts::Dataset::siteInfo(27)).gridX >= 5 &&
+              siteGeoFor(ts::Dataset::siteInfo(27)).gridY >= 4,
+          "青海湖应扩展瓦片网格以完整呈现湖岸与湖面");
 }
 
 // ---------------------------------------------------------------------------

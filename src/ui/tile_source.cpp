@@ -265,7 +265,6 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
                                         rect.width() * 0.02, rect.height() * 0.02);
     auto inside = [&padded](double sx, double sy) { return padded.contains(QPointF(sx, sy)); };
 
-    const bool detailed = (zoom >= 15);
     const ts::DirectedGraph& g = *graph_;
 
     // ---- 真实地理区块（从真实高德 2D 平面图提取的湖泊、绿地、校园/广场、建筑轮廓） ----
@@ -320,7 +319,8 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
         const double bx = b.x;
         const double by = -b.y;
         const bool main = edge.isMajorRoad();
-        if (!detailed && !main) continue;
+        // 景区/校园矢量底图在任意缩放层级都完整保留主干道、次干道与步道，
+        // 避免全览视角（z13/z14）下平面图与纯路网丢失山间步道/岸边支路，与卫星图保持 100% 一致。
         // 只要路段包围盒与瓦片相交就保留：高缩放下瓦片很小，长路段两端点
         // 可能都在瓦片外但线段穿过瓦片，仅判端点会导致缩放后道路断裂。
         const QRectF segBox(std::min(ax, bx) - 1e-6, std::min(ay, by) - 1e-6,

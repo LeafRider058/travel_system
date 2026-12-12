@@ -539,8 +539,8 @@ void MapView::syncVectorLabelsToTileSource() {
             const auto& catalog = cachedRealCatalog();
             for (int i = 0; i < catalog.size(); ++i) {
                 const auto& c = catalog[i];
-                if (std::fabs(c.latitude - siteGcjLat) > 0.04 ||
-                    std::fabs(c.longitude - siteGcjLon) > 0.04) {
+                if (std::fabs(c.latitude - siteGcjLat) > 0.06 ||
+                    std::fabs(c.longitude - siteGcjLon) > 0.06) {
                     continue;
                 }
                 double gLat = 0.0, gLon = 0.0;
@@ -574,8 +574,13 @@ void MapView::applyTheme() {
 void MapView::setService(const ts::RouteService* service) {
     service_ = service;
     customGeoActive_ = false;
+    ++roadGen_;
+    ++landuseGen_;
     extractedKey_ = -1;
+    stitchedRoadKey_ = -1;
     extractedLanduseKey_ = -1;
+    stitchedLanduseKey_ = -1;
+    geoWorldRect_ = QRectF();
     fallbackGraphAccepted_ = false;
     tileSource_.clearRealLanduse();
     rebuild();
@@ -597,8 +602,13 @@ void MapView::setCustomGeoTarget(const QString& name,
     }
     customGeoZoom_ = isCampus ? 17 : 16;
     ++customExtractCounter_;
+    ++roadGen_;
+    ++landuseGen_;
     extractedKey_ = -1;
+    stitchedRoadKey_ = -1;
     extractedLanduseKey_ = -1;
+    stitchedLanduseKey_ = -1;
+    geoWorldRect_ = QRectF();
     fallbackGraphAccepted_ = false;
     tileSource_.clearRealLanduse();
     rebuild();
@@ -609,8 +619,13 @@ void MapView::clearCustomGeoTarget() {
     customGeoActive_ = false;
     customGeoIsCampus_ = false;
     customGeoName_.clear();
+    ++roadGen_;
+    ++landuseGen_;
     extractedKey_ = -1;
+    stitchedRoadKey_ = -1;
     extractedLanduseKey_ = -1;
+    stitchedLanduseKey_ = -1;
+    geoWorldRect_ = QRectF();
     fallbackGraphAccepted_ = false;
     tileSource_.clearRealLanduse();
     rebuild();
@@ -671,16 +686,27 @@ void MapView::clearGraphItems() {
 }
 
 bool MapView::currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom) const {
+    int gx = kGridX;
+    int gy = kGridY;
+    return currentSiteGeo(gcjLat, gcjLon, baseZoom, gx, gy);
+}
+
+bool MapView::currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom,
+                             int& gridX, int& gridY) const {
     if (customGeoActive_) {
         gcjLat = customGcjLat_;
         gcjLon = customGcjLon_;
         baseZoom = customGeoZoom_;
+        gridX = customGeoIsCampus_ ? kGridX : 5;
+        gridY = customGeoIsCampus_ ? kGridY : 4;
         return true;
     }
     if (service_ == nullptr) return false;
     const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
     wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
     baseZoom = raw.zoom;
+    gridX = std::clamp(raw.gridX, 3, 8);
+    gridY = std::clamp(raw.gridY, 2, 6);
     return true;
 }
 
@@ -693,12 +719,12 @@ void MapView::onGraphReplaced() {
             const bool boundsChanged = (newWorld != mapBounds_);
             mapBounds_ = newWorld;
             double gcjLat = 0.0, gcjLon = 0.0;
-            int zoom = 16;
-            if (currentSiteGeo(gcjLat, gcjLon, zoom)) {
+            int zoom = 16, gridX = kGridX, gridY = kGridY;
+            if (currentSiteGeo(gcjLat, gcjLon, zoom, gridX, gridY)) {
                 double fx = 0.0, fy = 0.0;
                 latLonToFracTileXY(gcjLat, gcjLon, zoom, fx, fy);
-                const int sx = static_cast<int>(std::floor(fx - kGridX * 0.5 + 0.5));
-                const int sy = static_cast<int>(std::floor(fy - kGridY * 0.5 + 0.5));
+                const int sx = static_cast<int>(std::floor(fx - gridX * 0.5 + 0.5));
+                const int sy = static_cast<int>(std::floor(fy - gridY * 0.5 + 0.5));
                 const double mpp = travel::ui::metersPerPixel(gcjLat, zoom);
                 const QPointF geoPos((fx - sx) * 256.0 * mpp, (fy - sy) * 256.0 * mpp);
                 focusScenePos_ = newWorld.contains(geoPos) ? geoPos : newWorld.center();
@@ -708,13 +734,16 @@ void MapView::onGraphReplaced() {
                 hasFocusPos_ = true;
             }
             scene_->setSceneRect(panSceneRect(mapBounds_));
+            const QString targetTag = customGeoActive_
+                                          ? customGeoName_
+                                          : QString::fromStdString(service_->site().name);
             if (layerMode_ == MapLayerMode::Schematic) {
                 drawBackdrop();
-                const QString targetTag = customGeoActive_
-                                              ? customGeoName_
-                                              : QString::fromStdString(service_->site().name);
                 emit tileStatusChanged(
                     QStringLiteral("「%1」纯矢量路网 · 真实街道骨架").arg(targetTag));
+            } else {
+                emit tileStatusChanged(
+                    QStringLiteral("「%1」高德平面图 · GCJ-02 精准定位").arg(targetTag));
             }
             if (vectorLayer_ != nullptr) {
                 lastSyncedNodes_ = service_->graph().nodeCount();
@@ -787,19 +816,22 @@ void MapView::rebuild() {
     double gcjLat = 0.0;
     double gcjLon = 0.0;
     int zoom = 16;
-    if (!currentSiteGeo(gcjLat, gcjLon, zoom)) return;
+    int gridX = kGridX;
+    int gridY = kGridY;
+    if (!currentSiteGeo(gcjLat, gcjLon, zoom, gridX, gridY)) return;
 
     metersPerPx_ = travel::ui::metersPerPixel(gcjLat, zoom);
 
-    const double worldW = kGridX * 256.0 * metersPerPx_;
-    const double worldH = kGridY * 256.0 * metersPerPx_;
-    mapBounds_ = QRectF(0.0, 0.0, worldW, worldH);
+    const double worldW = gridX * 256.0 * metersPerPx_;
+    const double worldH = gridY * 256.0 * metersPerPx_;
+    geoWorldRect_ = QRectF(0.0, 0.0, worldW, worldH);
+    mapBounds_ = geoWorldRect_;
 
-    // 精确亚瓦片定位：计算目标景点的准确像素坐标，确保景区/地标始终落在视野正中央！
+    // 精确亚瓦片定位：计算目标景点的准确像素坐标，确保景区/地标始终落在完整景区框中央！
     double fracX = 0.0, fracY = 0.0;
     latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
-    const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
-    const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
+    const int startX = static_cast<int>(std::floor(fracX - gridX * 0.5 + 0.5));
+    const int startY = static_cast<int>(std::floor(fracY - gridY * 0.5 + 0.5));
     poiBaseZoom_ = zoom;
     poiBaseStartX_ = startX;
     poiBaseStartY_ = startY;
@@ -888,6 +920,9 @@ void MapView::rebuild() {
         userZoomed_ = false;
         fitAll();
         loadRealMapTiles();
+        // 卫星图与平面图、纯路网统一走同一套标准地理框路网提取，
+        // 保证三模式线路几何 100% 一致，且缩放卫星金字塔绝不打断或截断路网提取。
+        loadRoadSkeletonOnly();
     }
 
     clearGraphItems();
@@ -915,7 +950,8 @@ void MapView::drawBackdrop() {
     basePatch.addRoundedRect(mapBounds_, 12, 12);
     auto* baseItem = scene_->addPath(basePatch, QPen(mapSkin(QColor(214, 224, 214)), 1.5),
                                      QBrush(mapSkin(QColor(246, 248, 244))));
-    baseItem->setZValue(-10);
+    // 严格置于 LocalTileLayer (z=-10) 之下，避免 onGraphReplaced() 重建底板时遮盖整层矢量路网与注记
+    baseItem->setZValue(-20);
     backdropItem_ = baseItem;
 }
 
@@ -967,8 +1003,8 @@ void MapView::loadRealMapTiles() {
 void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
     Q_UNUSED(feedExtractorOnly);
     double gcjLat = 0.0, gcjLon = 0.0;
-    int baseZoom = 16;
-    if (!currentSiteGeo(gcjLat, gcjLon, baseZoom)) return;
+    int baseZoom = 16, gridX = kGridX, gridY = kGridY;
+    if (!currentSiteGeo(gcjLat, gcjLon, baseZoom, gridX, gridY)) return;
     double fracX = 0.0, fracY = 0.0;
     latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
     // 每个层级每像素米数不同，必须统一用 GCJ-02 纬度计算，
@@ -996,18 +1032,18 @@ void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
         fTop = std::min(baseFy, bottomFy);
         fBottom = std::max(baseFy, bottomFy);
     } else {
-        fLeft = fracX - kGridX * 0.5;
-        fRight = fracX + kGridX * 0.5;
-        fTop = fracY - kGridY * 0.5;
-        fBottom = fracY + kGridY * 0.5;
+        fLeft = fracX - gridX * 0.5;
+        fRight = fracX + gridX * 0.5;
+        fTop = fracY - gridY * 0.5;
+        fBottom = fracY + gridY * 0.5;
     }
     int startX = static_cast<int>(std::floor(fLeft)) - 1;
     int startY = static_cast<int>(std::floor(fTop)) - 1;
     int spanX = static_cast<int>(std::ceil(fRight)) + 1 - startX;
     int spanY = static_cast<int>(std::ceil(fBottom)) + 1 - startY;
-    // 单次请求量上限：最多 10x8 张，超出就从中心往外裁。
-    const int maxSpanX = 10;
-    const int maxSpanY = 8;
+    // 单次请求量上限：最多 12x10 张，足以覆盖 6x4 大景区及宽屏完整视口，超出就从中心往外裁。
+    const int maxSpanX = 12;
+    const int maxSpanY = 10;
     if (spanX > maxSpanX) {
         const int centre = static_cast<int>(std::floor(fracX));
         startX = centre - maxSpanX / 2;
@@ -1035,27 +1071,10 @@ void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
     rasterTileWorld_ = QRectF(gridOrigin, QSizeF(spanX * cellW, spanY * cellH));
 
     const int gen = tileGen_;
-    const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
-    const bool needExtract = (extractedKey_ != curKey);
-
-    if (needExtract) {
-        // 记录拼图网格原点与每像素米数：提取器输出的节点坐标以拼图左上角为原点，
-        // 只有加上 gridOrigin 才能与下面按 cellPos 摆放的瓦片严丝合缝。
-        stitchedRoadOrigin_ = gridOrigin;
-        stitchedRoadMpp_ = mpp;
-        stitchedRoadImage_ = QImage(spanX * 256, spanY * 256, QImage::Format_ARGB32);
-        stitchedRoadImage_.fill(Qt::transparent);
-        stitchedRoadDone_ = 0;
-        stitchedRoadTotal_ = spanX * spanY;
-    }
-
     QDir().mkpath(QStringLiteral("cache/tiles"));
 
     const bool isSat = (layerMode_ == MapLayerMode::AmapSatellite);
     pendingTiles_ = isSat ? (spanX * spanY * 2) : (spanX * spanY);
-    if (needExtract) {
-        pendingTiles_ += spanX * spanY;
-    }
     loadedTiles_ = 0;
     const QString targetTag = customGeoActive_ ? customGeoName_ : QString::fromStdString(service_->site().name);
     emit tileStatusChanged(isSat ? QStringLiteral("正在定位「%1」高德卫星图与真实路网...").arg(targetTag)
@@ -1118,15 +1137,6 @@ void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
                 } else {
                     --pendingTiles_;
                 }
-            }
-
-            if (needExtract) {
-                const QString roadUrl = QStringLiteral(
-                                            "https://webst0%1.is.autonavi.com/appmaptile?"
-                                            "style=8&ltype=2&x=%2&y=%3&z=%4")
-                                            .arg(serverIdx).arg(tx).arg(ty).arg(zoom);
-                fetchSingleTile(QStringLiteral("amaproad"), roadUrl, tx, ty, zoom, gx, gy,
-                                true, nullptr, gen);
             }
         }
     }
@@ -1258,32 +1268,34 @@ void MapView::loadRoadSkeletonOnly() {
     double gcjLat = 0.0;
     double gcjLon = 0.0;
     int zoom = 16;
-    if (!currentSiteGeo(gcjLat, gcjLon, zoom)) return;
+    int gridX = kGridX;
+    int gridY = kGridY;
+    if (!currentSiteGeo(gcjLat, gcjLon, zoom, gridX, gridY)) return;
 
     double fracX = 0.0, fracY = 0.0;
     latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
-    const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
-    const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
+    const int startX = static_cast<int>(std::floor(fracX - gridX * 0.5 + 0.5));
+    const int startY = static_cast<int>(std::floor(fracY - gridY * 0.5 + 0.5));
 
-    const int gen = tileGen_;
     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
-    if (extractedKey_ == curKey) return;  // 本站点已提取过，无需重复下载
+    if (extractedKey_ == curKey || stitchedRoadKey_ == curKey) return;  // 本站点已提取或正在提取中
 
-    // 这条路径只喂提取器、不铺可见瓦片：路网随后成为矢量底图的世界基准，
-    // 因此原点保持 (0,0)，不做平移。
+    const int gen = roadGen_;
+    stitchedRoadKey_ = curKey;
+
+    // 平面图、卫星图、纯路网三模式统一从完全相同的标准地理框 (0,0)->(gridX*256*mpp, gridY*256*mpp)
+    // 提取真实路网，保证任意模式切换后线路几何与坐标原点 100% 一致。
     stitchedRoadOrigin_ = QPointF(0.0, 0.0);
     stitchedRoadMpp_ = metersPerPx_;
-    stitchedRoadImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
+    stitchedRoadImage_ = QImage(gridX * 256, gridY * 256, QImage::Format_ARGB32);
     stitchedRoadImage_.fill(Qt::transparent);
     stitchedRoadDone_ = 0;
-    stitchedRoadTotal_ = kGridX * kGridY;
-    pendingTiles_ = kGridX * kGridY;
-    loadedTiles_ = 0;
+    stitchedRoadTotal_ = gridX * gridY;
 
     QDir().mkpath(QStringLiteral("cache/tiles"));
 
-    for (int gy = 0; gy < kGridY; ++gy) {
-        for (int gx = 0; gx < kGridX; ++gx) {
+    for (int gy = 0; gy < gridY; ++gy) {
+        for (int gx = 0; gx < gridX; ++gx) {
             const int tx = startX + gx;
             const int ty = startY + gy;
             const int serverIdx = ((tx + ty) & 3) + 1;
@@ -1303,10 +1315,15 @@ void MapView::loadRealLanduseOnly() {
     double gcjLat = 0.0;
     double gcjLon = 0.0;
     int zoom = 16;
-    if (!currentSiteGeo(gcjLat, gcjLon, zoom)) return;
+    int gridX = kGridX;
+    int gridY = kGridY;
+    if (!currentSiteGeo(gcjLat, gcjLon, zoom, gridX, gridY)) return;
 
     const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
-    if (extractedLanduseKey_ == curKey && tileSource_.hasRealLanduse()) return;
+    if ((extractedLanduseKey_ == curKey && tileSource_.hasRealLanduse()) ||
+        stitchedLanduseKey_ == curKey) {
+        return;
+    }
 
     // 切换到了新站点：先清空旧站点的真实区块，避免旧站点的湖泊/绿地残留
     if (extractedLanduseKey_ != curKey) {
@@ -1315,20 +1332,21 @@ void MapView::loadRealLanduseOnly() {
 
     double fracX = 0.0, fracY = 0.0;
     latLonToFracTileXY(gcjLat, gcjLon, zoom, fracX, fracY);
-    const int startX = static_cast<int>(std::floor(fracX - kGridX * 0.5 + 0.5));
-    const int startY = static_cast<int>(std::floor(fracY - kGridY * 0.5 + 0.5));
+    const int startX = static_cast<int>(std::floor(fracX - gridX * 0.5 + 0.5));
+    const int startY = static_cast<int>(std::floor(fracY - gridY * 0.5 + 0.5));
 
-    const int gen = tileGen_;
+    const int gen = landuseGen_;
+    stitchedLanduseKey_ = curKey;
     stitchedLanduseMpp_ = metersPerPx_;
-    stitchedLanduseImage_ = QImage(kGridX * 256, kGridY * 256, QImage::Format_ARGB32);
+    stitchedLanduseImage_ = QImage(gridX * 256, gridY * 256, QImage::Format_ARGB32);
     stitchedLanduseImage_.fill(Qt::transparent);
     stitchedLanduseDone_ = 0;
-    stitchedLanduseTotal_ = kGridX * kGridY;
+    stitchedLanduseTotal_ = gridX * gridY;
 
     QDir().mkpath(QStringLiteral("cache/tiles"));
 
     auto finishOneTile = [this, gen, curKey](int gx, int gy, const QImage& img) {
-        if (gen != tileGen_ || layerMode_ != MapLayerMode::Amap2D) return;
+        if (gen != landuseGen_) return;
         if (!img.isNull()) {
             QPainter p(&stitchedLanduseImage_);
             p.drawImage(gx * 256, gy * 256, img);
@@ -1339,18 +1357,19 @@ void MapView::loadRealLanduseOnly() {
             QVector<travel::ui::ExtractedLandusePolygon> polys =
                 travel::ui::MapLanduseExtractor::extractFromAmap2D(
                     stitchedLanduseImage_, stitchedLanduseMpp_, QPointF(0.0, 0.0));
+            stitchedLanduseKey_ = -1;
             extractedLanduseKey_ = curKey;
             tileSource_.setRealLanduse(std::move(polys), curKey);
             ++graphRevision_;
-            if (vectorLayer_ != nullptr) {
+            if (layerMode_ == MapLayerMode::Amap2D && vectorLayer_ != nullptr) {
                 vectorLayer_->invalidateTiles();
                 refreshVectorTiles();
             }
         }
     };
 
-    for (int gy = 0; gy < kGridY; ++gy) {
-        for (int gx = 0; gx < kGridX; ++gx) {
+    for (int gy = 0; gy < gridY; ++gy) {
+        for (int gx = 0; gx < gridX; ++gx) {
             const int tx = startX + gx;
             const int ty = startY + gy;
             const QString layerKey = QStringLiteral("amapvec");
@@ -1387,7 +1406,7 @@ void MapView::loadRealLanduseOnly() {
                     }
                 }
                 reply->deleteLater();
-                if (img.isNull() && !fallbackUrl.isEmpty() && gen == tileGen_) {
+                if (img.isNull() && !fallbackUrl.isEmpty() && gen == landuseGen_) {
                     QNetworkRequest fbReq{QUrl(fallbackUrl)};
                     fbReq.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
                     QNetworkReply* fbReply = net_->get(fbReq);
@@ -1429,7 +1448,7 @@ void MapView::fetchSingleTile(const QString& layerKey,
     const QString cacheFile = tileCachePath(layerKey, zoom, tx, ty);
 
     auto handleImage = [this, gx, gy, feedExtractor, targetItem, gen, zoom, tx, ty, layerKey](const QImage& img) {
-        if (gen != tileGen_) return;
+        if (feedExtractor ? (gen != roadGen_) : (gen != tileGen_)) return;
         // 高德在没有影像覆盖的区域会回一张纯色占位图（带「此区域无卫星图」字样）。
         // 把它当真实瓦片贴上去就会整屏发灰，所以先判掉。
         // 占位图判定只对卫星影像有意义：高德在没有影像覆盖的区域会回一张
@@ -1445,34 +1464,28 @@ void MapView::fetchSingleTile(const QString& layerKey,
             ++loadedTiles_;
             return;
         }
-        if (!img.isNull()) {
-            if (targetItem != nullptr) targetItem->setVisible(true);
-            if (targetItem != nullptr) {
-                targetItem->setPixmap(QPixmap::fromImage(img));
-            }
-            if (feedExtractor) {
+        if (feedExtractor) {
+            if (!img.isNull()) {
                 QPainter painter(&stitchedRoadImage_);
                 painter.drawImage(gx * 256, gy * 256, img);
                 painter.end();
-                ++stitchedRoadDone_;
-                if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
-                    const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
-                    extractedKey_ = curKey;
-                    ++graphRevision_;
-                    emit roadLayerStitched(stitchedRoadImage_, stitchedRoadMpp_,
-                                           stitchedRoadOrigin_,
-                                           service_->siteIndex());
-                }
             }
-        } else if (feedExtractor) {
             ++stitchedRoadDone_;
             if (stitchedRoadDone_ >= stitchedRoadTotal_ && service_ != nullptr) {
                 const int curKey = customGeoActive_ ? customExtractCounter_ : service_->siteIndex();
+                stitchedRoadKey_ = -1;
                 extractedKey_ = curKey;
                 ++graphRevision_;
                 emit roadLayerStitched(stitchedRoadImage_, stitchedRoadMpp_,
-                                           stitchedRoadOrigin_,
-                                           service_->siteIndex());
+                                       stitchedRoadOrigin_,
+                                       service_->siteIndex());
+            }
+            return;
+        }
+        if (!img.isNull()) {
+            if (targetItem != nullptr) {
+                targetItem->setVisible(true);
+                targetItem->setPixmap(QPixmap::fromImage(img));
             }
         }
         ++loadedTiles_;
@@ -1502,7 +1515,7 @@ void MapView::fetchSingleTile(const QString& layerKey,
     req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
     QNetworkReply* reply = net_->get(req);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, cacheFile, fallbackUrl, gen, handleImage]() {
+            [this, reply, cacheFile, fallbackUrl, feedExtractor, gen, handleImage]() {
         QImage img;
         if (reply->error() == QNetworkReply::NoError) {
             const QByteArray data = reply->readAll();
@@ -1517,7 +1530,8 @@ void MapView::fetchSingleTile(const QString& layerKey,
             }
         }
         reply->deleteLater();
-        if (img.isNull() && !fallbackUrl.isEmpty() && gen == tileGen_) {
+        const bool genValid = feedExtractor ? (gen == roadGen_) : (gen == tileGen_);
+        if (img.isNull() && !fallbackUrl.isEmpty() && genValid) {
             QNetworkRequest fbReq{QUrl(fallbackUrl)};
             fbReq.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
             QNetworkReply* fbReply = net_->get(fbReq);
@@ -1587,12 +1601,12 @@ int MapView::currentGraphKey() const {
 }
 
 QRectF MapView::sceneWorldRect() const {
-    // 场景坐标里节点是 mapPoint(x,y)=(x,-y)。这里只按路网几何求包围盒，
-    // **不与栅格用的 mapBounds_ 取并集**：两套坐标系混在一起会把世界矩形撑大
-    // 一倍以上，几何被压到角落，看起来就是「底图空白」。
-    if (service_ == nullptr) return mapBounds_;
+    if (service_ == nullptr) return !geoWorldRect_.isEmpty() ? geoWorldRect_ : mapBounds_;
+    if (!roadGraphReady()) {
+        return !geoWorldRect_.isEmpty() ? geoWorldRect_ : mapBounds_;
+    }
     const ts::DirectedGraph& g = service_->graph();
-    if (g.nodeCount() <= 0) return mapBounds_;
+    if (g.nodeCount() <= 0) return !geoWorldRect_.isEmpty() ? geoWorldRect_ : mapBounds_;
     QRectF nodes;
     bool first = true;
     for (int i = 0; i < g.nodeCount(); ++i) {
@@ -1609,15 +1623,17 @@ QRectF MapView::sceneWorldRect() const {
             nodes = QRectF(l, t, r - l, b - t);
         }
     }
-    // 注意：不要并把 focusScenePos_ 并进来。它可能来自旧的栅格坐标系（y 为正），
-    // 与路网场景坐标（y 为负）混在一起会把世界矩形在纵向上撑大一倍，
-    // 节点被挤到一角，放大后视野中心正好落在空白处。焦点本身就是路网上的点，
-    // 正常情况下已包含在节点包围盒内。
-    // 留一点边距，避免贴边的道路/注记被裁掉
+    // 真实提取路网（非示意回退图）始终与完整地理景区框 geoWorldRect_ 保持并集：
+    // 这样山地/湖泊景区（如天山天池、青海湖、西湖、神农架、雁荡山、泸沽湖）在平面图与路网图下
+    // 不会因为道路只分布在岸边/局部山脊而被裁成窄条，湖面、山体绿地与完整景区框均 100% 保留；
+    // 且不额外外扩空边距，确保平面图绿地/湖泊贴齐视口边缘。
+    if (!fallbackGraphAccepted_ && !geoWorldRect_.isEmpty()) {
+        return geoWorldRect_.united(nodes);
+    }
+    // 示意回退图使用独立坐标系（y 为负），只按路网自身包围盒留 8% 边距，不与 geoWorldRect_ 混并
     const double padX = std::max(nodes.width(), 1.0) * 0.08;
     const double padY = std::max(nodes.height(), 1.0) * 0.08;
-    nodes = nodes.adjusted(-padX, -padY, padX, padY);
-    return nodes;
+    return nodes.adjusted(-padX, -padY, padX, padY);
 }
 
 void MapView::syncVectorWorld() {
@@ -2375,8 +2391,15 @@ void MapView::fitAll() {
     if (scene_ == nullptr || mapBounds_.isEmpty()) return;
     if (viewport()->width() < 50 || viewport()->height() < 50) return;
     resetTransform();
-    fitInView(mapBounds_, Qt::KeepAspectRatioByExpanding);
-    centerOn(hasFocusPos_ ? focusScenePos_ : mapBounds_.center());
+    // 使用 KeepAspectRatio 完整呈现整个景区框（平面图、卫星图、路网图均不裁切四周湖泊或山体）；
+    // 卫星图模式由 layoutRasterGrid 自动按可见视口补齐四周影像瓦片，不留黑边。
+    QRectF fitRect = mapBounds_;
+    if (layerMode_ == MapLayerMode::Schematic) {
+        const double padX = mapBounds_.width() * 0.012;
+        const double padY = mapBounds_.height() * 0.012;
+        fitRect = mapBounds_.adjusted(-padX, -padY, padX, padY);
+    }
+    fitInView(fitRect, Qt::KeepAspectRatio);
     userZoomed_ = false;
 }
 
@@ -2402,6 +2425,7 @@ void MapView::resizeEvent(QResizeEvent* event) {
         fitAll();
     }
     refreshVectorTiles();
+    refreshRasterTiles();
     refreshZoomDependentOverlays();
     repositionFacilityCard();
 }
@@ -2412,6 +2436,7 @@ void MapView::showEvent(QShowEvent* event) {
         fitAll();
     }
     refreshVectorTiles();
+    refreshRasterTiles();
     refreshZoomDependentOverlays();
 }
 

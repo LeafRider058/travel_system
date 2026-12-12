@@ -789,12 +789,20 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     }
 
     // 6.4 邻近路网分量短距缝合（解决桥梁/大门/广场/索道站/地名遮挡导致大片真实路网被切分的问题）
+    // 严格收紧上限（22px）并校验端点度数与切线方向，避免跨湖泊/峡谷/平行山路拉出偏离卫星图的假直线。
     {
-        constexpr double kMaxComponentBridgePx = 52.0;
+        constexpr double kMaxComponentBridgePx = 22.0;
+        constexpr double kAnyNodeBridgePx = 10.0;
+        constexpr double kDirCheckDistPx = 14.0;
+        constexpr double kMinBridgeAlignCos = 0.25;
+
+        std::vector<std::vector<int>> curAdj(nodes.size());
         Dsu dsu(nodes.size());
         std::vector<double> nodeEdgeLen(nodes.size(), 0.0);
         for (const auto& e : edges) {
             if (e.u == e.v) continue;
+            curAdj[static_cast<size_t>(e.u)].push_back(e.v);
+            curAdj[static_cast<size_t>(e.v)].push_back(e.u);
             dsu.unite(e.u, e.v);
             const double dPx = std::hypot(nodeExact[static_cast<size_t>(e.u)].x() -
                                               nodeExact[static_cast<size_t>(e.v)].x(),
@@ -802,6 +810,19 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                                               nodeExact[static_cast<size_t>(e.v)].y());
             nodeEdgeLen[static_cast<size_t>(e.u)] += dPx * 0.5;
             nodeEdgeLen[static_cast<size_t>(e.v)] += dPx * 0.5;
+        }
+
+        std::vector<QPointF> outwardDir(nodes.size(), QPointF(0.0, 0.0));
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (curAdj[i].size() == 1) {
+                const int nb = curAdj[i][0];
+                const double dx = nodeExact[i].x() - nodeExact[static_cast<size_t>(nb)].x();
+                const double dy = nodeExact[i].y() - nodeExact[static_cast<size_t>(nb)].y();
+                const double len = std::hypot(dx, dy);
+                if (len > 1e-6) {
+                    outwardDir[i] = QPointF(dx / len, dy / len);
+                }
+            }
         }
 
         // 保留有一定规模的分量参与缝合（节点数 >= 2 或总长 >= 15px），不吸收孤立噪点
@@ -827,12 +848,14 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             int u = -1;
             int v = -1;
             double distPx = 0.0;
+            double score = 0.0;
         };
         std::vector<CompBridge> bridges;
         for (size_t i = 0; i < activeNodes.size(); ++i) {
             const int u = activeNodes[i];
             const int ru = dsu.find(u);
             const QPointF pu = nodeExact[static_cast<size_t>(u)];
+            const bool uDeg1 = (curAdj[static_cast<size_t>(u)].size() == 1);
             for (size_t j = i + 1; j < activeNodes.size(); ++j) {
                 const int v = activeNodes[j];
                 if (dsu.find(v) == ru) continue;
@@ -842,13 +865,30 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                     continue;
                 }
                 const double d = std::hypot(dx, dy);
-                if (d >= 1.0 && d <= kMaxComponentBridgePx) {
-                    bridges.push_back(CompBridge{u, v, d});
+                if (d < 1.0 || d > kMaxComponentBridgePx) continue;
+
+                const bool vDeg1 = (curAdj[static_cast<size_t>(v)].size() == 1);
+                // 超过 10px 时至少一端须为道路断头端点，杜绝在隔水/隔谷的两条平行路中段横向拉假桥
+                if (d > kAnyNodeBridgePx && !uDeg1 && !vDeg1) continue;
+
+                double alignBonus = 0.0;
+                if (uDeg1) {
+                    const QPointF du = outwardDir[static_cast<size_t>(u)];
+                    const double cosU = (dx * du.x() + dy * du.y()) / d;
+                    if (d > kDirCheckDistPx && cosU < kMinBridgeAlignCos) continue;
+                    alignBonus += std::max(0.0, cosU) * 2.0;
                 }
+                if (vDeg1) {
+                    const QPointF dv = outwardDir[static_cast<size_t>(v)];
+                    const double cosV = (-dx * dv.x() - dy * dv.y()) / d;
+                    if (d > kDirCheckDistPx && cosV < kMinBridgeAlignCos) continue;
+                    alignBonus += std::max(0.0, cosV) * 2.0;
+                }
+                bridges.push_back(CompBridge{u, v, d, d - alignBonus});
             }
         }
         std::sort(bridges.begin(), bridges.end(),
-                  [](const CompBridge& a, const CompBridge& b) { return a.distPx < b.distPx; });
+                  [](const CompBridge& a, const CompBridge& b) { return a.score < b.score; });
         for (const auto& b : bridges) {
             if (dsu.unite(b.u, b.v)) {
                 edges.push_back(GraphEdge{b.u, b.v, std::max(0.5, b.distPx * metersPerPx),
@@ -1409,51 +1449,63 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     };
 
     int poiCount = 0;
-    for (int oldId : poiOrder) {
-        if (poiCount >= 14) break;
-        const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
-        if (pt.x < 30 || pt.x > W - 30 || pt.y < 30 || pt.y > H - 30) continue;
-        if (!farEnough(pt, 92.0)) continue;
-        placed.push_back(pt);
-        const int gid = oldToNew[static_cast<size_t>(oldId)];
-        const std::string name = isCampus ? kCampusPois[poiCount % 14] : kScenicPois[poiCount % 14];
-        const ts::NodeKind kind = isCampus ? ((poiCount == 1) ? ts::NodeKind::Library : ts::NodeKind::Teaching)
-                                           : ts::NodeKind::Attraction;
-        outGraph->mutableNode(gid).name = name;
-        outGraph->mutableNode(gid).kind = kind;
+    auto mountPois = [&](double minPx, int limit) {
+        for (int oldId : poiOrder) {
+            if (poiCount >= limit) break;
+            const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
+            if (pt.x < 30 || pt.x > W - 30 || pt.y < 30 || pt.y > H - 30) continue;
+            if (!farEnough(pt, minPx)) continue;
+            placed.push_back(pt);
+            const int gid = oldToNew[static_cast<size_t>(oldId)];
+            const std::string name = isCampus ? kCampusPois[poiCount % 14] : kScenicPois[poiCount % 14];
+            const ts::NodeKind kind = isCampus ? ((poiCount == 1) ? ts::NodeKind::Library : ts::NodeKind::Teaching)
+                                               : ts::NodeKind::Attraction;
+            outGraph->mutableNode(gid).name = name;
+            outGraph->mutableNode(gid).kind = kind;
 
-        ts::PoiInfo p;
-        p.nodeId = gid;
-        p.name = name;
-        p.category = isCampus ? "校园地标" : "景区路口";
-        p.kind = kind;
-        p.rating = 4.2 + (poiCount % 8) * 0.1;
-        p.heat = 600 + (14 - poiCount) * 45;
-        outPois->pushBack(p);
-        ++poiCount;
+            ts::PoiInfo p;
+            p.nodeId = gid;
+            p.name = name;
+            p.category = isCampus ? "校园地标" : "景区路口";
+            p.kind = kind;
+            p.rating = 4.2 + (poiCount % 8) * 0.1;
+            p.heat = 600 + (14 - poiCount) * 45;
+            outPois->pushBack(p);
+            ++poiCount;
+        }
+    };
+    mountPois(92.0, 14);
+    if (poiCount < 5) {
+        mountPois(54.0, 6);
     }
 
     int facCount = 0;
-    for (int oldId : poiOrder) {
-        if (facCount >= 12) break;
-        const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
-        if (pt.x < 24 || pt.x > W - 24 || pt.y < 24 || pt.y > H - 24) continue;
-        if (!farEnough(pt, 64.0)) continue;
-        placed.push_back(pt);
-        const int gid = oldToNew[static_cast<size_t>(oldId)];
-        const std::string name = std::string(kFacilities[facCount % 8]) + "#" + std::to_string(facCount + 1);
-        outGraph->mutableNode(gid).name = name;
-        outGraph->mutableNode(gid).kind = ts::NodeKind::Facility;
+    auto mountFacilities = [&](double minPx, int limit) {
+        for (int oldId : poiOrder) {
+            if (facCount >= limit) break;
+            const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
+            if (pt.x < 24 || pt.x > W - 24 || pt.y < 24 || pt.y > H - 24) continue;
+            if (!farEnough(pt, minPx)) continue;
+            placed.push_back(pt);
+            const int gid = oldToNew[static_cast<size_t>(oldId)];
+            const std::string name = std::string(kFacilities[facCount % 8]) + "#" + std::to_string(facCount + 1);
+            outGraph->mutableNode(gid).name = name;
+            outGraph->mutableNode(gid).kind = ts::NodeKind::Facility;
 
-        ts::PoiInfo p;
-        p.nodeId = gid;
-        p.name = name;
-        p.category = kFacilities[facCount % 8];
-        p.kind = ts::NodeKind::Facility;
-        p.rating = 4.1 + (facCount % 6) * 0.1;
-        p.heat = 260 + facCount * 20;
-        outPois->pushBack(p);
-        ++facCount;
+            ts::PoiInfo p;
+            p.nodeId = gid;
+            p.name = name;
+            p.category = kFacilities[facCount % 8];
+            p.kind = ts::NodeKind::Facility;
+            p.rating = 4.1 + (facCount % 6) * 0.1;
+            p.heat = 260 + facCount * 20;
+            outPois->pushBack(p);
+            ++facCount;
+        }
+    };
+    mountFacilities(64.0, 12);
+    if (facCount < 4) {
+        mountFacilities(42.0, 5);
     }
 
     return outGraph->nodeCount() >= 6 && outGraph->edgeCount() >= 6;

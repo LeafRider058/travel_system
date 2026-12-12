@@ -114,8 +114,11 @@ private:
     void hideFacilityDetail();
     void updateFacilityHighlight();
     void syncVectorLabelsToTileSource();
-    // 统一读取当前站点/自定义目标的 GCJ-02 经纬度与基准缩放层级，避免各处混用 WGS-84/GCJ-02 纬度
+    // 统一读取当前站点/自定义目标的 GCJ-02 经纬度、基准缩放层级与标准景区网格尺寸，
+    // 避免各处混用 WGS-84/GCJ-02 纬度或产生平面图/卫星图/路网图裁剪框不一致
     bool currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom) const;
+    bool currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom,
+                        int& gridX, int& gridY) const;
     void updateViewportCursor();
     void drawBackdrop();
     void loadRealMapTiles();
@@ -196,6 +199,7 @@ private:
     double clock_ = 8 * 3600.0;
     double metersPerPx_ = 2.0;
     QRectF mapBounds_;
+    QRectF geoWorldRect_;  // 当前站点的完整地理景区框（与高德 2D/卫星/路网三图层严格同源）
     QPointF focusScenePos_;
     bool hasFocusPos_ = false;
     bool customGeoActive_ = false;
@@ -211,11 +215,15 @@ private:
     QPointF stitchedRoadOrigin_{0.0, 0.0};
     double stitchedRoadMpp_ = 0.0;
     int extractedKey_ = -1;
+    int stitchedRoadKey_ = -1;
+    int roadGen_ = 0;
     QImage stitchedLanduseImage_;
     int stitchedLanduseDone_ = 0;
     int stitchedLanduseTotal_ = 0;
     double stitchedLanduseMpp_ = 0.0;
     int extractedLanduseKey_ = -1;
+    int stitchedLanduseKey_ = -1;
+    int landuseGen_ = 0;
     bool fallbackGraphAccepted_ = false;
     int customExtractCounter_ = 10000;
     bool userZoomed_ = false;
