@@ -41,8 +41,12 @@ public:
     // 偏远景点无高德路网覆盖、明确回退为示意路网时放行显示
     void acceptFallbackGraph();
     void updateCongestion(double clockSeconds);  // 时间轴变化后重着色
-    void showSinglePath(const ts::ArrayList<ts::NodeId>& path);
-    void showRoundTripPath(const ts::ArrayList<ts::NodeId>& path);
+    void showSinglePath(const ts::ArrayList<ts::NodeId>& path,
+                        const ts::ArrayList<uint8_t>& modes = {},
+                        bool multimodalHighlight = false);
+    void showRoundTripPath(const ts::ArrayList<ts::NodeId>& path,
+                           const ts::ArrayList<uint8_t>& modes = {},
+                           bool multimodalHighlight = false);
     void clearOverlay();
     void setStart(ts::NodeId node);
     void setTargets(const ts::ArrayList<ts::NodeId>& targets);
@@ -167,7 +171,9 @@ private:
                                 QGraphicsPixmapItem* targetItem, int gen, int depth);
     void drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
                          const QColor& coreColor,
-                         const QColor& haloColor);
+                         const QColor& haloColor,
+                         const ts::ArrayList<uint8_t>& modes = {},
+                         bool multimodalHighlight = false);
     // 用已缓存的路线重新生成缎带图元。缩放/换级后叠加层会被整体重建，
     // 若不重新画一遍路线就会「一缩放路线就消失」。
     void redrawCachedRoute();
@@ -241,6 +247,8 @@ private:
     // ---- 路线状态（供缩放后重绘，问题：路线在缩放后消失）----
     // 保存最近一次要显示的路线，使 refreshZoomDependentOverlays() 能重建缎带。
     ts::ArrayList<ts::NodeId> routePath_;
+    ts::ArrayList<uint8_t> routeModes_;
+    bool routeMultimodal_ = false;
     QColor routeCore_ = QColor(22, 119, 255);
     QColor routeHalo_ = QColor(22, 119, 255, 85);
     bool hasRoute_ = false;

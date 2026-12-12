@@ -1544,14 +1544,19 @@ void MapView::fetchSingleTile(const QString& layerKey,
 }
 
 QColor MapView::roadColor(double congestion) const {
-    const int alpha = (layerMode_ == MapLayerMode::Schematic) ? 245 : 155;
-    if (congestion >= 0.72) {
-        return QColor(34, 197, 94, alpha);
+    const int alpha = (layerMode_ == MapLayerMode::Schematic)
+                          ? 245
+                          : (layerMode_ == MapLayerMode::Amap2D ? 215 : 185);
+    if (congestion >= 0.76) {
+        return QColor(34, 197, 94, alpha);   // 畅通：翠绿
     }
-    if (congestion >= 0.45) {
-        return QColor(245, 158, 11, alpha);
+    if (congestion >= 0.56) {
+        return QColor(245, 158, 11, alpha);  // 缓行：琥珀黄
     }
-    return QColor(239, 68, 68, alpha);
+    if (congestion >= 0.38) {
+        return QColor(239, 68, 68, alpha);   // 拥堵：鲜红
+    }
+    return QColor(185, 28, 28, alpha);       // 严重拥堵：深暗红
 }
 
 double MapView::viewScale() const {
@@ -1732,7 +1737,7 @@ void MapView::drawRoads() {
         const auto& a = g.node(edge.u);
         const auto& b = g.node(edge.v);
         const QLineF seg(mapPoint(a.x, a.y), mapPoint(b.x, b.y));
-        const bool mainRoad = (edge.mask & ts::kModeShuttle) != 0;
+        const bool mainRoad = edge.isMajorRoad();
 
         if (!realMap) {
             QPen casingPen(mapSkin(mainRoad ? QColor(255, 255, 255) : QColor(226, 232, 240)));
@@ -1943,6 +1948,8 @@ void MapView::clearOverlay() {
     pathItems_.clear();
     hasRoute_ = false;
     routePath_.clear();
+    routeModes_.clear();
+    routeMultimodal_ = false;
 }
 
 // 缩放后重建叠加层时复现路线。绕开 drawRouteRibbon 里的 clearOverlay：
@@ -1950,17 +1957,23 @@ void MapView::clearOverlay() {
 void MapView::redrawCachedRoute() {
     if (!hasRoute_ || routePath_.size() < 2 || service_ == nullptr) return;
     const ts::ArrayList<ts::NodeId> path = routePath_;
+    const ts::ArrayList<uint8_t> modes = routeModes_;
+    const bool mm = routeMultimodal_;
     const QColor core = routeCore_;
     const QColor halo = routeHalo_;
-    drawRouteRibbon(path, core, halo);
+    drawRouteRibbon(path, core, halo, modes, mm);
 }
 
 void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
                               const QColor& coreColor,
-                              const QColor& haloColor) {
+                              const QColor& haloColor,
+                              const ts::ArrayList<uint8_t>& modes,
+                              bool multimodalHighlight) {
     clearOverlay();
     // 缓存本次路线，缩放重建叠加层时由 redrawCachedRoute() 复现。
     routePath_ = path;
+    routeModes_ = modes;
+    routeMultimodal_ = multimodalHighlight;
     routeCore_ = coreColor;
     routeHalo_ = haloColor;
     hasRoute_ = path.size() >= 2 && service_ != nullptr;
@@ -1969,10 +1982,6 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
     const double s = pxToScene(1.0);  // 屏幕像素 -> 场景单位：路径缎带宽度不随缩放膨胀
 
     // ---- 双向重叠消解 ----
-    // 往返路线会沿同一条路正反各走一遍，两段缎带完全重合、无法区分。
-    // 做法：对有反向孪生段的线段，沿「行进方向右侧」横向偏移一个常量。
-    // 因为反向线段的垂直向量自动取反，同一规则会把两个方向推到路的两侧，
-    // 天然互不重叠，也不需要知道道路实际宽度。
     std::vector<QPointF> pts;
     pts.reserve(static_cast<size_t>(path.size()));
     for (int i = 0; i < path.size(); ++i) {
@@ -1988,14 +1997,12 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
     }
     const double laneOffset = 3.4 * s;  // 屏幕像素 -> 场景单位
 
-    // 每段是否与反向孪生段重叠。
     auto isDuplex = [&](int i) {
         const int a = path[i], b = path[i + 1];
         const auto key = std::make_pair(std::min(a, b), std::max(a, b));
         const auto it = segCount.find(key);
         return it != segCount.end() && it->second >= 2;
     };
-    // 线段 i 的平移量（纯横向）：返回的是要叠加到两个端点上的偏移向量。
     auto offsetFor = [&](int i, QPointF* delta) {
         if (!isDuplex(i)) {
             *delta = QPointF(0.0, 0.0);
@@ -2010,12 +2017,65 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
             *delta = QPointF(0.0, 0.0);
             return;
         }
-        // 行进方向右侧：单位法向量 (-dy, dx) / len 即逆时针转 90°
         *delta = QPointF(-dy / len * laneOffset, dx / len * laneOffset);
     };
 
-    QPainterPath pp;
-    {
+    auto primaryMode = [](uint8_t m) -> uint8_t {
+        if (m & ts::kModeShuttle) return ts::kModeShuttle;
+        if (m & ts::kModeBike) return ts::kModeBike;
+        return ts::kModeWalk;
+    };
+
+    const bool hasModes = (modes.size() == path.size() - 1);
+    bool hasFastMode = false;
+    if (hasModes) {
+        for (int i = 0; i < modes.size(); ++i) {
+            const uint8_t pm = primaryMode(modes[i]);
+            if (pm == ts::kModeBike || pm == ts::kModeShuttle) {
+                hasFastMode = true;
+                break;
+            }
+        }
+    }
+    const bool useModeStyling = hasModes && (multimodalHighlight || hasFastMode);
+
+    auto drawArrowsForRange = [&](int segBegin, int segEnd, double stepPx, const QColor& arrowCol) {
+        double accDist = 0.0;
+        const double arrowStep = stepPx * s;
+        for (int i = segBegin; i < segEnd; ++i) {
+            QPointF d(0.0, 0.0);
+            offsetFor(i, &d);
+            const QPointF a = pts[static_cast<size_t>(i)] + d;
+            const QPointF b = pts[static_cast<size_t>(i + 1)] + d;
+            const double dx = b.x() - a.x();
+            const double dy = b.y() - a.y();
+            const double len = std::hypot(dx, dy);
+            accDist += len;
+            if (len < 7.0 * s || accDist < arrowStep) continue;
+            accDist = 0.0;
+
+            const QPointF mid((a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5);
+            const double ux = dx / len;
+            const double uy = dy / len;
+            const double px = -uy;
+            const double py = ux;
+
+            QPainterPath chevron;
+            chevron.moveTo(mid.x() - ux * 3.0 * s + px * 2.6 * s,
+                           mid.y() - uy * 3.0 * s + py * 2.6 * s);
+            chevron.lineTo(mid.x() + ux * 2.5 * s, mid.y() + uy * 2.5 * s);
+            chevron.lineTo(mid.x() - ux * 3.0 * s - px * 2.6 * s,
+                           mid.y() - uy * 3.0 * s - py * 2.6 * s);
+
+            auto* arrow = scene_->addPath(
+                chevron, QPen(arrowCol, 1.8 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            arrow->setZValue(5.5);
+            pathItems_.append(arrow);
+        }
+    };
+
+    if (!useModeStyling) {
+        QPainterPath pp;
         bool subOpen = false;
         QPointF prevDelta(0.0, 0.0);
         for (int i = 0; i + 1 < path.size(); ++i) {
@@ -2023,7 +2083,6 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
             offsetFor(i, &d);
             const QPointF a = pts[static_cast<size_t>(i)] + d;
             const QPointF b = pts[static_cast<size_t>(i + 1)] + d;
-            // 偏移量相同则延续同一条子路径，保证圆角连接连续。
             if (!subOpen || (d - prevDelta).manhattanLength() > 1e-6) {
                 pp.moveTo(a);
                 subOpen = true;
@@ -2031,61 +2090,249 @@ void MapView::drawRouteRibbon(const ts::ArrayList<ts::NodeId>& path,
             pp.lineTo(b);
             prevDelta = d;
         }
+
+        auto* halo = scene_->addPath(pp, QPen(haloColor, 13.0 * s, Qt::SolidLine,
+                                              Qt::RoundCap, Qt::RoundJoin));
+        halo->setZValue(4.5);
+        pathItems_.append(halo);
+
+        auto* border = scene_->addPath(pp, QPen(QColor(255, 255, 255, 245), 8.2 * s, Qt::SolidLine,
+                                                Qt::RoundCap, Qt::RoundJoin));
+        border->setZValue(4.8);
+        pathItems_.append(border);
+
+        auto* core = scene_->addPath(pp, QPen(coreColor, 5.2 * s, Qt::SolidLine,
+                                              Qt::RoundCap, Qt::RoundJoin));
+        core->setZValue(5.0);
+        pathItems_.append(core);
+
+        drawArrowsForRange(0, path.size() - 1, 45.0, QColor(255, 255, 255, 240));
+        return;
     }
 
-    auto* halo = scene_->addPath(pp, QPen(haloColor, 13.0 * s, Qt::SolidLine,
-                                          Qt::RoundCap, Qt::RoundJoin));
-    halo->setZValue(4.5);
-    pathItems_.append(halo);
+    // ---- 混合交通分段渲染：按通行方式分色与线型（步行虚线 / 骑行蓝带 / 电瓶车紫带）+ 换乘点徽章 ----
+    const int segTotal = path.size() - 1;
+    int segStart = 0;
+    while (segStart < segTotal) {
+        const uint8_t m = primaryMode(modes[segStart]);
+        int segEnd = segStart + 1;
+        while (segEnd < segTotal && primaryMode(modes[segEnd]) == m) {
+            ++segEnd;
+        }
 
-    auto* border = scene_->addPath(pp, QPen(QColor(255, 255, 255, 245), 8.2 * s, Qt::SolidLine,
-                                            Qt::RoundCap, Qt::RoundJoin));
-    border->setZValue(4.8);
-    pathItems_.append(border);
+        QPainterPath subPath;
+        bool subOpen = false;
+        QPointF prevDelta(0.0, 0.0);
+        for (int i = segStart; i < segEnd; ++i) {
+            QPointF d(0.0, 0.0);
+            offsetFor(i, &d);
+            const QPointF a = pts[static_cast<size_t>(i)] + d;
+            const QPointF b = pts[static_cast<size_t>(i + 1)] + d;
+            if (!subOpen || (d - prevDelta).manhattanLength() > 1e-6) {
+                subPath.moveTo(a);
+                subOpen = true;
+            }
+            subPath.lineTo(b);
+            prevDelta = d;
+        }
 
-    auto* core = scene_->addPath(pp, QPen(coreColor, 5.2 * s, Qt::SolidLine,
-                                          Qt::RoundCap, Qt::RoundJoin));
-    core->setZValue(5.0);
-    pathItems_.append(core);
+        if (m == ts::kModeWalk) {
+            // 步行段：柔和青绿光晕 + 白色底衬 + 醒目青绿色虚线（与乘车实线一眼区分）
+            auto* halo = scene_->addPath(
+                subPath,
+                QPen(QColor(16, 185, 129, 80), 11.5 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            halo->setZValue(4.4);
+            pathItems_.append(halo);
 
-    double accDist = 0.0;
-    const double arrowStep = 45.0 * s;
-    for (int i = 0; i + 1 < path.size(); ++i) {
+            auto* border = scene_->addPath(
+                subPath, QPen(QColor(255, 255, 255, 245), 7.6 * s, Qt::SolidLine,
+                              Qt::RoundCap, Qt::RoundJoin));
+            border->setZValue(4.7);
+            pathItems_.append(border);
+
+            QPen walkPen(QColor(5, 150, 105), 4.4 * s, Qt::CustomDashLine,
+                         Qt::RoundCap, Qt::RoundJoin);
+            walkPen.setDashPattern({2.0, 2.0});
+            auto* core = scene_->addPath(subPath, walkPen);
+            core->setZValue(5.0);
+            pathItems_.append(core);
+        } else if (m == ts::kModeBike) {
+            // 自行车骑行段：天蓝高饱和实线缎带 + 白色方向箭头
+            auto* halo = scene_->addPath(
+                subPath,
+                QPen(QColor(14, 165, 233, 100), 14.0 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            halo->setZValue(4.5);
+            pathItems_.append(halo);
+
+            auto* border = scene_->addPath(
+                subPath, QPen(QColor(255, 255, 255, 250), 8.8 * s, Qt::SolidLine,
+                              Qt::RoundCap, Qt::RoundJoin));
+            border->setZValue(4.8);
+            pathItems_.append(border);
+
+            auto* core = scene_->addPath(
+                subPath,
+                QPen(QColor(2, 132, 199), 5.8 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            core->setZValue(5.1);
+            pathItems_.append(core);
+
+            drawArrowsForRange(segStart, segEnd, 38.0, QColor(255, 255, 255, 245));
+        } else {
+            // 电瓶车/观光车干线段：深紫高饱和加粗快线缎带 + 白色方向箭头
+            auto* halo = scene_->addPath(
+                subPath,
+                QPen(QColor(124, 58, 237, 110), 15.5 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            halo->setZValue(4.6);
+            pathItems_.append(halo);
+
+            auto* border = scene_->addPath(
+                subPath, QPen(QColor(255, 255, 255, 252), 9.6 * s, Qt::SolidLine,
+                              Qt::RoundCap, Qt::RoundJoin));
+            border->setZValue(4.9);
+            pathItems_.append(border);
+
+            auto* core = scene_->addPath(
+                subPath,
+                QPen(QColor(124, 58, 237), 6.4 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            core->setZValue(5.2);
+            pathItems_.append(core);
+
+            drawArrowsForRange(segStart, segEnd, 36.0, QColor(255, 255, 255, 250));
+        }
+
+        segStart = segEnd;
+    }
+
+    // ---- 换乘点 / 取还车 / 上下车徽章（带矩形避让，避开起终点图钉与相邻换乘标签） ----
+    QList<QRectF> placedBadges;
+    if (!pts.empty()) {
+        // 起终点图钉大致占据节点上方 [-16, +16] x [-38, +6] px 区域，预先加入避让列表
+        placedBadges.append(QRectF(pts.front().x() - 18.0 * s, pts.front().y() - 40.0 * s,
+                                   36.0 * s, 46.0 * s));
+        placedBadges.append(QRectF(pts.back().x() - 18.0 * s, pts.back().y() - 40.0 * s,
+                                   36.0 * s, 46.0 * s));
+    }
+    auto addTransferMarker = [&](const QPointF& pos, const QString& tagText,
+                                 const QColor& accent, double prefOffsetY, bool drawNodeRing) {
+        if (drawNodeRing) {
+            const double rOuter = 6.5 * s;
+            const double rInner = 3.0 * s;
+            auto* ring = scene_->addEllipse(pos.x() - rOuter, pos.y() - rOuter,
+                                            rOuter * 2.0, rOuter * 2.0,
+                                            QPen(accent, 2.4 * s), QBrush(Qt::white));
+            ring->setZValue(7.4);
+            pathItems_.append(ring);
+
+            auto* dot = scene_->addEllipse(pos.x() - rInner, pos.y() - rInner,
+                                           rInner * 2.0, rInner * 2.0,
+                                           Qt::NoPen, QBrush(accent));
+            dot->setZValue(7.5);
+            pathItems_.append(dot);
+        }
+
+        QFont f(QStringLiteral("Microsoft YaHei UI"), 8, QFont::Bold);
+        const QFontMetricsF fm(f);
+        const QRectF br = fm.boundingRect(tagText);
+        const double padX = 6.5;
+        const double padY = 2.8;
+        const double pillW = (br.width() + padX * 2.0) * s;
+        const double pillH = (br.height() + padY * 2.0) * s;
+
+        const double candidates[6][2] = {
+            {0.0, prefOffsetY},
+            {0.0, -prefOffsetY},
+            {42.0, prefOffsetY},
+            {-42.0, prefOffsetY},
+            {42.0, -prefOffsetY},
+            {-42.0, -prefOffsetY},
+        };
+        QRectF chosenRect;
+        for (int k = 0; k < 6; ++k) {
+            const double px = pos.x() + candidates[k][0] * s - pillW * 0.5;
+            const double py = pos.y() + candidates[k][1] * s - pillH * 0.5;
+            const QRectF cand(px, py, pillW, pillH);
+            bool overlap = false;
+            for (const QRectF& used : placedBadges) {
+                if (used.adjusted(-2.0 * s, -2.0 * s, 2.0 * s, 2.0 * s).intersects(cand)) {
+                    overlap = true;
+                    break;
+                }
+            }
+            if (!overlap || k == 0) {
+                chosenRect = cand;
+                if (!overlap) break;
+            }
+        }
+        placedBadges.append(chosenRect);
+        const double pillX = chosenRect.left();
+        const double pillY = chosenRect.top();
+
+        QPainterPath pill;
+        pill.addRoundedRect(chosenRect, pillH * 0.48, pillH * 0.48);
+        const QColor bg = travel::ui::MapStyle::darkSkin ? QColor(24, 34, 52, 242)
+                                                         : QColor(255, 255, 255, 246);
+        auto* bgItem = scene_->addPath(pill, QPen(accent, 1.5 * s), QBrush(bg));
+        bgItem->setZValue(7.6);
+        pathItems_.append(bgItem);
+
+        auto* txt = scene_->addSimpleText(tagText, f);
+        txt->setBrush(travel::ui::MapStyle::darkSkin ? accent.lighter(145) : accent.darker(110));
+        txt->setScale(s);
+        txt->setPos(pillX + padX * s, pillY + (padY - 0.5) * s);
+        txt->setZValue(7.7);
+        pathItems_.append(txt);
+    };
+
+    // 起点即直接乘车/骑行时，在起点图钉下方附带一行紧凑提示徽章（避免遮挡起点图钉）
+    if (segTotal > 0) {
+        const uint8_t m0 = primaryMode(modes[0]);
+        if (m0 == ts::kModeShuttle) {
+            addTransferMarker(pts[0], QStringLiteral("起点乘电瓶车"), QColor(124, 58, 237), 20.0, false);
+        } else if (m0 == ts::kModeBike) {
+            addTransferMarker(pts[0], QStringLiteral("起点取车骑行"), QColor(2, 132, 199), 20.0, false);
+        }
+    }
+
+    int badgeIdx = 0;
+    for (int i = 1; i < segTotal; ++i) {
+        const uint8_t prevM = primaryMode(modes[i - 1]);
+        const uint8_t curM = primaryMode(modes[i]);
+        if (prevM == curM) continue;
+
+        QString tag;
+        QColor accent(124, 58, 237);
+        if (curM == ts::kModeShuttle) {
+            tag = QStringLiteral("换乘电瓶车");
+            accent = QColor(124, 58, 237);
+        } else if (curM == ts::kModeBike) {
+            tag = QStringLiteral("取车骑行");
+            accent = QColor(2, 132, 199);
+        } else if (prevM == ts::kModeShuttle) {
+            tag = QStringLiteral("下车步行");
+            accent = QColor(5, 150, 105);
+        } else {
+            tag = QStringLiteral("还车步行");
+            accent = QColor(5, 150, 105);
+        }
+
         QPointF d(0.0, 0.0);
         offsetFor(i, &d);
-        const QPointF a = mapPoint(g.node(path[i]).x, g.node(path[i]).y) + d;
-        const QPointF b = mapPoint(g.node(path[i + 1]).x, g.node(path[i + 1]).y) + d;
-        const double dx = b.x() - a.x();
-        const double dy = b.y() - a.y();
-        const double len = std::hypot(dx, dy);
-        accDist += len;
-        if (len < 8.0 * s || accDist < arrowStep) continue;
-        accDist = 0.0;
-
-        const QPointF mid((a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5);
-        const double ux = dx / len;
-        const double uy = dy / len;
-        const double px = -uy;
-        const double py = ux;
-
-        QPainterPath chevron;
-        chevron.moveTo(mid.x() - ux * 3.0 * s + px * 2.6 * s, mid.y() - uy * 3.0 * s + py * 2.6 * s);
-        chevron.lineTo(mid.x() + ux * 2.5 * s, mid.y() + uy * 2.5 * s);
-        chevron.lineTo(mid.x() - ux * 3.0 * s - px * 2.6 * s, mid.y() - uy * 3.0 * s - py * 2.6 * s);
-
-        auto* arrow = scene_->addPath(chevron, QPen(QColor(255, 255, 255, 240), 1.8 * s,
-                                                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        arrow->setZValue(5.5);
-        pathItems_.append(arrow);
+        const double offsetY = (badgeIdx % 2 == 0) ? -21.0 : 21.0;
+        addTransferMarker(pts[static_cast<size_t>(i)] + d, tag, accent, offsetY, true);
+        ++badgeIdx;
     }
 }
 
-void MapView::showSinglePath(const ts::ArrayList<ts::NodeId>& path) {
-    drawRouteRibbon(path, QColor(22, 119, 255), QColor(22, 119, 255, 85));
+void MapView::showSinglePath(const ts::ArrayList<ts::NodeId>& path,
+                             const ts::ArrayList<uint8_t>& modes,
+                             bool multimodalHighlight) {
+    drawRouteRibbon(path, QColor(22, 119, 255), QColor(22, 119, 255, 85), modes, multimodalHighlight);
 }
 
-void MapView::showRoundTripPath(const ts::ArrayList<ts::NodeId>& path) {
-    drawRouteRibbon(path, QColor(124, 58, 237), QColor(124, 58, 237, 85));
+void MapView::showRoundTripPath(const ts::ArrayList<ts::NodeId>& path,
+                                const ts::ArrayList<uint8_t>& modes,
+                                bool multimodalHighlight) {
+    drawRouteRibbon(path, QColor(124, 58, 237), QColor(124, 58, 237, 85), modes, multimodalHighlight);
 }
 
 void MapView::setStart(ts::NodeId node) {

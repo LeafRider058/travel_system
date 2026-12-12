@@ -24,6 +24,7 @@ struct RoundTripPlan {
     bool ok = false;
     TspResult tsp;
     ArrayList<NodeId> path;      // 展开后的完整路网节点序列（闭环）
+    ArrayList<uint8_t> modes;    // path[i] -> path[i+1] 段所用通行方式
     ArrayList<NodeId> waypoints; // 用户选择的途经点（按访问顺序）
     double totalDistance = 0.0;
     double totalSeconds = 0.0;
@@ -35,6 +36,12 @@ public:
 
     bool selectSite(int index);
     void applyCustomGraph(DirectedGraph&& graph, ArrayList<PoiInfo>&& pois);
+    void setSiteKind(SiteKind kind) {
+        if (site_.kind != kind) {
+            site_.kind = kind;
+            landmarkDirty_ = true;
+        }
+    }
     int siteIndex() const { return siteIndex_; }
     const SiteInfo& site() const { return site_; }
     const DirectedGraph& graph() const { return graph_; }
@@ -62,7 +69,8 @@ public:
     RouteResult planMultimodal(NodeId source, NodeId target, double clockSeconds) const;
 
     RoundTripPlan planRoundTrip(NodeId start, const ArrayList<NodeId>& targets, TspAlgorithm algo,
-                                Metric metric, double clockSeconds) const;
+                                Metric metric, double clockSeconds,
+                                uint8_t modeMask = kModeNone) const;
 
     // 同一查询下 Dijkstra / A* / 地标 A* 的对比（供 UI 展示与报告取数）
     struct AlgoCompare {

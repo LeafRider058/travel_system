@@ -76,8 +76,13 @@ void MapRenderer::drawRoads(QPainter* painter, const VectorTile& tile, const QTr
         for (const TileFeature& f : tile.features) {
             if (f.layer != TileLayerId::Roads) continue;
             const int cls = f.props.value(QStringLiteral("cls"), 0).toInt();
+            const int rcls = f.props.value(QStringLiteral("rcls"), cls == 1 ? 2 : 1).toInt();
             QPen pen(cls == 1 ? style_.mainCasing : style_.minorCasing);
-            pen.setWidthF(px(cls == 1 ? style_.mainCasingPx : style_.minorCasingPx));
+            const double widthPx =
+                (cls == 1 || rcls >= 2) ? style_.mainCasingPx
+                                        : (rcls == 1 ? style_.minorCasingPx
+                                                     : style_.minorCasingPx * 0.80);
+            pen.setWidthF(px(widthPx));
             pen.setCapStyle(Qt::RoundCap);
             pen.setJoinStyle(Qt::RoundJoin);
             painter->setPen(pen);
@@ -88,15 +93,21 @@ void MapRenderer::drawRoads(QPainter* painter, const VectorTile& tile, const QTr
     for (const TileFeature& f : tile.features) {
         if (f.layer != TileLayerId::Roads) continue;
         const int cls = f.props.value(QStringLiteral("cls"), 0).toInt();
+        const int rcls = f.props.value(QStringLiteral("rcls"), cls == 1 ? 2 : 1).toInt();
         QColor color = (roadColorFn_ != nullptr) ? roadColorFn_(f) : roadDefaultColor(f);
-        if (cls != 1) {
-            // 次要道路：把彩色压淡一点，避免主次抢视觉
-            QColor faded = mix(color, QColor(255, 255, 255), 0.35);
+        if (cls != 1 && rcls < 2) {
+            // 次要道路与步行小道略柔化（向底图色过渡而非纯白），深浅主题下都保持清晰路况色相
+            const double fade = (rcls == 0) ? 0.18 : 0.10;
+            QColor faded = mix(color, style_.background, fade);
             faded.setAlpha(color.alpha());
             color = faded;
         }
+        const double corePx =
+            (cls == 1 || rcls >= 2) ? style_.mainCorePx
+                                    : (rcls == 1 ? style_.minorCorePx * 1.05
+                                                 : style_.minorCorePx * 0.82);
         QPen pen(color);
-        pen.setWidthF(px(cls == 1 ? style_.mainCorePx : style_.minorCorePx));
+        pen.setWidthF(px(corePx));
         pen.setCapStyle(Qt::RoundCap);
         pen.setJoinStyle(Qt::RoundJoin);
         painter->setPen(pen);

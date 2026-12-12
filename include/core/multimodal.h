@@ -24,10 +24,15 @@ public:
     // 返回节点序列与每段通行方式；cost 为总时间（秒）
     RouteResult solve(NodeId source, NodeId target, double clockSeconds);
 
+    // 单源分层图最短时间（供多点回路在混合交通模式下建代价矩阵）
+    void singleSource(NodeId source, double clockSeconds, ArrayList<double>* outDist);
+
     int stateCount() const { return graph_ ? graph_->nodeCount() * 2 : 0; }
 
 private:
     double edgeTime(NodeId u, int arc, uint8_t mode, double clockSeconds) const;
+    bool nodeHasFastArc(NodeId u) const;
+    double switchPenalty(int fromLayer) const;
 
     const DirectedGraph* graph_ = nullptr;
     TransportProfile profile_;
@@ -35,6 +40,7 @@ private:
     MinIndexHeap heap_;
     ArrayList<double> dist_;
     ArrayList<int> prevState_;
+    ArrayList<int> prevArc_;
     ArrayList<uint8_t> stateMode_;
     ArrayList<char> done_;
 };

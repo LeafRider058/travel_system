@@ -319,7 +319,7 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
         const double ay = -a.y;
         const double bx = b.x;
         const double by = -b.y;
-        const bool main = (edge.mask & ts::kModeShuttle) != 0;
+        const bool main = edge.isMajorRoad();
         if (!detailed && !main) continue;
         // 只要路段包围盒与瓦片相交就保留：高缩放下瓦片很小，长路段两端点
         // 可能都在瓦片外但线段穿过瓦片，仅判端点会导致缩放后道路断裂。
@@ -333,6 +333,7 @@ VectorTile TileSource::buildTile(int zoom, int tx, int ty) const {
         f.points.append(toLocal(ax, ay));
         f.points.append(toLocal(bx, by));
         f.props.insert(QStringLiteral("cls"), main ? 1 : 0);
+        f.props.insert(QStringLiteral("rcls"), static_cast<int>(edge.roadClass));
         f.props.insert(QStringLiteral("eid"), e);
         tile.features.append(f);
     }

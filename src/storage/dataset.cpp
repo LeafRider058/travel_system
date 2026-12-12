@@ -234,34 +234,154 @@ bool Dataset::buildSite(int index, DirectedGraph* graph, ArrayList<PoiInfo>* poi
         }
     }
 
-    auto addRoad = [&](int u, int v, double idealSpeed, uint8_t mask, bool mainRoad) {
-        const double len = graph->euclidean(static_cast<NodeId>(u), static_cast<NodeId>(v)) *
-                           rng.between(1.02, 1.12);
-        const double cOff = mainRoad ? rng.between(0.78, 0.95) : rng.between(0.85, 1.0);
-        const double cPeak = mainRoad ? rng.between(0.28, 0.52) : rng.between(0.45, 0.72);
-        graph->addEdge(u, v, len, idealSpeed, mask, cOff, cPeak, true);
+    // 选取非对称的城市/园区干线骨架与 3 个局部交通热点（出入口闸口、核心游览/食堂区、次枢纽瓶颈），
+    // 消除「全图规整红框 + 同步齐变」的失真规律感。
+    const bool isCampus = (info.kind == SiteKind::Campus);
+    const int arteryRow = 1 + rng.range(rows - 2);  // 1..5
+    const int arteryCol = 1 + rng.range(cols - 2);  // 1..5
+    const int gateEdgeSide = rng.range(4);          // 0=上 1=下 2=左 3=右
+    const int gatePos = 1 + rng.range(cols - 2);
+    int gateR = 0, gateC = gatePos;
+    if (gateEdgeSide == 1) {
+        gateR = rows - 1;
+        gateC = gatePos;
+    } else if (gateEdgeSide == 2) {
+        gateR = gatePos;
+        gateC = 0;
+    } else if (gateEdgeSide == 3) {
+        gateR = gatePos;
+        gateC = cols - 1;
+    }
+    const NodeId gateNode = grid[gateR][gateC];
+    const NodeId coreNode = grid[arteryRow][arteryCol];
+    const int hubR = (arteryRow + 2 + rng.range(2)) % rows;
+    const int hubC = (arteryCol + 2 + rng.range(2)) % cols;
+    const NodeId hubNode = grid[hubR][hubC];
+
+    struct Hotspot {
+        double x;
+        double y;
+        double radius;
+        double strength;
+        DirectedGraph::TrafficProfile profile;
+    };
+    const Hotspot hotspots[3] = {
+        {graph->node(gateNode).x, graph->node(gateNode).y, rng.between(155.0, 215.0),
+         rng.between(0.78, 0.98), DirectedGraph::TrafficProfile::Commute},
+        {graph->node(coreNode).x, graph->node(coreNode).y, rng.between(145.0, 210.0),
+         rng.between(0.72, 0.95),
+         isCampus ? DirectedGraph::TrafficProfile::CampusPulse
+                  : DirectedGraph::TrafficProfile::ScenicMidday},
+        {graph->node(hubNode).x, graph->node(hubNode).y, rng.between(115.0, 175.0),
+         rng.between(0.62, 0.88), DirectedGraph::TrafficProfile::Bottleneck},
     };
 
-    // 主干道（环形）：步行 + 自行车 + 电瓶车
+    // 每条横向/纵向走廊拥有独立的平滑负荷、相位与波纹，避免相邻平行道路同质化
+    double rowLoad[7], rowShift[7], rowPhase[7];
+    double colLoad[7], colShift[7], colPhase[7];
+    for (int i = 0; i < 7; ++i) {
+        rowLoad[i] = rng.between(0.15, 0.92);
+        rowShift[i] = rng.between(-0.62, 0.62);
+        rowPhase[i] = rng.between(0.0, 6.2831853);
+        colLoad[i] = rng.between(0.15, 0.92);
+        colShift[i] = rng.between(-0.62, 0.62);
+        colPhase[i] = rng.between(0.0, 6.2831853);
+    }
+
+    auto addRoad = [&](int u, int v, double idealSpeed, uint8_t mask, uint8_t roadClass,
+                       double corridorLoad, double corridorShift, double corridorPhase) {
+        const double len = graph->euclidean(static_cast<NodeId>(u), static_cast<NodeId>(v)) *
+                           rng.between(1.02, 1.12);
+        const double mx = 0.5 * (graph->node(u).x + graph->node(v).x);
+        const double my = 0.5 * (graph->node(u).y + graph->node(v).y);
+
+        double totalHot = 0.0;
+        double bestHot = 0.0;
+        DirectedGraph::TrafficProfile bestProf =
+            isCampus ? DirectedGraph::TrafficProfile::CampusPulse
+                     : DirectedGraph::TrafficProfile::Commute;
+        for (int k = 0; k < 3; ++k) {
+            const double dx = mx - hotspots[k].x;
+            const double dy = my - hotspots[k].y;
+            const double inv2r2 = 1.0 / (2.0 * hotspots[k].radius * hotspots[k].radius);
+            const double inf = hotspots[k].strength * std::exp(-(dx * dx + dy * dy) * inv2r2);
+            totalHot += inf;
+            if (inf > bestHot) {
+                bestHot = inf;
+                bestProf = hotspots[k].profile;
+            }
+        }
+        if (totalHot > 1.0) totalHot = 1.0;
+
+        const double stress =
+            0.44 * bestHot + 0.14 * (totalHot - bestHot) + 0.28 * corridorLoad +
+            (roadClass == 2 ? 0.14 : (roadClass == 1 ? 0.04 : -0.05));
+        double cOff = 0.97 - 0.11 * stress + rng.between(-0.02, 0.02);
+        double cPeak = 0.84 - 0.66 * stress + rng.between(-0.04, 0.04);
+        if (cOff > 0.99) cOff = 0.99;
+        if (cOff < 0.78) cOff = 0.78;
+        if (cPeak > 0.90) cPeak = 0.90;
+        if (cPeak < 0.18) cPeak = 0.18;
+        if (cPeak > cOff - 0.06) cPeak = cOff - 0.06;
+
+        DirectedGraph::TrafficProfile prof = bestProf;
+        if (bestHot < 0.30) {
+            if (roadClass == 0 || corridorLoad < 0.48) {
+                prof = DirectedGraph::TrafficProfile::QuietBackroad;
+            } else if (!isCampus && roadClass >= 1 && corridorLoad > 0.65) {
+                prof = DirectedGraph::TrafficProfile::ScenicMidday;
+            } else {
+                prof = isCampus ? DirectedGraph::TrafficProfile::CampusPulse
+                                : DirectedGraph::TrafficProfile::Commute;
+            }
+        } else if (bestHot > 0.72 && roadClass >= 1 && corridorLoad > 0.58) {
+            prof = DirectedGraph::TrafficProfile::Bottleneck;
+        }
+
+        const double shift = corridorShift + rng.between(-0.15, 0.15);
+        const double phase = corridorPhase + (mx * 0.0028 + my * 0.0021);
+        const double bias = (bestHot > 0.42) ? (0.20 * (bestHot - 0.35)) : 0.0;
+
+        const EdgeId eid = graph->addEdge(u, v, len, idealSpeed, mask, cOff, cPeak, true);
+        graph->setEdgeTraffic(eid, roadClass, prof, shift, phase, bias);
+    };
+
+    // 主干道（外环 + 内部十字干线）：支持快行交通（景区电瓶车 / 校园高速自行车道）
+    const uint8_t majorMask = isCampus
+                                  ? static_cast<uint8_t>(kModeWalk | kModeBike)
+                                  : static_cast<uint8_t>(kModeWalk | kModeBike | kModeShuttle);
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c + 1 < cols; ++c) {
-            const bool ring = (r == 0 || r == rows - 1 || c == 0 || c == cols - 2);
-            addRoad(grid[r][c], grid[r][c + 1], ring ? 6.0 : 3.4,
-                    ring ? (kModeWalk | kModeBike | kModeShuttle) : (kModeWalk | kModeBike), ring);
+            const bool isMajor =
+                (r == 0 || r == rows - 1 || r == arteryRow);
+            const uint8_t cls = isMajor ? 2 : 1;
+            const double spd = isMajor ? rng.between(5.4, 6.6) : rng.between(3.0, 4.0);
+            const uint8_t mask = isMajor ? majorMask
+                                         : static_cast<uint8_t>(kModeWalk | kModeBike);
+            addRoad(grid[r][c], grid[r][c + 1], spd, mask, cls,
+                    rowLoad[r], rowShift[r], rowPhase[r]);
         }
     }
     for (int c = 0; c < cols; ++c) {
         for (int r = 0; r + 1 < rows; ++r) {
-            const bool ring = (c == 0 || c == cols - 1 || r == 0 || r == rows - 2);
-            addRoad(grid[r][c], grid[r + 1][c], ring ? 6.0 : 3.4,
-                    ring ? (kModeWalk | kModeBike | kModeShuttle) : (kModeWalk | kModeBike), ring);
+            const bool isMajor =
+                (c == 0 || c == cols - 1 || c == arteryCol);
+            const uint8_t cls = isMajor ? 2 : 1;
+            const double spd = isMajor ? rng.between(5.4, 6.6) : rng.between(3.0, 4.0);
+            const uint8_t mask = isMajor ? majorMask
+                                         : static_cast<uint8_t>(kModeWalk | kModeBike);
+            addRoad(grid[r][c], grid[r + 1][c], spd, mask, cls,
+                    colLoad[c], colShift[c], colPhase[c]);
         }
     }
-    // 对角小路：仅步行 / 自行车
+    // 对角林荫小道 / 园区捷径：仅限步行（与主干道快行交通形成清晰的混合交通取舍）
     for (int r = 0; r + 1 < rows; ++r) {
         for (int c = 0; c + 1 < cols; ++c) {
             if (((r + c) & 1) == 0) {
-                addRoad(grid[r][c], grid[r + 1][c + 1], 1.6, kModeWalk | kModeBike, false);
+                addRoad(grid[r][c], grid[r + 1][c + 1], rng.between(1.45, 1.75), kModeWalk, 0,
+                        0.5 * (rowLoad[r] + colLoad[c]) * 0.7,
+                        0.5 * (rowShift[r] + colShift[c]),
+                        0.5 * (rowPhase[r] + colPhase[c]));
             }
         }
     }
@@ -292,8 +412,13 @@ bool Dataset::buildSite(int index, DirectedGraph* graph, ArrayList<PoiInfo>* poi
             info.kind == SiteKind::Scenic ? kScenicLandmarkNames[i] : kBuildingNames[i],
             graph->node(anchor).x + ox, graph->node(anchor).y + oy, kind);
         const double len = std::sqrt(ox * ox + oy * oy) * rng.between(1.0, 1.25) + 6.0;
-        graph->addEdge(id, anchor, len, 1.4, kModeWalk, rng.between(0.9, 1.0),
-                       rng.between(0.6, 0.85), true);
+        const EdgeId bEid = graph->addEdge(id, anchor, len, 1.45, kModeWalk,
+                                           rng.between(0.88, 0.98), rng.between(0.58, 0.84), true);
+        graph->setEdgeTraffic(
+            bEid, 0,
+            isCampus ? DirectedGraph::TrafficProfile::CampusPulse
+                     : DirectedGraph::TrafficProfile::ScenicMidday,
+            rng.between(-0.45, 0.45), rng.between(0.0, 6.2831853), 0.04);
         if (pois) {
             PoiInfo p;
             p.nodeId = id;
@@ -328,8 +453,14 @@ bool Dataset::buildSite(int index, DirectedGraph* graph, ArrayList<PoiInfo>* poi
         const NodeId id = graph->addNode(name, graph->node(anchor).x + ox,
                                          graph->node(anchor).y + oy, NodeKind::Facility);
         const double len = std::sqrt(ox * ox + oy * oy) * rng.between(1.0, 1.2) + 4.0;
-        graph->addEdge(id, anchor, len, 1.4, kModeWalk, rng.between(0.92, 1.0),
-                       rng.between(0.62, 0.88), true);
+        const EdgeId fEid = graph->addEdge(id, anchor, len, 1.45, kModeWalk,
+                                           rng.between(0.90, 0.99), rng.between(0.64, 0.88), true);
+        graph->setEdgeTraffic(
+            fEid, 0,
+            (cat == 1 || cat == 4) ? (isCampus ? DirectedGraph::TrafficProfile::CampusPulse
+                                               : DirectedGraph::TrafficProfile::ScenicMidday)
+                                   : DirectedGraph::TrafficProfile::QuietBackroad,
+            rng.between(-0.45, 0.45), rng.between(0.0, 6.2831853), 0.02);
         if (pois) {
             PoiInfo p;
             p.nodeId = id;

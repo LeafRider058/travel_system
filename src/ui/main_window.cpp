@@ -301,7 +301,9 @@ void MainWindow::buildUi() {
 
     stepsList_ = new QListWidget(etaCard);
     stepsList_->setVisible(false);
-    stepsList_->setMaximumHeight(156);
+    stepsList_->setWordWrap(true);
+    stepsList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    stepsList_->setMaximumHeight(196);
     stepsList_->setStyleSheet(QStringLiteral(
         "QListWidget { background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; font-size:12px; }"
         "QListWidget::item { padding:4px 8px; }"));
@@ -329,9 +331,9 @@ void MainWindow::buildUi() {
     };
     const QList<TimePreset> presets = {
         {QStringLiteral("现在"), -1.0, QStringLiteral("跳到当前时刻")},
-        {QStringLiteral("早高峰"), 8.0, QStringLiteral("08:00 上班高峰，主干道最拥挤")},
-        {QStringLiteral("午间"), 12.5, QStringLiteral("12:30 平峰，通行基本顺畅")},
-        {QStringLiteral("晚高峰"), 18.0, QStringLiteral("18:00 返程高峰")},
+        {QStringLiteral("早高峰"), 8.0, QStringLiteral("08:00 通勤与入园早高峰，出入口干线易拥堵")},
+        {QStringLiteral("午间"), 12.5, QStringLiteral("12:30 核心景点/食堂区域繁忙，外围干线通畅")},
+        {QStringLiteral("晚高峰"), 18.0, QStringLiteral("18:00 返程与下班晚高峰，主干出口易缓行拥堵")},
     };
     for (const TimePreset& p : presets) {
         auto* chip = new QPushButton(p.label, condBox);
@@ -358,11 +360,19 @@ void MainWindow::buildUi() {
     auto* metricRow = new QHBoxLayout();
     metricRow->addWidget(new QLabel(QStringLiteral("偏好策略："), condBox));
     metricCombo_ = new QComboBox(condBox);
-    metricCombo_->addItem(QStringLiteral("最短距离"), static_cast<int>(ts::Metric::Distance));
-    metricCombo_->addItem(QStringLiteral("实时最快（含拥挤度）"), static_cast<int>(ts::Metric::Time));
-    metricCombo_->addItem(QStringLiteral("混合交通最快"), static_cast<int>(ts::Metric::MultimodalTime));
+    metricCombo_->addItem(QStringLiteral("最短距离（步行）"),
+                          static_cast<int>(ts::Metric::Distance));
+    metricCombo_->addItem(QStringLiteral("实时最快（步行·避拥堵）"),
+                          static_cast<int>(ts::Metric::Time));
+    metricCombo_->addItem(QStringLiteral("混合交通最快（步行+电瓶车）"),
+                          static_cast<int>(ts::Metric::MultimodalTime));
+    metricCombo_->setToolTip(QStringLiteral(
+        "最短距离：纯步行，按实际路网最短距离选路\n"
+        "实时最快：纯步行，结合当前道路拥堵度自动绕行拥堵路段\n"
+        "混合交通最快：分层图求解，智能组合步行与电瓶车/自行车（含候车取车换乘代价）"));
     metricRow->addWidget(metricCombo_, 1);
     condLayout->addLayout(metricRow);
+    updateMetricComboLabels();
 
     // 算法与性能测试：默认收起，不打扰只想找条路的人
     auto* advToggle = new QToolButton(condBox);
@@ -591,14 +601,15 @@ void MainWindow::buildUi() {
         QStringLiteral("路况："
                        "<span style='color:#22c55e;font-weight:800;'>━━</span> 畅通  "
                        "<span style='color:#f59e0b;font-weight:800;'>━━</span> 缓行  "
-                       "<span style='color:#ef4444;font-weight:800;'>━━</span> 拥堵  |  "
-                       "区块："
-                       "<span style='color:#60a5fa;font-weight:800;'>■</span> 湖泊  "
-                       "<span style='color:#86efac;font-weight:800;'>■</span> 绿化带  "
-                       "<span style='color:#d6cbb8;font-weight:800;'>■</span> 楼房  |  "
+                       "<span style='color:#ef4444;font-weight:800;'>━━</span> 拥堵  "
+                       "<span style='color:#b91c1c;font-weight:800;'>━━</span> 严重  |  "
+                       "混合路线："
+                       "<span style='color:#059669;font-weight:800;'>╌╌</span> 步行  "
+                       "<span style='color:#0284c7;font-weight:800;'>━━</span> 骑行  "
+                       "<span style='color:#7c3aed;font-weight:800;'>━━</span> 电瓶车  "
+                       "<span style='color:#7c3aed;font-weight:800;'>◎</span> 换乘  |  "
                        "<span style='color:#f97316;font-weight:800;'>●</span> 景点  "
-                       "<span style='color:#2563eb;font-weight:800;'>●</span> 教学楼  "
-                       "<span style='color:#0891b2;font-weight:800;'>◉</span> 基础设施（点击看详情）"),
+                       "<span style='color:#0891b2;font-weight:800;'>◉</span> 设施（点击看详情）"),
         mapCard);
     legendLabel->setTextFormat(Qt::RichText);
     legendLabel->setStyleSheet(QStringLiteral("font-size:11px; color:#475569;"));
@@ -645,6 +656,17 @@ void MainWindow::buildUi() {
     connect(siteCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &MainWindow::onSiteChanged);
     connect(timeSlider_, &QSlider::valueChanged, this, &MainWindow::onTimeChanged);
+    connect(metricCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (lastPlanKind_ == LastPlanKind::Single && map_ != nullptr &&
+            map_->start() != ts::kInvalidNode && !map_->targets().empty()) {
+            planSingleRouteInternal(false);
+        } else if (lastPlanKind_ == LastPlanKind::RoundTrip && map_ != nullptr &&
+                   map_->start() != ts::kInvalidNode && !map_->targets().empty()) {
+            planRoundTripInternal(false);
+        } else {
+            refreshQuickRoutes();
+        }
+    });
     connect(map_, &MapView::nodeClicked, this, &MainWindow::onMapClicked);
     connect(map_, &MapView::facilitySetAsStart, this, [this](int nodeId) {
         if (nodeId < 0 || nodeId >= service_.graph().nodeCount()) return;
@@ -795,6 +817,9 @@ void MainWindow::focusAttraction(const QString& name,
         map_->clearOverlay();
         history_.clear();
         hasPlanned_ = false;
+        lastPlanKind_ = LastPlanKind::None;
+        service_.setSiteKind(isCampus ? ts::SiteKind::Campus : ts::SiteKind::Scenic);
+        updateMetricComboLabels();
         if (undoBtn_ != nullptr) undoBtn_->setEnabled(false);
         if (stepsToggle_ != nullptr) stepsToggle_->setVisible(false);
         if (stepsList_ != nullptr) {
@@ -875,6 +900,30 @@ void MainWindow::setMapLayer(int modeIndex) {
     }
 }
 
+void MainWindow::setMetricStrategy(int index) {
+    if (metricCombo_ == nullptr) return;
+    if (index >= 0 && index < metricCombo_->count()) {
+        metricCombo_->setCurrentIndex(index);
+    }
+}
+
+void MainWindow::setClockHours(double hours) {
+    if (timeSlider_ == nullptr) return;
+    const int v = qBound(timeSlider_->minimum(), static_cast<int>(hours * 10.0 + 0.5),
+                         timeSlider_->maximum());
+    timeSlider_->setValue(v);
+}
+
+void MainWindow::updateMetricComboLabels() {
+    if (metricCombo_ == nullptr || metricCombo_->count() < 3) return;
+    const bool isCampus =
+        (map_ != nullptr ? map_->isCampusTarget()
+                         : (service_.site().kind == ts::SiteKind::Campus));
+    metricCombo_->setItemText(
+        2, isCampus ? QStringLiteral("混合交通最快（步行+自行车）")
+                    : QStringLiteral("混合交通最快（步行+电瓶车）"));
+}
+
 double MainWindow::clockSeconds() const {
     return static_cast<double>(timeSlider_->value()) * 0.1 * 3600.0;
 }
@@ -890,19 +939,49 @@ ts::TspAlgorithm MainWindow::currentTsp() const {
 void MainWindow::onTimeChanged(int tenthHours) {
     const double hours = tenthHours * 0.1;
     const int hh = static_cast<int>(hours);
-    const int mm = static_cast<int>((hours - hh) * 60);
-    const double w = ts::DirectedGraph::peakWeight(hours * 3600.0);
-    QString tag = QStringLiteral("平峰");
-    if (w > 0.75) {
-        tag = QStringLiteral("高峰（拥堵）");
-    } else if (w > 0.3) {
-        tag = QStringLiteral("次高峰");
+    const int mm = static_cast<int>((hours - hh) * 60 + 0.5) % 60;
+    const double clk = hours * 3600.0;
+
+    // 实时统计当前路网各拥堵等级的实际路段占比，替代原先全图统一的伪高峰标签
+    const ts::DirectedGraph& g = service_.graph();
+    const int edgeTotal = g.edgeCount();
+    int smoothCnt = 0, slowCnt = 0, jamCnt = 0;
+    for (int e = 0; e < edgeTotal; ++e) {
+        const double c = g.congestion(e, clk);
+        if (c >= 0.76) {
+            ++smoothCnt;
+        } else if (c >= 0.56) {
+            ++slowCnt;
+        } else {
+            ++jamCnt;
+        }
     }
-    timeLabel_->setText(QStringLiteral("时间：%1:%2  ·  %3")
-                            .arg(hh, 2, 10, QLatin1Char('0'))
-                            .arg(mm, 2, 10, QLatin1Char('0'))
-                            .arg(tag));
-    map_->updateCongestion(hours * 3600.0);
+    if (edgeTotal > 0) {
+        const int jamPct = (jamCnt * 100 + edgeTotal / 2) / edgeTotal;
+        const int slowPct = (slowCnt * 100 + edgeTotal / 2) / edgeTotal;
+        const int smoothPct = qMax(0, 100 - jamPct - slowPct);
+        timeLabel_->setText(
+            QStringLiteral("时间：%1:%2  ·  拥堵 %3% · 缓行 %4% · 畅通 %5%")
+                .arg(hh, 2, 10, QLatin1Char('0'))
+                .arg(mm, 2, 10, QLatin1Char('0'))
+                .arg(jamPct)
+                .arg(slowPct)
+                .arg(smoothPct));
+    } else {
+        timeLabel_->setText(QStringLiteral("时间：%1:%2")
+                                .arg(hh, 2, 10, QLatin1Char('0'))
+                                .arg(mm, 2, 10, QLatin1Char('0')));
+    }
+    map_->updateCongestion(clk);
+
+    // 拖动时间轴时若已有规划路线，即时随路况动态重算并刷新地图与预计用时（静默不刷屏日志）
+    if (lastPlanKind_ == LastPlanKind::Single && map_->start() != ts::kInvalidNode &&
+        !map_->targets().empty()) {
+        planSingleRouteInternal(true);
+    } else if (lastPlanKind_ == LastPlanKind::RoundTrip && map_->start() != ts::kInvalidNode &&
+               !map_->targets().empty()) {
+        planRoundTripInternal(true);
+    }
 }
 
 void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double metersPerPx,
@@ -945,6 +1024,8 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
         }
     }
     service_.applyCustomGraph(std::move(extractedGraph), std::move(extractedPois));
+    service_.setSiteKind(extractSite.kind);
+    updateMetricComboLabels();
     // 若当前聚焦在应用一传来的真实景点，自动把距该景点最近的真实路口重命名为该景点名，方便直接选为起终点！
     // 仅在主连通分量（与已有 POI 连通）内选最近路口，避免吸附到孤立支线导致路径不可达。
     if (!map_->focusLabel().isEmpty() && service_.graph().nodeCount() > 0) {
@@ -1011,6 +1092,7 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     map_->onGraphReplaced();
     history_.clear();
     hasPlanned_ = false;
+    lastPlanKind_ = LastPlanKind::None;
     rebuildPlaceLists();
     refreshPoiList();
     refreshStatus();
@@ -1124,9 +1206,11 @@ void MainWindow::onSiteChanged(int index) {
     endPick();
     history_.clear();
     hasPlanned_ = false;
+    lastPlanKind_ = LastPlanKind::None;
     // setService() 内部会清除 customGeoActive_ 并触发一次完整 rebuild()；
     // 不再先调 clearCustomGeoTarget()，避免两次连续 rebuild() 互相冲掉瓦片请求。
     map_->setService(&service_);
+    updateMetricComboLabels();
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
@@ -1315,6 +1399,7 @@ void MainWindow::undoSelection() {
     map_->setStart(snap.start);
     map_->setTargets(snap.targets);
     map_->clearOverlay();
+    lastPlanKind_ = LastPlanKind::None;
     refreshRoutePinsCard();
     if (undoBtn_ != nullptr) undoBtn_->setEnabled(!history_.empty());
     log(QStringLiteral("已撤销上一步选点。"));
@@ -1457,6 +1542,7 @@ void MainWindow::clearSelection() {
     endPick();
     history_.clear();
     hasPlanned_ = false;
+    lastPlanKind_ = LastPlanKind::None;
     map_->setStart(ts::kInvalidNode);
     ts::ArrayList<ts::NodeId> empty;
     map_->setTargets(empty);
@@ -1507,8 +1593,11 @@ void MainWindow::refreshQuickRoutes() {
         const ts::NodeId s = pois[cand[k]].nodeId;
         const ts::NodeId t = pois[cand[k + 1]].nodeId;
         if (s == t) continue;
-        const ts::RouteResult r = service_.planSingle(s, t, ts::Metric::Time, service_.allowedModes(),
-                                                      clockSeconds(), ts::RouterMode::AStarLandmark);
+        const ts::Metric qm = currentMetric();
+        const uint8_t qMask = (qm == ts::Metric::MultimodalTime) ? service_.allowedModes()
+                                                                 : static_cast<uint8_t>(ts::kModeWalk);
+        const ts::RouteResult r =
+            service_.planSingle(s, t, qm, qMask, clockSeconds(), ts::RouterMode::AStarLandmark);
         if (!r.found || r.distance < 30.0) continue;
 
         QuickRoute q;
@@ -1560,7 +1649,6 @@ void MainWindow::updateEmptyState() {
 
 void MainWindow::refreshStepsList(const ts::ArrayList<ts::NodeId>& path,
                                   const ts::ArrayList<uint8_t>* modes) {
-    (void)modes;
     if (stepsList_ == nullptr || stepsToggle_ == nullptr) return;
     stepsList_->clear();
     if (path.size() < 2) {
@@ -1570,13 +1658,31 @@ void MainWindow::refreshStepsList(const ts::ArrayList<ts::NodeId>& path,
     }
 
     const ts::DirectedGraph& g = service_.graph();
-    // 图里很多节点叫「道路节点_165」，对用户没有意义：只在真实地标处分段，
-    // 中间那些纯路口折成「途经 N 个路口」
+    const double clk = clockSeconds();
+    const ts::TransportProfile prof = service_.profile();
+    const bool hasModes = (modes != nullptr && modes->size() == path.size() - 1);
+
+    auto primaryMode = [](uint8_t m) -> uint8_t {
+        if (m & ts::kModeShuttle) return ts::kModeShuttle;
+        if (m & ts::kModeBike) return ts::kModeBike;
+        return ts::kModeWalk;
+    };
+    auto modeBadge = [](uint8_t m) -> QString {
+        if (m == ts::kModeShuttle) return QStringLiteral("[电瓶车]");
+        if (m == ts::kModeBike) return QStringLiteral("[自行车]");
+        return QStringLiteral("[步行]");
+    };
+    auto trafficTag = [](double avgC) -> QString {
+        if (avgC >= 0.76) return QStringLiteral("畅通");
+        if (avgC >= 0.56) return QStringLiteral("缓行");
+        if (avgC >= 0.38) return QStringLiteral("拥堵");
+        return QStringLiteral("严重拥堵");
+    };
     auto displayName = [&g](ts::NodeId id) {
         QString n = QString::fromStdString(g.node(id).name);
         if (n.isEmpty() || n.startsWith(QStringLiteral("道路节点")) ||
             n.startsWith(QStringLiteral("节点"))) {
-            return QStringLiteral("路口");
+            return QStringLiteral("沿途路口");
         }
         return n;
     };
@@ -1587,47 +1693,118 @@ void MainWindow::refreshStepsList(const ts::ArrayList<ts::NodeId>& path,
                !n.startsWith(QStringLiteral("节点"));
     };
 
+    // 若起点直接取车或乘电瓶车，首行先提示换乘准备
+    if (hasModes) {
+        const uint8_t m0 = primaryMode((*modes)[0]);
+        if (m0 != ts::kModeWalk) {
+            const int waitSec = static_cast<int>(prof.modeSwitchPenalty + 0.5);
+            const QString action = (m0 == ts::kModeShuttle)
+                                       ? QStringLiteral("乘坐电瓶车（候车约 %1 秒）").arg(waitSec)
+                                       : QStringLiteral("扫码取车骑行（取车约 %1 秒）").arg(waitSec);
+            auto* it = new QListWidgetItem(
+                QStringLiteral("⇄ 在「%1」%2").arg(displayName(path[0]), action), stepsList_);
+            it->setForeground(m0 == ts::kModeShuttle ? QColor(124, 58, 237) : QColor(2, 132, 199));
+        }
+    }
+
     QString fromName = displayName(path[0]);
-    double acc = 0.0;
+    uint8_t curMode = hasModes ? primaryMode((*modes)[0]) : ts::kModeWalk;
+    double accDist = 0.0;
+    double accSec = 0.0;
+    double accCongWeight = 0.0;
     int junctions = 0;
     int row = 0;
+
     for (int i = 0; i + 1 < path.size(); ++i) {
         const ts::NodeId u = path[i];
         const ts::NodeId v = path[i + 1];
+        const uint8_t segMode = hasModes ? primaryMode((*modes)[i]) : ts::kModeWalk;
         double len = 0.0;
+        double sec = 0.0;
+        double c = 0.9;
         for (int a = g.firstArc(u); a != -1; a = g.nextArc(a)) {
             if (g.arcTarget(a) == v) {
                 len = g.arcLength(a);
+                sec = g.arcTime(a, segMode, prof, clk);
+                c = g.congestion(g.arcEdge(a), clk);
                 break;
             }
         }
-        if (len <= 0.0) len = g.euclidean(u, v);
-        acc += len;
+        if (len <= 0.0) {
+            len = g.euclidean(u, v);
+            sec = len / std::max(0.5, prof.walkSpeed);
+        }
+        accDist += len;
+        accSec += sec;
+        accCongWeight += c * len;
 
         const bool last = (i + 2 == path.size());
-        if (!isLandmark(v)) {
+        const uint8_t nextMode = (!last && hasModes) ? primaryMode((*modes)[i + 1]) : segMode;
+        const bool modeChangesAfter = (!last && hasModes && nextMode != segMode);
+
+        if (!isLandmark(v) && !modeChangesAfter) {
             ++junctions;
-            if (!last) continue;  // 纯路口并入下一段，只在真实地标处分行
+            if (!last) continue;
         }
 
-        QString line = QStringLiteral("%1. %2 → %3    %4")
+        const double avgC = accDist > 1e-6 ? (accCongWeight / accDist) : 0.9;
+        QString line = QStringLiteral("%1. %2 %3 → %4  ·  %5 · %6 · %7")
                            .arg(++row)
+                           .arg(modeBadge(curMode))
                            .arg(fromName)
                            .arg(displayName(v))
-                           .arg(fmtKm(acc));
-        if (junctions > 0) line += QStringLiteral(" · 途经 %1 个路口").arg(junctions);
-        stepsList_->addItem(line);
+                           .arg(fmtKm(accDist))
+                           .arg(fmtTime(accSec))
+                           .arg(trafficTag(avgC));
+        if (junctions > 0) line += QStringLiteral("（经 %1 路口）").arg(junctions);
+        auto* legItem = new QListWidgetItem(line, stepsList_);
+        if (curMode == ts::kModeShuttle) {
+            legItem->setForeground(QColor(109, 40, 217));
+        } else if (curMode == ts::kModeBike) {
+            legItem->setForeground(QColor(3, 105, 161));
+        }
+
+        if (modeChangesAfter) {
+            QString trans;
+            QColor col(5, 150, 105);
+            const int boardSec = static_cast<int>(prof.modeSwitchPenalty + 0.5);
+            const int alightSec =
+                static_cast<int>(qMin(12.0, prof.modeSwitchPenalty * 0.25) + 0.5);
+            if (nextMode == ts::kModeShuttle) {
+                trans = QStringLiteral("⇄ 在「%1」换乘电瓶车（候车约 %2 秒）")
+                            .arg(displayName(v))
+                            .arg(boardSec);
+                col = QColor(124, 58, 237);
+            } else if (nextMode == ts::kModeBike) {
+                trans = QStringLiteral("⇄ 在「%1」扫码取车骑行（取车约 %2 秒）")
+                            .arg(displayName(v))
+                            .arg(boardSec);
+                col = QColor(2, 132, 199);
+            } else if (segMode == ts::kModeShuttle) {
+                trans = QStringLiteral("⇄ 在「%1」下车改为步行（约 %2 秒）")
+                            .arg(displayName(v))
+                            .arg(alightSec);
+            } else {
+                trans = QStringLiteral("⇄ 在「%1」还车改为步行（约 %2 秒）")
+                            .arg(displayName(v))
+                            .arg(alightSec);
+            }
+            auto* tItem = new QListWidgetItem(trans, stepsList_);
+            tItem->setForeground(col);
+            curMode = nextMode;
+        }
 
         fromName = displayName(v);
-        acc = 0.0;
+        accDist = 0.0;
+        accSec = 0.0;
+        accCongWeight = 0.0;
         junctions = 0;
     }
 
-    // 列表高度贴合行数，避免两行内容撑出大片空白
     const int rows = stepsList_->count();
-    stepsList_->setFixedHeight(qMin(156, 18 + rows * 26));
+    stepsList_->setFixedHeight(qMin(196, 16 + rows * 38));
 
-    const QString base = QStringLiteral("▸ 查看分步路段（共 %1 段）").arg(path.size() - 1);
+    const QString base = QStringLiteral("▸ 查看分步路段（共 %1 步）").arg(rows);
     stepsToggle_->setProperty("collapsedText", base);
     stepsToggle_->setText(stepsToggle_->isChecked() ? QStringLiteral("▾ 收起分步路段") : base);
     stepsToggle_->setVisible(true);
@@ -1643,80 +1820,183 @@ void MainWindow::setStepsExpanded(bool expanded) {
     }
 }
 
-void MainWindow::planSingleRoute() {
+void MainWindow::planSingleRoute() { planSingleRouteInternal(false); }
+
+void MainWindow::planSingleRouteInternal(bool quiet) {
     const ts::NodeId s = map_->start();
     const ts::ArrayList<ts::NodeId>& targets = map_->targets();
     if (s == ts::kInvalidNode || targets.empty()) {
-        QMessageBox::information(this, QStringLiteral("提示"),
-                                 QStringLiteral("请先在地图上选择起点和至少一个终点。"));
+        if (!quiet) {
+            QMessageBox::information(this, QStringLiteral("提示"),
+                                     QStringLiteral("请先在地图上选择起点和至少一个终点。"));
+        }
         return;
     }
     const ts::NodeId t = targets[targets.size() - 1];
     const ts::Metric metric = currentMetric();
     const ts::RouterMode routerMode =
         static_cast<ts::RouterMode>(routerCombo_->currentData().toInt());
+    const double clk = clockSeconds();
+    const bool isMultimodal = (metric == ts::Metric::MultimodalTime);
+    // 最短距离与实时最快采用纯步行基线，避免与混合交通混为一谈；
+    // 混合交通最快走分层图 MultiModalSolver，按实际换乘代价择优组合步行 + 电瓶车/自行车。
+    const uint8_t singleMask =
+        isMultimodal ? service_.allowedModes() : static_cast<uint8_t>(ts::kModeWalk);
     const ts::RouteResult r =
-        service_.planSingle(s, t, metric, service_.allowedModes(), clockSeconds(), routerMode);
+        service_.planSingle(s, t, metric, singleMask, clk, routerMode);
 
     if (!r.found) {
-        log(QStringLiteral("未找到可行路径（可能受通行方式限制或路网不连通）。"));
+        if (!quiet) log(QStringLiteral("未找到可行路径（可能受通行方式限制或路网不连通）。"));
         return;
     }
-    map_->showSinglePath(r.path);
+    map_->showSinglePath(r.path, r.modes, isMultimodal);
     hasPlanned_ = true;
+    lastPlanKind_ = LastPlanKind::Single;
     updateEmptyState();
     refreshStepsList(r.path, &r.modes);
-    const QString sName = QString::fromStdString(service_.graph().node(s).name);
-    const QString tName = QString::fromStdString(service_.graph().node(t).name);
-    updateEtaCard(
-        QStringLiteral("单点导航 · %1").arg(QString::fromUtf8(ts::metricName(metric))),
-        fmtTime(r.seconds), fmtKm(r.distance),
-        QStringLiteral("%1 · 沿途 %2 个地点 · 用时 %3 μs")
-            .arg(routerFriendlyName(routerMode))
-            .arg(r.path.size())
-            .arg(r.micros, 0, 'f', 1),
-        QStringLiteral("路线：%1 → %2").arg(sName, tName));
-    QString detail = QStringLiteral(
-                         "单点导航 · %1 → %2\n"
-                         "  规划依据：%3\n"
-                         "  路网距离 %4，预计用时 %5\n"
-                         "  路径评分 %6，沿途经过 %7 个地点\n"
-                         "  算法：%8\n"
-                         "  计算时查看了 %9 个路口，更新 %10 次更短走法，用时 %11 μs")
-                         .arg(QString::fromStdString(service_.graph().node(s).name))
-                         .arg(QString::fromStdString(service_.graph().node(t).name))
-                         .arg(QString::fromUtf8(ts::metricName(metric)))
-                         .arg(fmtKm(r.distance))
-                         .arg(fmtTime(r.seconds))
-                         .arg(r.cost, 0, 'f', 1)
-                         .arg(r.path.size())
-                         .arg(routerFriendlyName(routerMode))
-                         .arg(r.settled)
-                         .arg(r.relaxed)
-                         .arg(r.micros, 0, 'f', 1);
-    log(detail);
+
+    const ts::DirectedGraph& g = service_.graph();
+    const QString sName = QString::fromStdString(g.node(s).name);
+    const QString tName = QString::fromStdString(g.node(t).name);
+    const QString fastLabel =
+        (service_.fastMode() == ts::kModeBike) ? QStringLiteral("自行车") : QStringLiteral("电瓶车");
+
+    QString cardTitle = QStringLiteral("单点导航 · %1").arg(metricCombo_->currentText());
+    QString metaLine;
+    QString seqLine = QStringLiteral("路线：%1 → %2").arg(sName, tName);
+    QString extraLog;
+
+    if (isMultimodal) {
+        auto primaryMode = [](uint8_t m) -> uint8_t {
+            if (m & ts::kModeShuttle) return ts::kModeShuttle;
+            if (m & ts::kModeBike) return ts::kModeBike;
+            return ts::kModeWalk;
+        };
+        double walkMeters = 0.0, fastMeters = 0.0;
+        int switches = 0;
+        QStringList chainParts;
+        int i = 0;
+        while (i < r.modes.size() && i + 1 < r.path.size()) {
+            const uint8_t pm = primaryMode(r.modes[i]);
+            if (i == 0 && pm != ts::kModeWalk) ++switches;
+            if (i > 0 && pm != primaryMode(r.modes[i - 1])) ++switches;
+            double runLen = 0.0;
+            while (i < r.modes.size() && i + 1 < r.path.size() && primaryMode(r.modes[i]) == pm) {
+                double segLen = 0.0;
+                for (int a = g.firstArc(r.path[i]); a != -1; a = g.nextArc(a)) {
+                    if (g.arcTarget(a) == r.path[i + 1]) {
+                        segLen = g.arcLength(a);
+                        break;
+                    }
+                }
+                if (segLen <= 0.0) segLen = g.euclidean(r.path[i], r.path[i + 1]);
+                runLen += segLen;
+                ++i;
+            }
+            if (pm == ts::kModeWalk) {
+                walkMeters += runLen;
+                chainParts << QStringLiteral("步行 %1").arg(fmtKm(runLen));
+            } else {
+                fastMeters += runLen;
+                chainParts << QStringLiteral("%1 %2").arg(fastLabel, fmtKm(runLen));
+            }
+        }
+        const ts::RouteResult walkRef =
+            service_.planSingle(s, t, ts::Metric::Time, ts::kModeWalk, clk, ts::RouterMode::AStar);
+        const double savedSec = walkRef.found ? (walkRef.seconds - r.seconds) : 0.0;
+        if (fastMeters > 1.0) {
+            const double pct =
+                (walkRef.found && walkRef.seconds > 1e-6) ? (savedSec / walkRef.seconds * 100.0) : 0.0;
+            metaLine = QStringLiteral("分层图最优 · 换乘 %1 次 · 比纯步行省 %2（提速 %3%）")
+                           .arg(switches)
+                           .arg(fmtTime(qMax(0.0, savedSec)))
+                           .arg(qMax(0.0, pct), 0, 'f', 0);
+            seqLine = QStringLiteral("方案：%1").arg(chainParts.join(QStringLiteral(" → ")));
+            extraLog = QStringLiteral("\n  混合组成：步行 %1 + %2 %3（换乘 %4 次）"
+                                      "\n  对比纯步行：%5 → %6（节省 %7）")
+                           .arg(fmtKm(walkMeters))
+                           .arg(fastLabel)
+                           .arg(fmtKm(fastMeters))
+                           .arg(switches)
+                           .arg(fmtTime(walkRef.seconds))
+                           .arg(fmtTime(r.seconds))
+                           .arg(fmtTime(qMax(0.0, savedSec)));
+        } else {
+            metaLine = QStringLiteral("分层图最优 · 短途全程步行更省时（换乘耗时不划算）");
+            seqLine = QStringLiteral("方案：全程步行 %1（%2 → %3）")
+                          .arg(fmtKm(r.distance), sName, tName);
+            extraLog = QStringLiteral("\n  混合决策：路程较短或干线拥堵，换乘成本高于收益，自动保持纯步行");
+        }
+        if (!quiet && stepsToggle_ != nullptr && !stepsToggle_->isChecked()) {
+            stepsToggle_->setChecked(true);
+        }
+    } else if (metric == ts::Metric::Time) {
+        const ts::RouteResult distRef =
+            service_.planSingle(s, t, ts::Metric::Distance, ts::kModeWalk, clk, ts::RouterMode::AStar);
+        const double savedSec = distRef.found ? (distRef.seconds - r.seconds) : 0.0;
+        if (savedSec >= 3.0) {
+            metaLine = QStringLiteral("%1 · 已自动避开拥堵路段 · 比最短路省 %2")
+                           .arg(routerFriendlyName(routerMode), fmtTime(savedSec));
+        } else {
+            metaLine = QStringLiteral("%1 · 沿途 %2 个节点 · 用时 %3 μs")
+                           .arg(routerFriendlyName(routerMode))
+                           .arg(r.path.size())
+                           .arg(r.micros, 0, 'f', 1);
+        }
+    } else {
+        metaLine = QStringLiteral("%1 · 沿途 %2 个节点 · 用时 %3 μs")
+                       .arg(routerFriendlyName(routerMode))
+                       .arg(r.path.size())
+                       .arg(r.micros, 0, 'f', 1);
+    }
+
+    updateEtaCard(cardTitle, fmtTime(r.seconds), fmtKm(r.distance), metaLine, seqLine);
+
+    if (!quiet) {
+        const QString algoUsed = isMultimodal ? QStringLiteral("分层图多交通 Dijkstra")
+                                              : routerFriendlyName(routerMode);
+        QString detail = QStringLiteral(
+                             "单点导航 · %1 → %2\n"
+                             "  规划依据：%3\n"
+                             "  路网距离 %4，预计用时 %5\n"
+                             "  算法：%6（扩展 %7 个状态，松弛 %8 次，用时 %9 μs）%10")
+                             .arg(sName, tName, metricCombo_->currentText(),
+                                  fmtKm(r.distance), fmtTime(r.seconds), algoUsed)
+                             .arg(r.settled)
+                             .arg(r.relaxed)
+                             .arg(r.micros, 0, 'f', 1)
+                             .arg(extraLog);
+        log(detail);
+    }
 }
 
-void MainWindow::planRoundTrip() {
+void MainWindow::planRoundTrip() { planRoundTripInternal(false); }
+
+void MainWindow::planRoundTripInternal(bool quiet) {
     const ts::NodeId s = map_->start();
     const ts::ArrayList<ts::NodeId>& targets = map_->targets();
     if (s == ts::kInvalidNode || targets.empty()) {
-        QMessageBox::information(this, QStringLiteral("提示"),
-                                 QStringLiteral("多点回路需要起点和至少一个途经点。"));
+        if (!quiet) {
+            QMessageBox::information(this, QStringLiteral("提示"),
+                                     QStringLiteral("多点回路需要起点和至少一个途经点。"));
+        }
         return;
     }
     const ts::Metric metric = currentMetric();
     const ts::TspAlgorithm algo = currentTsp();
+    const bool isMultimodal = (metric == ts::Metric::MultimodalTime);
+    const uint8_t mask = isMultimodal ? service_.allowedModes() : static_cast<uint8_t>(ts::kModeWalk);
     const ts::RoundTripPlan plan =
-        service_.planRoundTrip(s, targets, algo, metric, clockSeconds());
+        service_.planRoundTrip(s, targets, algo, metric, clockSeconds(), mask);
     if (!plan.ok) {
-        log(QStringLiteral("多点回路规划失败（图不连通或途经点不可达）。"));
+        if (!quiet) log(QStringLiteral("多点回路规划失败（图不连通或途经点不可达）。"));
         return;
     }
-    map_->showRoundTripPath(plan.path);
+    map_->showRoundTripPath(plan.path, plan.modes, isMultimodal);
     hasPlanned_ = true;
+    lastPlanKind_ = LastPlanKind::RoundTrip;
     updateEmptyState();
-    refreshStepsList(plan.path, nullptr);
+    refreshStepsList(plan.path, &plan.modes);
 
     QString order;
     for (int i = 0; i < plan.waypoints.size(); ++i) {
@@ -1724,30 +2004,32 @@ void MainWindow::planRoundTrip() {
         order += QString::fromStdString(service_.graph().node(plan.waypoints[i]).name);
     }
     updateEtaCard(
-        QStringLiteral("多点回路 · %1").arg(QString::fromUtf8(ts::metricName(metric))),
+        QStringLiteral("多点回路 · %1").arg(metricCombo_->currentText()),
         fmtTime(plan.totalSeconds), fmtKm(plan.totalDistance),
         QStringLiteral("%1 · 用时 %2 μs · %3")
             .arg(tspShortName(algo))
             .arg(plan.tsp.micros, 0, 'f', 1)
             .arg(plan.tsp.optimal ? QStringLiteral("已确认最短") : QStringLiteral("近似解，不保证最短")),
         QStringLiteral("游览顺序：%1").arg(order));
-    log(QStringLiteral(
-            "多点回路 · %1\n"
-            "  游览顺序：%2\n"
-            "  路径评分 %3，总距离 %4，预计用时 %5\n"
-            "  算法：%6\n"
-            "  共试了 %7 种走法，用时 %8 μs\n"
-            "  结论：%9")
-            .arg(QString::fromUtf8(ts::metricName(metric)))
-            .arg(order)
-            .arg(plan.tsp.cost, 0, 'f', 1)
-            .arg(fmtKm(plan.totalDistance))
-            .arg(fmtTime(plan.totalSeconds))
-            .arg(tspFriendlyName(algo))
-            .arg(plan.tsp.explored)
-            .arg(plan.tsp.micros, 0, 'f', 1)
-            .arg(plan.tsp.optimal ? QStringLiteral("已确认是最短的走法")
-                                  : QStringLiteral("近似解，不保证最短，但用时极短")));
+    if (!quiet) {
+        log(QStringLiteral(
+                "多点回路 · %1\n"
+                "  游览顺序：%2\n"
+                "  路径评分 %3，总距离 %4，预计用时 %5\n"
+                "  算法：%6\n"
+                "  共试了 %7 种走法，用时 %8 μs\n"
+                "  结论：%9")
+                .arg(metricCombo_->currentText())
+                .arg(order)
+                .arg(plan.tsp.cost, 0, 'f', 1)
+                .arg(fmtKm(plan.totalDistance))
+                .arg(fmtTime(plan.totalSeconds))
+                .arg(tspFriendlyName(algo))
+                .arg(plan.tsp.explored)
+                .arg(plan.tsp.micros, 0, 'f', 1)
+                .arg(plan.tsp.optimal ? QStringLiteral("已确认是最短的走法")
+                                      : QStringLiteral("近似解，不保证最短，但用时极短")));
+    }
 }
 
 void MainWindow::runAlgorithmCompare() {
@@ -1760,21 +2042,35 @@ void MainWindow::runAlgorithmCompare() {
     }
     const ts::NodeId t = targets[targets.size() - 1];
     const ts::Metric metric = currentMetric();
-    const auto cmp = service_.compareSingle(s, t, metric, service_.allowedModes(), clockSeconds());
+    const ts::Metric baseMetric =
+        (metric == ts::Metric::MultimodalTime) ? ts::Metric::Time : metric;
+    const auto cmp = service_.compareSingle(s, t, baseMetric, ts::kModeWalk, clockSeconds());
     if (!cmp.dijkstra.found || !cmp.astar.found || !cmp.astarLandmark.found) {
         log(QStringLiteral("对比失败：路径不可达。"));
         return;
     }
     const bool sameL =
         std::fabs(cmp.dijkstra.cost - cmp.astarLandmark.cost) < 1e-6;
+    QString extraMm;
+    if (metric == ts::Metric::MultimodalTime) {
+        const ts::RouteResult mm = service_.planMultimodal(s, t, clockSeconds());
+        if (mm.found) {
+            extraMm = QStringLiteral(
+                          "\n  分层图混合交通     ：预计用时 %1（比纯步行省 %2），扩展 %3 个状态，用时 %4 μs")
+                          .arg(fmtTime(mm.seconds))
+                          .arg(fmtTime(qMax(0.0, cmp.dijkstra.seconds - mm.seconds)))
+                          .arg(mm.settled)
+                          .arg(mm.micros, 0, 'f', 1);
+        }
+    }
     log(QStringLiteral(
             "三种找路算法比一比（按「%1」）\n"
             "  Dijkstra（全向搜索）：路径评分 %2，查了 %3 个路口，用时 %4 μs\n"
             "  A*（朝目标搜索）    ：路径评分 %5，查了 %6 个路口，用时 %7 μs\n"
-            "  A* 地标加速         ：路径评分 %8，查了 %9 个路口，用时 %10 μs\n"
+            "  A* 地标加速         ：路径评分 %8，查了 %9 个路口，用时 %10 μs%17\n"
             "  结果：三条路%11；A* 少查 %12% 的路口，地标版少查 %13%；地标版比 A* 再快 %14 倍\n"
             "  备注：地标表建一次约 %15 μs（%16 个地标），之后所有查询共用")
-            .arg(QString::fromUtf8(ts::metricName(metric)))
+            .arg(QString::fromUtf8(ts::metricName(baseMetric)))
             .arg(cmp.dijkstra.cost, 0, 'f', 1)
             .arg(cmp.dijkstra.settled)
             .arg(cmp.dijkstra.micros, 0, 'f', 1)
@@ -1801,7 +2097,8 @@ void MainWindow::runAlgorithmCompare() {
                      : 0.0,
                  0, 'f', 2)
             .arg(cmp.landmarkBuildMicros, 0, 'f', 0)
-            .arg(service_.landmarkCount()));
+            .arg(service_.landmarkCount())
+            .arg(extraMm));
 }
 
 void MainWindow::runDemo() {
@@ -1810,26 +2107,52 @@ void MainWindow::runDemo() {
         pendingDemoAfterExtract_ = true;
     }
     const auto& pois = service_.pois();
-    int sIdx = -1;
-    int tIdx = -1;
+    const ts::DirectedGraph& g = service_.graph();
+    ts::ArrayList<int> landmarks;
     for (int i = 0; i < pois.size(); ++i) {
-        if (pois[i].kind != ts::NodeKind::Facility && pois[i].kind != ts::NodeKind::Intersection) {
-            if (sIdx < 0) {
-                sIdx = i;
-            } else {
-                tIdx = i;
-                if (i >= 4) break;  // 选两个距离适中的真实地标
+        if (pois[i].kind != ts::NodeKind::Facility && pois[i].kind != ts::NodeKind::Intersection &&
+            pois[i].nodeId >= 0 && pois[i].nodeId < g.nodeCount()) {
+            landmarks.pushBack(i);
+        }
+    }
+    if (landmarks.size() < 2) return;
+
+    // 挑选一对跨度适中（约 550m~1500m）且能体现「步行接驳 + 快行干线」换乘差异的真实地标组合
+    int bestS = landmarks[0];
+    int bestT = landmarks[1];
+    double bestScore = -1e18;
+    const double clk = clockSeconds();
+    const int limit = qMin(landmarks.size(), 10);
+    for (int i = 0; i < limit; ++i) {
+        for (int j = i + 1; j < limit; ++j) {
+            const ts::NodeId u = pois[landmarks[i]].nodeId;
+            const ts::NodeId v = pois[landmarks[j]].nodeId;
+            const double eu = g.euclidean(u, v);
+            if (eu < 240.0) continue;
+            const ts::RouteResult mm = service_.planMultimodal(u, v, clk);
+            if (!mm.found || mm.distance < 350.0 || mm.distance > 2400.0) continue;
+            bool hasWalk = false, hasFast = false;
+            for (int k = 0; k < mm.modes.size(); ++k) {
+                if (mm.modes[k] == ts::kModeWalk) hasWalk = true;
+                if (mm.modes[k] == service_.fastMode()) hasFast = true;
+            }
+            double score = 0.0;
+            if (hasWalk && hasFast) score += 200.0;
+            else if (hasFast) score += 80.0;
+            score -= std::fabs(mm.distance - 950.0) * 0.12;
+            if (score > bestScore) {
+                bestScore = score;
+                bestS = landmarks[i];
+                bestT = landmarks[j];
             }
         }
     }
-    if (sIdx < 0) return;
-    map_->setStart(pois[sIdx].nodeId);
+    map_->setStart(pois[bestS].nodeId);
     ts::ArrayList<ts::NodeId> targets;
-    if (tIdx >= 0) targets.pushBack(pois[tIdx].nodeId);
+    targets.pushBack(pois[bestT].nodeId);
     map_->setTargets(targets);
     refreshRoutePinsCard();
     planSingleRoute();
-    planRoundTrip();
 }
 
 void MainWindow::runBatchBenchmark() {

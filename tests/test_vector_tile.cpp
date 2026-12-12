@@ -21,6 +21,8 @@
 #include <QPen>
 #include <QString>
 
+#include "core/multimodal.h"
+#include "core/shortest_path.h"
 #include "map_landuse_extractor.h"
 #include "map_quality.h"
 #include "map_renderer.h"
@@ -543,6 +545,74 @@ void testRoadExtractorImprovements() {
         }
         check(maxY >= 200.0, "盘山 90° 急弯虚线应成功桥接至底部");
         check(maxX >= 310.0, "被峡谷隔开的有规模支线应保留在路网中");
+    }
+
+    // 5. 真实路网三级道路分级、空间差异化拥堵与分层图混合交通验证
+    {
+        QImage img(480, 380, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        // 宽主干道（高德暖黄色，横贯与环线）
+        p.setPen(QPen(QColor(248, 196, 86, 255), 8));
+        p.drawLine(30, 80, 450, 80);
+        p.drawLine(30, 300, 450, 300);
+        p.drawLine(80, 80, 80, 300);
+        p.drawLine(400, 80, 400, 300);
+        // 中等次干道（白色 5px）
+        p.setPen(QPen(QColor(250, 250, 250, 255), 5));
+        p.drawLine(180, 80, 180, 300);
+        p.drawLine(300, 80, 300, 300);
+        p.drawLine(80, 190, 400, 190);
+        // 细步行小道（白色 2px 内部连接支路与断头步道）
+        p.setPen(QPen(QColor(245, 245, 245, 255), 2));
+        p.drawLine(180, 135, 300, 135);
+        p.drawLine(180, 245, 300, 245);
+        p.drawLine(240, 135, 240, 245);
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 3.0, site, &g, &pois);
+        check(ok, "多等级混合路网测试图应提取成功");
+
+        int cls0 = 0, cls1 = 0, cls2 = 0;
+        double minC8 = 1.0, maxC8 = 0.0;
+        double minC12 = 1.0, maxC12 = 0.0;
+        for (int e = 0; e < g.edgeCount(); ++e) {
+            const uint8_t rc = g.edge(e).roadClass;
+            if (rc == 0) ++cls0;
+            else if (rc == 1) ++cls1;
+            else ++cls2;
+            const double c8 = g.congestion(e, 8.0 * 3600.0);
+            const double c12 = g.congestion(e, 12.5 * 3600.0);
+            minC8 = std::min(minC8, c8);
+            maxC8 = std::max(maxC8, c8);
+            minC12 = std::min(minC12, c12);
+            maxC12 = std::max(maxC12, c12);
+        }
+        check(cls2 > 0 && cls0 > 0, "提取路网应同时具备主干道(电瓶车/快行)与纯步行小道");
+        check((maxC8 - minC8) >= 0.18, "早高峰提取路网不同道路的拥堵度应有明显空间差异");
+        check((maxC12 - minC12) >= 0.15, "午间提取路网应有局部热点缓行与外围畅通差异");
+
+        // 选最左与最右节点做混合交通 vs 纯步行对比
+        int leftId = 0, rightId = 0;
+        for (int i = 1; i < g.nodeCount(); ++i) {
+            if (g.node(i).x < g.node(leftId).x) leftId = i;
+            if (g.node(i).x > g.node(rightId).x) rightId = i;
+        }
+        ts::MultiModalSolver mm(&g);
+        mm.setFastMode(ts::kModeShuttle);
+        const ts::RouteResult rm = mm.solve(leftId, rightId, 11.0 * 3600.0);
+        ts::ShortestPathSolver sp(&g);
+        const ts::RouteResult rw = sp.dijkstra(leftId, rightId, ts::Metric::Time, ts::kModeWalk,
+                                               11.0 * 3600.0);
+        bool usedShuttle = false;
+        for (int i = 0; i < rm.modes.size(); ++i) {
+            if (rm.modes[i] == ts::kModeShuttle) usedShuttle = true;
+        }
+        check(rm.found && rw.found, "提取路网上的混合交通与纯步行查询均应成功");
+        check(usedShuttle, "提取路网上的长途混合交通方案应实际使用电瓶车路段");
+        check(rm.cost + 10.0 < rw.cost, "提取路网上的混合交通方案应明显快于纯步行");
     }
 }
 

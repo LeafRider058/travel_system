@@ -27,6 +27,8 @@ public:
     void runDemo();  // 自动选点并规划，用于演示与截图自检
     void applyZoomSteps(int steps);  // 以视图中心为锚点连续放大/缩小，用于多层级自检
     void setMapLayer(int modeIndex);  // 0=高德平面图, 1=高德卫星图, 2=纯路网
+    void setMetricStrategy(int index);  // 0=最短距离, 1=实时最快(步行), 2=混合交通最快
+    void setClockHours(double hours);   // 设定时间轴小时数（0.0 ~ 23.9）
     bool selectSiteByKeyword(const QString& keyword);  // 跨模块联动：按名称关键字定位景区/校园
     // 演示 / 验收：把「当前地区」切到指定城市（空串=全部地区），返回是否命中
     bool selectRegion(const QString& region);
@@ -50,6 +52,9 @@ private slots:
     void useSelectedPoiAsTarget();
 
 private:
+    void planSingleRouteInternal(bool quiet);
+    void planRoundTripInternal(bool quiet);
+    void updateMetricComboLabels();
     void buildUi();
     void refreshPoiList();
     void refreshStatus();
@@ -138,6 +143,8 @@ private:
     };
     ts::ArrayList<QuickRoute> quickRoutes_;
 
+    enum class LastPlanKind { None, Single, RoundTrip };
+    LastPlanKind lastPlanKind_ = LastPlanKind::None;
     int pickMode_ = 0;        // 0=普通点击 1=等待起点 2=等待终点
     bool hasPlanned_ = false; // 是否已出过路线（控制空状态卡）
     bool syncingPins_ = false;  // 程序回填起终点文本时抑制信号

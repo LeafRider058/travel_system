@@ -340,6 +340,11 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         int v = 0;
         double distMeters = 0.0;
         bool isMajor = false;
+        int chainId = -1;
+        double avgWidth = 0.0;      // 沿链路的平均道路像素宽度 [0..81]
+        double yellowRatio = 0.0;   // 高德暖黄/橙色主干道像素占比 [0..1]
+        double endProximity = 0.0;  // 靠近路口端点程度 [0..1]（1=紧邻路口，0=路段中段）
+        bool isBridge = false;      // 虚线步道桥接 / 分量缝合边（窄步道/连廊）
     };
 
     std::vector<int> pixelToNode(totalPx, -1);
@@ -428,8 +433,10 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     std::vector<GraphEdge> edges;
     std::set<std::pair<int, int>> directEdges;
     std::vector<uint8_t> visitedChainPx(totalPx, 0);
+    int nextChainId = 0;
 
-    auto emitChain = [&](int startNid, int endNid, const std::vector<Pt>& chain, int majorVotes) {
+    auto emitChain = [&](int startNid, int endNid, const std::vector<Pt>& chain, int majorVotes,
+                         double avgWidth, double yellowRatio) {
         if (startNid < 0 || endNid < 0 || chain.size() < 2) return;
         // 较紧的 DP 容差（1.0px）+ 单轮 Chaikin 平滑（0.5px 精简）：
         // 既消掉栅格锯齿，又不把盘山急弯/小环路削直偏离真实道路。
@@ -457,6 +464,13 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         if (startNid == endNid && poly.size() <= 2) return;
 
         const bool isMajor = (majorVotes * 3 >= static_cast<int>(chain.size()));
+        const int cid = nextChainId++;
+        const size_t segTotal = poly.size() - 1;
+        auto segEndProximity = [segTotal](size_t segIdx) -> double {
+            if (segTotal <= 1) return 1.0;
+            const double t = (static_cast<double>(segIdx) + 0.5) / static_cast<double>(segTotal);
+            return std::clamp(1.0 - 2.0 * std::min(t, 1.0 - t), 0.0, 1.0);
+        };
         int prevNodeId = startNid;
         for (size_t i = 1; i + 1 < poly.size(); ++i) {
             const int midNodeId = static_cast<int>(nodes.size());
@@ -466,13 +480,17 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             nodeExact.push_back(poly[i]);
             const double dPx = std::hypot(poly[i].x() - poly[i - 1].x(),
                                           poly[i].y() - poly[i - 1].y());
-            edges.push_back(GraphEdge{prevNodeId, midNodeId, std::max(0.5, dPx * metersPerPx), isMajor});
+            edges.push_back(GraphEdge{prevNodeId, midNodeId, std::max(0.5, dPx * metersPerPx),
+                                      isMajor, cid, avgWidth, yellowRatio,
+                                      segEndProximity(i - 1), false});
             prevNodeId = midNodeId;
         }
         const double lastPx = std::hypot(poly.back().x() - poly[poly.size() - 2].x(),
                                          poly.back().y() - poly[poly.size() - 2].y());
         if (prevNodeId != endNid) {
-            edges.push_back(GraphEdge{prevNodeId, endNid, std::max(0.5, lastPx * metersPerPx), isMajor});
+            edges.push_back(GraphEdge{prevNodeId, endNid, std::max(0.5, lastPx * metersPerPx),
+                                      isMajor, cid, avgWidth, yellowRatio,
+                                      segEndProximity(segTotal - 1), false});
         }
         if (isMajor) {
             nodes[static_cast<size_t>(startNid)].majorHits++;
@@ -506,8 +524,12 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                                                       nodeExact[static_cast<size_t>(endNid)].y() -
                                                           nodeExact[static_cast<size_t>(startNid)].y());
                         if (dPx >= 1.0) {
-                            const bool maj = (localRoadWidth(nx, ny) >= 42) || isYellowMajor[nIdx];
-                            edges.push_back(GraphEdge{startNid, endNid, std::max(0.5, dPx * metersPerPx), maj});
+                            const int lw = localRoadWidth(nx, ny);
+                            const double yr = isYellowMajor[nIdx] ? 1.0 : 0.0;
+                            const bool maj = (lw >= 42) || isYellowMajor[nIdx];
+                            edges.push_back(GraphEdge{startNid, endNid, std::max(0.5, dPx * metersPerPx),
+                                                      maj, nextChainId++, static_cast<double>(lw), yr,
+                                                      1.0, false});
                         }
                     }
                 }
@@ -522,6 +544,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             int curIdx = static_cast<int>(nIdx);
             int endNid = -1;
             int majorVotes = 0;
+            int yellowHits = 0;
+            double widthSum = 0.0;
+            int widthSamples = 0;
             int steps = 0;
 
             while (steps < maxTraceSteps) {
@@ -530,7 +555,11 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                 const int cy = curIdx / W;
                 chain.push_back(Pt{cx, cy});
                 visitedChainPx[static_cast<size_t>(curIdx)] = 1;
-                if (isYellowMajor[static_cast<size_t>(curIdx)] || localRoadWidth(cx, cy) >= 44) {
+                const int lw = localRoadWidth(cx, cy);
+                widthSum += lw;
+                ++widthSamples;
+                if (isYellowMajor[static_cast<size_t>(curIdx)]) ++yellowHits;
+                if (isYellowMajor[static_cast<size_t>(curIdx)] || lw >= 44) {
                     ++majorVotes;
                 }
 
@@ -586,7 +615,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                 curIdx = nextChainIdx;
             }
 
-            emitChain(startNid, endNid, chain, majorVotes);
+            const double avgW = widthSamples > 0 ? (widthSum / widthSamples) : 16.0;
+            const double yRatio = widthSamples > 0 ? (static_cast<double>(yellowHits) / widthSamples) : 0.0;
+            emitChain(startNid, endNid, chain, majorVotes, avgW, yRatio);
         }
     }
 
@@ -602,6 +633,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
 
             std::vector<Pt> loop;
             int majorVotes = 0;
+            int yellowHits = 0;
+            double widthSum = 0.0;
+            int widthSamples = 0;
             int prevIdx = -1;
             int curIdx = startIdx;
             int steps = 0;
@@ -611,7 +645,11 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                 const int cy = curIdx / W;
                 loop.push_back(Pt{cx, cy});
                 visitedChainPx[static_cast<size_t>(curIdx)] = 1;
-                if (isYellowMajor[static_cast<size_t>(curIdx)] || localRoadWidth(cx, cy) >= 44) {
+                const int lw = localRoadWidth(cx, cy);
+                widthSum += lw;
+                ++widthSamples;
+                if (isYellowMajor[static_cast<size_t>(curIdx)]) ++yellowHits;
+                if (isYellowMajor[static_cast<size_t>(curIdx)] || lw >= 44) {
                     ++majorVotes;
                 }
                 int nextIdx = -1;
@@ -633,6 +671,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             }
 
             if (loop.size() < 10) continue;
+            const double avgW = widthSamples > 0 ? (widthSum / widthSamples) : 16.0;
+            const double yRatio = widthSamples > 0 ? (static_cast<double>(yellowHits) / widthSamples) : 0.0;
             const int loopNode = static_cast<int>(nodes.size());
             nodes.push_back(GraphNode{loop.front(), false, 0});
             nodeExact.push_back(QPointF(loop.front().x, loop.front().y));
@@ -641,12 +681,12 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                                                 loop.back().y - loop.front().y);
             if (closeDist <= 2.5) {
                 loop.push_back(loop.front());
-                emitChain(loopNode, loopNode, loop, majorVotes);
+                emitChain(loopNode, loopNode, loop, majorVotes, avgW, yRatio);
             } else {
                 const int endNode = static_cast<int>(nodes.size());
                 nodes.push_back(GraphNode{loop.back(), false, 0});
                 nodeExact.push_back(QPointF(loop.back().x, loop.back().y));
-                emitChain(loopNode, endNode, loop, majorVotes);
+                emitChain(loopNode, endNode, loop, majorVotes, avgW, yRatio);
             }
         }
     }
@@ -736,7 +776,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                     continue;
                 }
                 if (!dsu.unite(c.u, c.v)) continue;
-                edges.push_back(GraphEdge{c.u, c.v, std::max(0.5, c.distPx * metersPerPx), false});
+                edges.push_back(GraphEdge{c.u, c.v, std::max(0.5, c.distPx * metersPerPx),
+                                          false, nextChainId++, 10.0, 0.0, 0.5, true});
                 bridgedDeg1[static_cast<size_t>(c.u)] = 1;
                 if (curAdj[static_cast<size_t>(c.v)].size() == 1) {
                     bridgedDeg1[static_cast<size_t>(c.v)] = 1;
@@ -810,7 +851,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
                   [](const CompBridge& a, const CompBridge& b) { return a.distPx < b.distPx; });
         for (const auto& b : bridges) {
             if (dsu.unite(b.u, b.v)) {
-                edges.push_back(GraphEdge{b.u, b.v, std::max(0.5, b.distPx * metersPerPx), false});
+                edges.push_back(GraphEdge{b.u, b.v, std::max(0.5, b.distPx * metersPerPx),
+                                          false, nextChainId++, 12.0, 0.0, 0.5, true});
             }
         }
     }
@@ -928,29 +970,384 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     }
 
     const bool isCampus = (site.kind == ts::SiteKind::Campus);
-    for (const auto& e : edges) {
+
+    // 8a. 按整张图的实际路宽分位数 + 走廊连续性划分三级路网：
+    //   2=主干道/观光车专线/校园主环道, 1=次干道/骑行支路, 0=步行小道/窄巷/虚线山路
+    // 既保证校园/景区都有清晰的快行干线骨架，也保留纯步行捷径与支路，使混合交通真正产生路径与换乘差异。
+    std::vector<size_t> keptEdgeIdx;
+    keptEdgeIdx.reserve(edges.size());
+    std::vector<double> solidWidths;
+    for (size_t ei = 0; ei < edges.size(); ++ei) {
+        const auto& e = edges[ei];
         const int u = oldToNew[static_cast<size_t>(e.u)];
         const int v = oldToNew[static_cast<size_t>(e.v)];
         if (u < 0 || v < 0 || u == v) continue;
-
-        uint8_t mask = static_cast<uint8_t>(ts::kModeWalk | ts::kModeBike);
-        double speed = 3.2;
-        double cOff = 0.94;
-        double cPeak = 0.66;
-        if (e.isMajor) {
-            mask = static_cast<uint8_t>(ts::kModeWalk | (isCampus ? ts::kModeBike : ts::kModeShuttle));
-            speed = isCampus ? 4.8 : 6.2;
-            cOff = 0.88;
-            cPeak = 0.42;
+        keptEdgeIdx.push_back(ei);
+        if (!e.isBridge && e.avgWidth > 0.0) {
+            solidWidths.push_back(e.avgWidth);
         }
-        outGraph->addEdge(u, v, e.distMeters, speed, mask, cOff, cPeak, true);
+    }
+    std::sort(solidWidths.begin(), solidWidths.end());
+    auto quantile = [&](double q) -> double {
+        if (solidWidths.empty()) return 20.0;
+        const size_t idx = static_cast<size_t>(
+            std::clamp(q * static_cast<double>(solidWidths.size() - 1), 0.0,
+                       static_cast<double>(solidWidths.size() - 1)));
+        return solidWidths[idx];
+    };
+    const double q35 = quantile(0.35);
+    const double q72 = quantile(0.72);
+
+    const int chainTotal = std::max(1, nextChainId);
+    std::vector<uint8_t> chainClass(static_cast<size_t>(chainTotal), 1);
+    std::vector<double> chainWidthSum(static_cast<size_t>(chainTotal), 0.0);
+    std::vector<double> chainYellowMax(static_cast<size_t>(chainTotal), 0.0);
+    std::vector<double> chainLenSum(static_cast<size_t>(chainTotal), 0.0);
+    std::vector<int> chainCount(static_cast<size_t>(chainTotal), 0);
+    std::vector<int> chainMajorCount(static_cast<size_t>(chainTotal), 0);
+    std::vector<int> chainBridgeCount(static_cast<size_t>(chainTotal), 0);
+    std::vector<int> chainDegSum(static_cast<size_t>(chainTotal), 0);
+
+    for (size_t ei : keptEdgeIdx) {
+        const auto& e = edges[ei];
+        const int cid = (e.chainId >= 0 && e.chainId < chainTotal) ? e.chainId : 0;
+        chainWidthSum[static_cast<size_t>(cid)] += e.avgWidth;
+        chainYellowMax[static_cast<size_t>(cid)] =
+            std::max(chainYellowMax[static_cast<size_t>(cid)], e.yellowRatio);
+        chainLenSum[static_cast<size_t>(cid)] += e.distMeters;
+        chainCount[static_cast<size_t>(cid)]++;
+        if (e.isMajor) chainMajorCount[static_cast<size_t>(cid)]++;
+        if (e.isBridge) chainBridgeCount[static_cast<size_t>(cid)]++;
+        chainDegSum[static_cast<size_t>(cid)] +=
+            static_cast<int>(adj[static_cast<size_t>(e.u)].size() +
+                             adj[static_cast<size_t>(e.v)].size());
+    }
+
+    std::vector<int> activeChains;
+    activeChains.reserve(static_cast<size_t>(chainTotal));
+    int majorEdgeTotal = 0;
+    int footEdgeTotal = 0;
+    for (int cid = 0; cid < chainTotal; ++cid) {
+        const int cnt = chainCount[static_cast<size_t>(cid)];
+        if (cnt <= 0) continue;
+        activeChains.push_back(cid);
+        const double avgW = chainWidthSum[static_cast<size_t>(cid)] / cnt;
+        const bool isBr = (chainBridgeCount[static_cast<size_t>(cid)] > 0);
+        const bool isMaj = (chainMajorCount[static_cast<size_t>(cid)] * 2 >= cnt) ||
+                           (chainYellowMax[static_cast<size_t>(cid)] >= 0.18) ||
+                           (!isBr && avgW >= std::max(24.0, q72) && avgW > q35 + 1.5);
+        uint8_t cls = 1;
+        if (isBr) {
+            cls = 0;
+        } else if (isMaj) {
+            cls = 2;
+        } else if (avgW <= q35) {
+            cls = 0;
+        }
+        chainClass[static_cast<size_t>(cid)] = cls;
+        if (cls == 2) majorEdgeTotal += cnt;
+        if (cls == 0) footEdgeTotal += cnt;
+    }
+
+    // 若景区/园区缺少暖黄色高德主干道像素，按「宽度 + 长度 + 路口连通度」提拔核心骨架为快行干线
+    const int keptTotal = static_cast<int>(keptEdgeIdx.size());
+    if (keptTotal >= 10 && majorEdgeTotal * 100 < keptTotal * 18) {
+        std::vector<int> ranked = activeChains;
+        std::sort(ranked.begin(), ranked.end(), [&](int a, int b) {
+            auto score = [&](int cid) {
+                const int cnt = std::max(1, chainCount[static_cast<size_t>(cid)]);
+                if (chainBridgeCount[static_cast<size_t>(cid)] > 0) return -1e9;
+                const double avgW = chainWidthSum[static_cast<size_t>(cid)] / cnt;
+                const double avgD = static_cast<double>(chainDegSum[static_cast<size_t>(cid)]) / cnt;
+                return avgW * 2.2 + std::min(chainLenSum[static_cast<size_t>(cid)], 320.0) * 0.18 +
+                       avgD * 4.5 + chainYellowMax[static_cast<size_t>(cid)] * 40.0;
+            };
+            return score(a) > score(b);
+        });
+        const int wantMajor = std::max(3, keptTotal * 26 / 100);
+        for (int cid : ranked) {
+            if (majorEdgeTotal >= wantMajor) break;
+            if (chainBridgeCount[static_cast<size_t>(cid)] > 0) continue;
+            if (chainClass[static_cast<size_t>(cid)] == 2) continue;
+            if (chainClass[static_cast<size_t>(cid)] == 0) {
+                footEdgeTotal -= chainCount[static_cast<size_t>(cid)];
+            }
+            chainClass[static_cast<size_t>(cid)] = 2;
+            majorEdgeTotal += chainCount[static_cast<size_t>(cid)];
+        }
+    }
+
+    // 干线连续性修补：若一条短支路（<= 65m）两端都连接着主干道路口，则顺延升级为主干道，
+    // 消除「乘电瓶车 96m -> 下车跨过 24m 路口缺口 -> 再次等车上电瓶车」的不合理微断层。
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<uint8_t> touchesMajor(nodes.size(), 0);
+        for (size_t ei : keptEdgeIdx) {
+            const auto& e = edges[ei];
+            const int cid = (e.chainId >= 0 && e.chainId < chainTotal) ? e.chainId : 0;
+            if (chainClass[static_cast<size_t>(cid)] == 2) {
+                touchesMajor[static_cast<size_t>(e.u)] = 1;
+                touchesMajor[static_cast<size_t>(e.v)] = 1;
+            }
+        }
+        std::vector<int> chainMajorEndCnt(static_cast<size_t>(chainTotal), 0);
+        for (size_t ei : keptEdgeIdx) {
+            const auto& e = edges[ei];
+            const int cid = (e.chainId >= 0 && e.chainId < chainTotal) ? e.chainId : 0;
+            if (chainClass[static_cast<size_t>(cid)] == 2) continue;
+            if (touchesMajor[static_cast<size_t>(e.u)]) chainMajorEndCnt[static_cast<size_t>(cid)]++;
+            if (touchesMajor[static_cast<size_t>(e.v)]) chainMajorEndCnt[static_cast<size_t>(cid)]++;
+        }
+        bool promotedAny = false;
+        for (int cid : activeChains) {
+            if (chainClass[static_cast<size_t>(cid)] == 2) continue;
+            if (chainBridgeCount[static_cast<size_t>(cid)] > 0) continue;
+            if (chainLenSum[static_cast<size_t>(cid)] <= 65.0 &&
+                chainMajorEndCnt[static_cast<size_t>(cid)] >= 2) {
+                if (chainClass[static_cast<size_t>(cid)] == 0) {
+                    footEdgeTotal -= chainCount[static_cast<size_t>(cid)];
+                }
+                chainClass[static_cast<size_t>(cid)] = 2;
+                majorEdgeTotal += chainCount[static_cast<size_t>(cid)];
+                promotedAny = true;
+            }
+        }
+        if (!promotedAny) break;
+    }
+
+    // 同时保留约 25%~35% 的最窄/末端支路作为步行小道，让「步行捷径 vs 骑行/电瓶车绕干线」真实存在
+    if (keptTotal >= 12 && footEdgeTotal * 100 < keptTotal * 22) {
+        std::vector<int> narrow = activeChains;
+        std::sort(narrow.begin(), narrow.end(), [&](int a, int b) {
+            const double wa = chainWidthSum[static_cast<size_t>(a)] /
+                              std::max(1, chainCount[static_cast<size_t>(a)]);
+            const double wb = chainWidthSum[static_cast<size_t>(b)] /
+                              std::max(1, chainCount[static_cast<size_t>(b)]);
+            return wa < wb;
+        });
+        const int wantFoot = keptTotal * 28 / 100;
+        for (int cid : narrow) {
+            if (footEdgeTotal >= wantFoot) break;
+            if (chainClass[static_cast<size_t>(cid)] != 1) continue;
+            chainClass[static_cast<size_t>(cid)] = 0;
+            footEdgeTotal += chainCount[static_cast<size_t>(cid)];
+        }
+    }
+
+    // 8b. 构造真实的空间拥堵热点（出入口/主干枢纽/景区核心/局部瓶颈）与走廊级差异化路况参数
+    auto mixHash = [](uint32_t x) -> uint32_t {
+        x ^= x >> 16;
+        x *= 0x7feb352du;
+        x ^= x >> 15;
+        x *= 0x846ca68bu;
+        x ^= x >> 16;
+        return x;
+    };
+    uint32_t siteSeed = static_cast<uint32_t>(site.index * 2654435761u + W * 31u + H * 131u);
+    for (unsigned char ch : site.name) {
+        siteSeed = siteSeed * 131u + ch;
+    }
+    auto unitHash = [&](uint32_t salt) -> double {
+        return static_cast<double>(mixHash(siteSeed ^ salt) >> 8) / 16777216.0;
+    };
+
+    double minGx = 1e18, maxGx = -1e18, minGy = 1e18, maxGy = -1e18;
+    for (int i = 0; i < outGraph->nodeCount(); ++i) {
+        const auto& n = outGraph->node(i);
+        minGx = std::min(minGx, n.x);
+        maxGx = std::max(maxGx, n.x);
+        minGy = std::min(minGy, n.y);
+        maxGy = std::max(maxGy, n.y);
+    }
+    const double spanX = std::max(60.0, maxGx - minGx);
+    const double spanY = std::max(60.0, maxGy - minGy);
+    const double diagMeters = std::hypot(spanX, spanY);
+    const double centerX = 0.5 * (minGx + maxGx);
+    const double centerY = 0.5 * (minGy + maxGy);
+
+    // 从真实高阶路口中挑选 4~5 个分散的交通热点（边缘出入口 + 内部核心区 + 随机瓶颈路口）
+    std::vector<int> junctionCandidates;
+    for (int oldId : mainCompOldIds) {
+        if (adj[static_cast<size_t>(oldId)].size() >= 3 || nodes[static_cast<size_t>(oldId)].isJunction) {
+            junctionCandidates.push_back(oldId);
+        }
+    }
+    if (junctionCandidates.size() < 6) junctionCandidates = mainCompOldIds;
+
+    struct TrafficHotspot {
+        double x = 0.0;
+        double y = 0.0;
+        double radius = 150.0;
+        double strength = 0.8;
+        ts::DirectedGraph::TrafficProfile profile = ts::DirectedGraph::TrafficProfile::Commute;
+    };
+    std::vector<TrafficHotspot> hotspots;
+    auto pickHotspot = [&](bool preferPerimeter, bool preferCenter,
+                           ts::DirectedGraph::TrafficProfile prof, uint32_t salt,
+                           double radFactor, double strength) {
+        int bestOld = -1;
+        double bestScore = -1e18;
+        for (int oldId : junctionCandidates) {
+            const int gid = oldToNew[static_cast<size_t>(oldId)];
+            if (gid < 0) continue;
+            const auto& n = outGraph->node(gid);
+            bool tooClose = false;
+            for (const auto& hs : hotspots) {
+                if (std::hypot(n.x - hs.x, n.y - hs.y) < std::max(70.0, diagMeters * 0.16)) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (tooClose) continue;
+            const double distCenter = std::hypot(n.x - centerX, n.y - centerY) / (0.5 * diagMeters);
+            const double degScore = static_cast<double>(adj[static_cast<size_t>(oldId)].size()) * 1.4 +
+                                    nodes[static_cast<size_t>(oldId)].majorHits * 0.9;
+            double posScore = 0.0;
+            if (preferPerimeter) posScore = distCenter * 3.5;
+            if (preferCenter) posScore = (1.0 - distCenter) * 3.8;
+            const double jitter = unitHash(salt ^ static_cast<uint32_t>(oldId * 977u)) * 2.2;
+            const double sc = degScore + posScore + jitter;
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestOld = oldId;
+            }
+        }
+        if (bestOld >= 0) {
+            const auto& n = outGraph->node(oldToNew[static_cast<size_t>(bestOld)]);
+            const double rad = std::clamp(diagMeters * radFactor, 55.0, 175.0);
+            hotspots.push_back(TrafficHotspot{n.x, n.y, rad, strength, prof});
+        }
+    };
+
+    pickHotspot(true, false, ts::DirectedGraph::TrafficProfile::Commute, 0x101u, 0.11, 0.92);
+    pickHotspot(true, false, ts::DirectedGraph::TrafficProfile::Bottleneck, 0x202u, 0.085, 0.86);
+    pickHotspot(false, true,
+                isCampus ? ts::DirectedGraph::TrafficProfile::CampusPulse
+                         : ts::DirectedGraph::TrafficProfile::ScenicMidday,
+                0x303u, 0.12, 0.90);
+    pickHotspot(false, true,
+                isCampus ? ts::DirectedGraph::TrafficProfile::Bottleneck
+                         : ts::DirectedGraph::TrafficProfile::ScenicMidday,
+                0x404u, 0.09, 0.78);
+    pickHotspot(false, false, ts::DirectedGraph::TrafficProfile::Commute, 0x505u, 0.095, 0.74);
+
+    // 为每条道路走廊生成一致的基础负荷、相位偏移与波纹（确保同一条街的折线段过渡平滑）
+    std::vector<double> chainLoad(static_cast<size_t>(chainTotal), 0.5);
+    std::vector<double> chainShift(static_cast<size_t>(chainTotal), 0.0);
+    std::vector<double> chainPhase(static_cast<size_t>(chainTotal), 0.0);
+    for (int cid = 0; cid < chainTotal; ++cid) {
+        const uint32_t s = static_cast<uint32_t>(cid * 7919u + 17u);
+        // 偏态分布：约 1/3 走廊偏清闲、1/3 中等、1/3 繁忙，避免所有道路挤在中间值
+        const double u = unitHash(s ^ 0xA1u);
+        chainLoad[static_cast<size_t>(cid)] = 0.10 + 0.86 * (0.45 * u + 0.55 * u * u);
+        chainShift[static_cast<size_t>(cid)] = (unitHash(s ^ 0xB2u) - 0.5) * 1.35;
+        chainPhase[static_cast<size_t>(cid)] = unitHash(s ^ 0xC3u) * 6.2831853;
+    }
+
+    for (size_t ei : keptEdgeIdx) {
+        const auto& e = edges[ei];
+        const int u = oldToNew[static_cast<size_t>(e.u)];
+        const int v = oldToNew[static_cast<size_t>(e.v)];
+        const int cid = (e.chainId >= 0 && e.chainId < chainTotal) ? e.chainId : 0;
+        const uint8_t cls = chainClass[static_cast<size_t>(cid)];
+
+        uint8_t mask = ts::kModeWalk;
+        double speed = 1.55;
+        if (cls == 2) {
+            mask = isCampus
+                       ? static_cast<uint8_t>(ts::kModeWalk | ts::kModeBike)
+                       : static_cast<uint8_t>(ts::kModeWalk | ts::kModeBike | ts::kModeShuttle);
+            speed = isCampus ? (4.7 + 0.6 * std::clamp(e.avgWidth / 60.0, 0.0, 1.0))
+                             : (6.0 + 0.9 * std::clamp(e.avgWidth / 60.0, 0.0, 1.0));
+        } else if (cls == 1) {
+            mask = static_cast<uint8_t>(ts::kModeWalk | ts::kModeBike);
+            speed = 3.1 + 0.8 * std::clamp(e.avgWidth / 45.0, 0.0, 1.0);
+        } else {
+            mask = ts::kModeWalk;
+            speed = 1.45 + 0.25 * std::clamp(e.avgWidth / 25.0, 0.0, 1.0);
+        }
+
+        const auto& nu = outGraph->node(u);
+        const auto& nv = outGraph->node(v);
+        const double mx = 0.5 * (nu.x + nv.x);
+        const double my = 0.5 * (nu.y + nv.y);
+
+        double totalHot = 0.0;
+        double bestHot = 0.0;
+        ts::DirectedGraph::TrafficProfile bestProf =
+            isCampus ? ts::DirectedGraph::TrafficProfile::CampusPulse
+                     : ts::DirectedGraph::TrafficProfile::Commute;
+        for (const auto& hs : hotspots) {
+            const double dx = mx - hs.x;
+            const double dy = my - hs.y;
+            const double inf = hs.strength * std::exp(-(dx * dx + dy * dy) / (2.0 * hs.radius * hs.radius));
+            totalHot = 1.0 - (1.0 - totalHot) * (1.0 - inf);
+            if (inf > bestHot) {
+                bestHot = inf;
+                bestProf = hs.profile;
+            }
+        }
+
+        // 路口排队回溢效应：靠近高阶路口的路段末端更易出现局部缓行/拥堵
+        const int maxDeg = static_cast<int>(std::max(adj[static_cast<size_t>(e.u)].size(),
+                                                     adj[static_cast<size_t>(e.v)].size()));
+        const double junctionBoost =
+            (maxDeg >= 3 ? std::min(1.0, (maxDeg - 2) * 0.32) : 0.0) * e.endProximity;
+        const double cLoad = chainLoad[static_cast<size_t>(cid)];
+
+        const double classWeight = (cls == 2) ? 0.13 : ((cls == 1) ? 0.03 : -0.06);
+        const double stress = std::clamp(
+            0.44 * bestHot + 0.14 * std::max(0.0, totalHot - bestHot) + 0.27 * cLoad +
+                0.11 * junctionBoost + classWeight,
+            0.0, 1.0);
+
+        double cOff = std::clamp(0.98 - 0.12 * stress - 0.03 * junctionBoost, 0.79, 0.99);
+        double cPeak = std::clamp(0.87 - 0.69 * stress - 0.06 * junctionBoost, 0.18, 0.91);
+        if (cPeak > cOff - 0.06) cPeak = cOff - 0.06;
+
+        ts::DirectedGraph::TrafficProfile prof = bestProf;
+        if (bestHot < 0.32) {
+            if (cls == 0 || cLoad < 0.50) {
+                prof = ts::DirectedGraph::TrafficProfile::QuietBackroad;
+            } else if (!isCampus && cLoad > 0.64) {
+                prof = ts::DirectedGraph::TrafficProfile::ScenicMidday;
+            } else {
+                prof = isCampus ? ts::DirectedGraph::TrafficProfile::CampusPulse
+                                : ts::DirectedGraph::TrafficProfile::Commute;
+            }
+        } else if (bestHot > 0.70 && (cls >= 1 || junctionBoost > 0.35) && cLoad > 0.52) {
+            prof = ts::DirectedGraph::TrafficProfile::Bottleneck;
+        }
+
+        // 相位沿走廊连续微变，避免长路完全同步也绝不出现锯齿跳色
+        const double phase = chainPhase[static_cast<size_t>(cid)] + (mx * 0.0022 + my * 0.0019);
+        const double shift = chainShift[static_cast<size_t>(cid)];
+        const double hotBias =
+            std::clamp(0.18 * std::max(0.0, bestHot - 0.40) + 0.08 * junctionBoost * bestHot,
+                       0.0, 0.24);
+
+        const ts::EdgeId eid = outGraph->addEdge(u, v, e.distMeters, speed, mask, cOff, cPeak, true);
+        outGraph->setEdgeTraffic(eid, cls, prof, shift, phase, hotBias);
     }
 
     // 9. 在主连通分量的真实道路交叉枢纽处均匀挂载可选地标 POI（保证所有 POI 两两可达）
+    // 兼顾主干道枢纽与次路/步道节点，使点对点导航自然涵盖「步行接驳 -> 主干快行 -> 步行抵达」的混合场景。
     std::vector<int> hubs;
+    std::vector<int> innerNodes;
+    std::vector<uint8_t> nodeHasMajor(nodes.size(), 0);
+    for (size_t ei : keptEdgeIdx) {
+        const auto& e = edges[ei];
+        const int cid = (e.chainId >= 0 && e.chainId < chainTotal) ? e.chainId : 0;
+        if (chainClass[static_cast<size_t>(cid)] == 2) {
+            nodeHasMajor[static_cast<size_t>(e.u)] = 1;
+            nodeHasMajor[static_cast<size_t>(e.v)] = 1;
+        }
+    }
     for (int oldId : mainCompOldIds) {
         if (nodes[static_cast<size_t>(oldId)].isJunction || adj[static_cast<size_t>(oldId)].size() >= 3) {
             hubs.push_back(oldId);
+        }
+        if (!nodeHasMajor[static_cast<size_t>(oldId)]) {
+            innerNodes.push_back(oldId);
         }
     }
     if (hubs.size() < 12) hubs = mainCompOldIds;
@@ -961,6 +1358,33 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         if (da != db) return da > db;
         return nodes[static_cast<size_t>(a)].majorHits > nodes[static_cast<size_t>(b)].majorHits;
     });
+    std::sort(innerNodes.begin(), innerNodes.end(), [&](int a, int b) {
+        return adj[static_cast<size_t>(a)].size() > adj[static_cast<size_t>(b)].size();
+    });
+
+    // 交错排布：前段主干枢纽与内部支路/步道地标交替，让地标天然覆盖各类道路
+    std::vector<int> poiOrder;
+    poiOrder.reserve(hubs.size() + innerNodes.size());
+    std::vector<uint8_t> queuedPoi(nodes.size(), 0);
+    size_t hi = 0, ii = 0;
+    while (hi < hubs.size() || ii < innerNodes.size()) {
+        for (int k = 0; k < 2 && hi < hubs.size(); ++hi) {
+            const int id = hubs[hi];
+            if (!queuedPoi[static_cast<size_t>(id)]) {
+                queuedPoi[static_cast<size_t>(id)] = 1;
+                poiOrder.push_back(id);
+                ++k;
+            }
+        }
+        while (ii < innerNodes.size()) {
+            const int id = innerNodes[ii++];
+            if (!queuedPoi[static_cast<size_t>(id)]) {
+                queuedPoi[static_cast<size_t>(id)] = 1;
+                poiOrder.push_back(id);
+                break;
+            }
+        }
+    }
 
     static const char* kScenicPois[] = {
         "主入口路口", "观景大道口", "湖畔广场", "古亭路口", "中心枢纽",
@@ -985,7 +1409,7 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     };
 
     int poiCount = 0;
-    for (int oldId : hubs) {
+    for (int oldId : poiOrder) {
         if (poiCount >= 14) break;
         const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
         if (pt.x < 30 || pt.x > W - 30 || pt.y < 30 || pt.y > H - 30) continue;
@@ -1010,7 +1434,7 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     }
 
     int facCount = 0;
-    for (int oldId : hubs) {
+    for (int oldId : poiOrder) {
         if (facCount >= 12) break;
         const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
         if (pt.x < 24 || pt.x > W - 24 || pt.y < 24 || pt.y > H - 24) continue;

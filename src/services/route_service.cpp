@@ -138,7 +138,7 @@ RouteService::AlgoCompare RouteService::compareSingle(NodeId source, NodeId targ
 
 RoundTripPlan RouteService::planRoundTrip(NodeId start, const ArrayList<NodeId>& targets,
                                           TspAlgorithm algo, Metric metric,
-                                          double clockSeconds) const {
+                                          double clockSeconds, uint8_t modeMask) const {
     RoundTripPlan plan;
     ArrayList<NodeId> points;
     points.pushBack(start);
@@ -148,10 +148,12 @@ RoundTripPlan RouteService::planRoundTrip(NodeId start, const ArrayList<NodeId>&
     }
     if (points.size() < 2) return plan;
 
+    const uint8_t effectiveMask = (modeMask == kModeNone) ? allowedModes() : modeMask;
+
     TspPlanner planner(&graph_);
     planner.setProfile(profile_);
-    planner.setMetric(metric == Metric::MultimodalTime ? Metric::Time : metric);
-    planner.setModeMask(allowedModes());
+    planner.setMetric(metric);
+    planner.setModeMask(metric == Metric::MultimodalTime ? (kModeWalk | fastMode()) : effectiveMask);
     planner.setClock(clockSeconds);
     if (!planner.buildMatrix(points)) return plan;
 
@@ -160,16 +162,26 @@ RoundTripPlan RouteService::planRoundTrip(NodeId start, const ArrayList<NodeId>&
 
     ShortestPathSolver solver(&graph_);
     solver.setProfile(profile_);
+    MultiModalSolver mm(&graph_);
+    mm.setProfile(profile_);
+    mm.setFastMode(fastMode());
     plan.path.clear();
+    plan.modes.clear();
     for (int i = 0; i + 1 < plan.tsp.route.size(); ++i) {
-        const RouteResult leg = solver.dijkstra(plan.tsp.route[i], plan.tsp.route[i + 1], metric,
-                                                allowedModes(), clockSeconds, true);
+        const RouteResult leg =
+            (metric == Metric::MultimodalTime)
+                ? mm.solve(plan.tsp.route[i], plan.tsp.route[i + 1], clockSeconds)
+                : solver.dijkstra(plan.tsp.route[i], plan.tsp.route[i + 1], metric, effectiveMask,
+                                  clockSeconds, true);
         if (!leg.found) continue;
         plan.totalDistance += leg.distance;
         plan.totalSeconds += leg.seconds;
         for (int j = 0; j < leg.path.size(); ++j) {
             if (!plan.path.empty() && plan.path.back() == leg.path[j]) continue;
             plan.path.pushBack(leg.path[j]);
+        }
+        for (int j = 0; j < leg.modes.size(); ++j) {
+            plan.modes.pushBack(leg.modes[j]);
         }
     }
     for (int i = 0; i < plan.tsp.route.size() - 1; ++i) plan.waypoints.pushBack(plan.tsp.route[i]);

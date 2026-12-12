@@ -2,6 +2,8 @@
 // 多点回路三算法实现：分支限界 / Held-Karp 状压 DP / 最近邻 + 2-opt
 #include "core/tsp.h"
 
+#include "core/multimodal.h"
+
 #include <chrono>
 #include <cmath>
 
@@ -36,12 +38,33 @@ bool TspPlanner::buildMatrix(const ArrayList<NodeId>& points) {
     ArrayList<double> d;
     ArrayList<int> prev;
     ArrayList<double> dd;
-    for (int i = 0; i < m; ++i) {
-        solver_.singleSource(points[i], metric_, modeMask_, clockSeconds_, &d, &prev);
-        solver_.singleSource(points[i], Metric::Distance, modeMask_, clockSeconds_, &dd, &prev);
-        for (int j = 0; j < m; ++j) {
-            matrix_[i * m + j] = d[points[j]];
-            legDist_[i * m + j] = dd[points[j]];
+    if (metric_ == Metric::MultimodalTime) {
+        MultiModalSolver mm(graph_);
+        mm.setProfile(profile_);
+        uint8_t fast = kModeBike;
+        if ((modeMask_ & kModeShuttle) != 0) {
+            fast = kModeShuttle;
+        } else if ((modeMask_ & kModeBike) != 0) {
+            fast = kModeBike;
+        }
+        mm.setFastMode(fast);
+        for (int i = 0; i < m; ++i) {
+            mm.singleSource(points[i], clockSeconds_, &d);
+            solver_.singleSource(points[i], Metric::Distance, kModeWalk | fast, clockSeconds_, &dd,
+                                 &prev);
+            for (int j = 0; j < m; ++j) {
+                matrix_[i * m + j] = d[points[j]];
+                legDist_[i * m + j] = dd[points[j]];
+            }
+        }
+    } else {
+        for (int i = 0; i < m; ++i) {
+            solver_.singleSource(points[i], metric_, modeMask_, clockSeconds_, &d, &prev);
+            solver_.singleSource(points[i], Metric::Distance, modeMask_, clockSeconds_, &dd, &prev);
+            for (int j = 0; j < m; ++j) {
+                matrix_[i * m + j] = d[points[j]];
+                legDist_[i * m + j] = dd[points[j]];
+            }
         }
     }
     return true;

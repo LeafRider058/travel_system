@@ -455,19 +455,67 @@ void testMultimodal() {
     CHECK(r2.found);
     CHECK_NEAR(r2.cost, walkOnly.cost, 1e-3);
 
-    // 路径合法性：每一段都必须支持所用通行方式
+    // 路径合法性：每一段都必须支持所用通行方式，且 modes 长度严格等于 path.size() - 1
+    CHECK(r.modes.size() == r.path.size() - 1);
     bool legsOk = true;
+    int fastSegs = 0;
     for (int i = 0; i + 1 < r.path.size(); ++i) {
         bool found = false;
+        const uint8_t need = (i < r.modes.size()) ? r.modes[i] : kModeWalk;
+        if (need == kModeShuttle) ++fastSegs;
         for (int arc = g.firstArc(r.path[i]); arc != -1; arc = g.nextArc(arc)) {
             if (g.arcTarget(arc) == r.path[i + 1]) {
-                const uint8_t need = (i < r.modes.size()) ? r.modes[i] : kModeWalk;
                 if ((g.arcMask(arc) & need) != 0) found = true;
             }
         }
         if (!found) legsOk = false;
     }
     CHECK(legsOk);
+
+    // 验证长距离行程确实产生快行段（修复此前 modes 恒退化为纯步行的 bug）
+    int multiFastCount = 0;
+    int fasterPairs = 0;
+    for (int i = 0; i < pois.size() && i < 18; i += 3) {
+        for (int j = i + 4; j < pois.size() && j < 24; j += 4) {
+            const NodeId u = pois[i].nodeId;
+            const NodeId v = pois[j].nodeId;
+            const RouteResult rm = mm.solve(u, v, 10 * 3600.0);
+            const RouteResult rw = sp.dijkstra(u, v, Metric::Time, kModeWalk, 10 * 3600.0);
+            if (!rm.found || !rw.found) continue;
+            CHECK(rm.modes.size() == rm.path.size() - 1);
+            bool hasFast = false;
+            for (int k = 0; k < rm.modes.size(); ++k) {
+                if (rm.modes[k] == kModeShuttle) hasFast = true;
+            }
+            if (hasFast) ++multiFastCount;
+            if (rm.cost + 5.0 < rw.cost) ++fasterPairs;
+        }
+    }
+    std::printf("  fastSegs=%d  multimodalPairsWithShuttle=%d  fasterPairs=%d\n",
+                fastSegs, multiFastCount, fasterPairs);
+    CHECK(multiFastCount > 0);
+    CHECK(fasterPairs > 0);
+
+    // 校园站点（步行 + 自行车）也应正确输出 kModeBike 段并显著快于纯步行
+    RouteService campusSvc;
+    CHECK(campusSvc.selectSite(120));
+    CHECK(campusSvc.fastMode() == kModeBike);
+    int campusBikePairs = 0;
+    const ArrayList<PoiInfo>& cPois = campusSvc.pois();
+    for (int i = 0; i < cPois.size() && i < 16; i += 3) {
+        const NodeId u = cPois[i].nodeId;
+        const NodeId v = cPois[(i + 9) % cPois.size()].nodeId;
+        const RouteResult rm = campusSvc.planMultimodal(u, v, 10 * 3600.0);
+        const RouteResult rw =
+            campusSvc.planSingle(u, v, Metric::Time, kModeWalk, 10 * 3600.0, RouterMode::Dijkstra);
+        if (!rm.found || !rw.found) continue;
+        bool hasBike = false;
+        for (int k = 0; k < rm.modes.size(); ++k) {
+            if (rm.modes[k] == kModeBike) hasBike = true;
+        }
+        if (hasBike && rm.cost + 5.0 < rw.cost) ++campusBikePairs;
+    }
+    CHECK(campusBikePairs > 0);
 }
 
 double tourCost(const ArrayList<double>& m, int n, const ArrayList<int>& order) {
@@ -580,6 +628,33 @@ void testCongestion() {
         }
     }
     CHECK(sane);
+
+    // 空间异质性：同一时刻不同道路的拥堵度必须有真实离散度，不能整齐划一
+    auto checkSpread = [&](const DirectedGraph& gr, double hour) {
+        double lo = 1.0, hi = 0.0;
+        int smooth = 0, busy = 0;
+        for (int e = 0; e < gr.edgeCount(); ++e) {
+            const double c = gr.congestion(e, hour * 3600.0);
+            if (c < lo) lo = c;
+            if (c > hi) hi = c;
+            if (c >= 0.76) ++smooth;
+            if (c < 0.72) ++busy;
+        }
+        std::printf("  hour=%.1f congestion range=[%.2f, %.2f] smooth=%d busy=%d\n",
+                    hour, lo, hi, smooth, busy);
+        CHECK((hi - lo) >= 0.25);
+        CHECK(smooth > 0 && busy > 0);
+    };
+    checkSpread(g, 8.0);
+    checkSpread(g, 12.5);  // 午间核心热点仍有缓行/拥堵，外围与支路通畅
+
+    // 合成常量边（cOff == cPeak）必须精确保持恒定，不引入伪波动
+    DirectedGraph fixed;
+    const int n0 = fixed.addNode("A", 0.0, 0.0, NodeKind::Intersection);
+    const int n1 = fixed.addNode("B", 100.0, 0.0, NodeKind::Intersection);
+    const EdgeId fe = fixed.addEdge(n0, n1, 100.0, 4.0, kModeWalk, 1.0, 1.0, true);
+    CHECK_NEAR(fixed.congestion(fe, 8 * 3600.0), 1.0, 1e-9);
+    CHECK_NEAR(fixed.congestion(fe, 18 * 3600.0), 1.0, 1e-9);
 }
 
 void testService() {
@@ -599,6 +674,18 @@ void testService() {
     CHECK(plan.tsp.route.size() == targets.size() + 1);
     CHECK(plan.path.size() >= 2);
     CHECK(plan.totalDistance > 0.0);
+
+    // 混合交通多点回路：每段应记录实际通行方式，且至少包含快行段
+    const RoundTripPlan mmPlan =
+        svc.planRoundTrip(targets[0], targets, TspAlgorithm::HeldKarp, Metric::MultimodalTime,
+                          10 * 3600.0);
+    CHECK(mmPlan.ok);
+    CHECK(mmPlan.modes.size() == mmPlan.path.size() - 1);
+    bool mmHasFast = false;
+    for (int i = 0; i < mmPlan.modes.size(); ++i) {
+        if (mmPlan.modes[i] == svc.fastMode()) mmHasFast = true;
+    }
+    CHECK(mmHasFast);
 }
 
 }  // namespace

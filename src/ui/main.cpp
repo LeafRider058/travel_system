@@ -98,6 +98,14 @@ int main(int argc, char** argv) {
         QStringLiteral("zoom-steps"),
         QStringLiteral("route 模块自检：连续放大 N 次（负数表示缩小）"),
         QStringLiteral("n"));
+    QCommandLineOption metricOption(
+        QStringLiteral("metric"),
+        QStringLiteral("route 模块策略：dist / time / mixed"),
+        QStringLiteral("mode"));
+    QCommandLineOption hourOption(
+        QStringLiteral("hour"),
+        QStringLiteral("route 模块时间轴时刻（0.0 ~ 23.9，如 8.0 / 12.5 / 18.0）"),
+        QStringLiteral("h"));
     QCommandLineOption serverOption(
         QStringLiteral("server"),
         QStringLiteral("指定服务器存储地址，如 http://47.93.87.66:8710（优先级最高，"
@@ -145,6 +153,8 @@ int main(int argc, char** argv) {
     parser.addOption(layerOption);
     parser.addOption(focusOption);
     parser.addOption(zoomOption);
+    parser.addOption(metricOption);
+    parser.addOption(hourOption);
     parser.addOption(serverOption);
     parser.addOption(loginOption);
     parser.addOption(pageOption);
@@ -306,6 +316,22 @@ int main(int argc, char** argv) {
         }
         if (!regionSpec.isEmpty()) {
             window.selectRegion(regionCity.isEmpty() ? regionProvince : regionCity);
+        }
+        if (parser.isSet(hourOption)) {
+            bool ok = false;
+            const double h = parser.value(hourOption).toDouble(&ok);
+            if (ok) window.setClockHours(h);
+        }
+        if (parser.isSet(metricOption)) {
+            const QString m = parser.value(metricOption).trimmed().toLower();
+            if (m == QStringLiteral("dist") || m == QStringLiteral("0")) {
+                window.setMetricStrategy(0);
+            } else if (m == QStringLiteral("time") || m == QStringLiteral("1")) {
+                window.setMetricStrategy(1);
+            } else if (m == QStringLiteral("mixed") || m == QStringLiteral("multimodal") ||
+                       m == QStringLiteral("2")) {
+                window.setMetricStrategy(2);
+            }
         }
         window.show();
         if (parser.isSet(zoomOption)) {
