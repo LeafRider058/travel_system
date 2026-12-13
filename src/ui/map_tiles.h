@@ -17,7 +17,7 @@ struct SiteGeo {
     double lat = 0.0;
     double lon = 0.0;
     int zoom = 16;
-    int gridX = 4;  // 默认 4x3（城市/古镇/校园），山地/湖泊自然景区可扩展至 5x4 或 6x4 以完整框选景区
+    int gridX = 4;  // 默认 4x3（城市/校园），自然山水/湖泊/古城/大型园区可扩展至 6x5 ~ 10x8 以容纳完整景区
     int gridY = 3;
 };
 
@@ -55,6 +55,6 @@ QString tileCachePath(const QString& layerKey, int z, int x, int y);
 //
 // 扫目录是 O(n) 操作，所以内部做了调用计数：每 64 次调用才真正执行一次，
 // 单张瓦片写入的开销不受影响。
-void pruneTileCacheIfNeeded(int maxFiles = 8000);
+void pruneTileCacheIfNeeded(int maxFiles = 12000);
 
 }  // namespace travel::ui

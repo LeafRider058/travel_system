@@ -646,6 +646,40 @@ void testRoadExtractorImprovements() {
         }
         check(!crossedWater, "相距 36px 的隔水平行路绝不能被跨水假桥接直线相连");
     }
+
+    // 7. 高德纯路网图层叠加的浅蓝色轮渡/游船航线（如鼓浪屿海峡、西湖航线）必须被过滤，不得抽出水上道路
+    {
+        QImage img(360, 260, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        // 真实陆地白色/灰白街道（左侧岛屿路网）
+        p.setPen(QPen(QColor(224, 224, 212, 255), 5));
+        p.drawLine(30, 70, 140, 70);
+        p.drawLine(30, 140, 140, 140);
+        p.drawLine(30, 200, 140, 200);
+        p.drawLine(50, 50, 50, 220);
+        p.drawLine(110, 50, 110, 220);
+        // 浅蓝色水上轮渡航线（高德实测 RGB 192,216,240 / 208,224,232）横穿右侧开阔水域
+        p.setPen(QPen(QColor(192, 216, 240, 255), 4));
+        p.drawLine(140, 130, 330, 130);
+        p.setPen(QPen(QColor(208, 224, 232, 255), 4));
+        p.drawLine(140, 170, 330, 170);
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 2.0, site, &g, &pois);
+        check(ok, "含水上轮渡航线的海岛路网应正常提取陆地道路");
+        bool hasFerryNode = false;
+        for (int i = 0; i < g.nodeCount(); ++i) {
+            const double px = g.node(i).x / 2.0;
+            if (px > 160.0) {
+                hasFerryNode = true;
+                break;
+            }
+        }
+        check(!hasFerryNode, "浅蓝色水上轮渡/游船航线应被完全过滤，不得在开阔水面生成道路节点");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -678,15 +712,47 @@ void testAllScenicCoordinatesUnique() {
     checkSiteNear(25, 28.37, 121.07, "索引 25（雁荡山）应落在灵岩/灵峰核心景区");
     checkSiteNear(26, 43.89, 88.13, "索引 26（天山天池）应覆盖完整天池湖面与步道");
     checkSiteNear(27, 36.59, 100.47, "索引 27（青海湖）应落在二郎剑景区湖岸");
-    check(siteGeoFor(ts::Dataset::siteInfo(24)).gridX >= 5 &&
-              siteGeoFor(ts::Dataset::siteInfo(24)).gridY >= 4,
-          "神农架应扩展瓦片网格以完整呈现山地景区");
-    check(siteGeoFor(ts::Dataset::siteInfo(26)).gridX >= 6 &&
-              siteGeoFor(ts::Dataset::siteInfo(26)).gridY >= 5,
-          "天山天池应扩展瓦片网格以完整呈现天池湖面与步道");
-    check(siteGeoFor(ts::Dataset::siteInfo(27)).gridX >= 5 &&
-              siteGeoFor(ts::Dataset::siteInfo(27)).gridY >= 4,
-          "青海湖应扩展瓦片网格以完整呈现湖岸与湖面");
+    check(siteGeoFor(ts::Dataset::siteInfo(24)).gridX >= 8 &&
+              siteGeoFor(ts::Dataset::siteInfo(24)).gridY >= 6,
+          "神农架应扩展瓦片网格至 8x6 以完整呈现山地景区");
+    check(siteGeoFor(ts::Dataset::siteInfo(26)).gridX >= 10 &&
+              siteGeoFor(ts::Dataset::siteInfo(26)).gridY >= 8,
+          "天山天池应扩展瓦片网格至 10x8 以 100% 容纳天池湖面与环湖步道");
+    check(siteGeoFor(ts::Dataset::siteInfo(27)).gridX >= 8 &&
+              siteGeoFor(ts::Dataset::siteInfo(27)).gridY >= 6,
+          "青海湖应扩展瓦片网格至 8x6 以完整呈现二郎剑半岛与湖面");
+    check(siteGeoFor(ts::Dataset::siteInfo(0)).gridX >= 7 &&
+              siteGeoFor(ts::Dataset::siteInfo(0)).gridY >= 5,
+          "西湖应扩展至 7x5 以完整容纳湖面与周边景区");
+    check(siteGeoFor(ts::Dataset::siteInfo(2)).gridX >= 8 &&
+              siteGeoFor(ts::Dataset::siteInfo(2)).gridY >= 6,
+          "颐和园应扩展至 8x6 以完整容纳万寿山与昆明湖");
+    check(siteGeoFor(ts::Dataset::siteInfo(7)).zoom <= 16 &&
+              siteGeoFor(ts::Dataset::siteInfo(7)).gridX >= 6 &&
+              siteGeoFor(ts::Dataset::siteInfo(7)).gridY >= 5,
+          "鼓浪屿应扩展至全岛海湾视野");
+    check(siteGeoFor(ts::Dataset::siteInfo(8)).gridX >= 9 &&
+              siteGeoFor(ts::Dataset::siteInfo(8)).gridY >= 8,
+          "长白山应扩展至 9x8 以同时容纳完整天池湖面（含南缘）与北坡景区");
+    check(siteGeoFor(ts::Dataset::siteInfo(21)).gridX >= 10 &&
+              siteGeoFor(ts::Dataset::siteInfo(21)).gridY >= 8,
+          "泸沽湖应扩展至 10x8 以容纳完整泸沽湖与环湖路");
+    check(siteGeoFor(ts::Dataset::siteInfo(49)).zoom <= 15 &&
+              siteGeoFor(ts::Dataset::siteInfo(49)).gridX >= 6 &&
+              siteGeoFor(ts::Dataset::siteInfo(49)).gridY >= 5,
+          "西安城墙应扩展至 z15 6x5 以容纳完整明城墙环线");
+    check(siteGeoFor(ts::Dataset::siteInfo(51)).gridX >= 8 &&
+              siteGeoFor(ts::Dataset::siteInfo(51)).gridY >= 6,
+          "武汉东湖应扩展至 8x6 以容纳完整湖区与绿道");
+    bool allGridsInRange = true;
+    for (int i = 0; i < 100; ++i) {
+        const SiteGeo g = siteGeoFor(ts::Dataset::siteInfo(i));
+        if (g.gridX < 3 || g.gridX > 10 || g.gridY < 2 || g.gridY > 8 || g.zoom < 14 || g.zoom > 18) {
+            allGridsInRange = false;
+            break;
+        }
+    }
+    check(allGridsInRange, "全部 100 个景区的网格尺寸与缩放层级均应在合法上限 [3..10]x[2..8] 内");
 }
 
 // ---------------------------------------------------------------------------

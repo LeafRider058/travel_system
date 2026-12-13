@@ -240,7 +240,7 @@ std::vector<QPointF> traceOuterContour(const std::vector<int>& labels,
     int cy = startY;
     // startX/startY 是最左上像素，其正西侧 (startX-1, startY) 必然为背景，回溯方向为 0 (W)
     int backDir = 0;
-    const int maxSteps = std::min(w * h * 2, 40000);
+    const int maxSteps = std::min(w * h * 2, 80000);
 
     for (int step = 0; step < maxSteps; ++step) {
         contour.emplace_back(cx + 0.5, cy + 0.5);

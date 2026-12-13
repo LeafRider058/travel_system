@@ -536,11 +536,16 @@ void MapView::syncVectorLabelsToTileSource() {
         double siteGcjLat = 0.0, siteGcjLon = 0.0;
         int zoom = poiBaseZoom_;
         if (currentSiteGeo(siteGcjLat, siteGcjLon, zoom)) {
+            const double cosLat = std::max(0.2, std::cos(siteGcjLat * kPi / 180.0));
+            const double maxDLat =
+                std::max(0.06, (geoWorldRect_.height() * 0.65) / 111000.0);
+            const double maxDLon =
+                std::max(0.06, (geoWorldRect_.width() * 0.65) / (111000.0 * cosLat));
             const auto& catalog = cachedRealCatalog();
             for (int i = 0; i < catalog.size(); ++i) {
                 const auto& c = catalog[i];
-                if (std::fabs(c.latitude - siteGcjLat) > 0.06 ||
-                    std::fabs(c.longitude - siteGcjLon) > 0.06) {
+                if (std::fabs(c.latitude - siteGcjLat) > maxDLat ||
+                    std::fabs(c.longitude - siteGcjLon) > maxDLon) {
                     continue;
                 }
                 double gLat = 0.0, gLon = 0.0;
@@ -705,8 +710,8 @@ bool MapView::currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom,
     const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
     wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
     baseZoom = raw.zoom;
-    gridX = std::clamp(raw.gridX, 3, 8);
-    gridY = std::clamp(raw.gridY, 2, 6);
+    gridX = std::clamp(raw.gridX, 3, 10);
+    gridY = std::clamp(raw.gridY, 2, 8);
     return true;
 }
 
@@ -1041,9 +1046,9 @@ void MapView::layoutRasterGrid(int zoom, bool feedExtractorOnly) {
     int startY = static_cast<int>(std::floor(fTop)) - 1;
     int spanX = static_cast<int>(std::ceil(fRight)) + 1 - startX;
     int spanY = static_cast<int>(std::ceil(fBottom)) + 1 - startY;
-    // 单次请求量上限：最多 12x10 张，足以覆盖 6x4 大景区及宽屏完整视口，超出就从中心往外裁。
-    const int maxSpanX = 12;
-    const int maxSpanY = 10;
+    // 单次请求量上限：最多 16x12 张，足以覆盖 10x8 大景区及宽屏完整视口，超出就从中心往外裁。
+    const int maxSpanX = 16;
+    const int maxSpanY = 12;
     if (spanX > maxSpanX) {
         const int centre = static_cast<int>(std::floor(fracX));
         startX = centre - maxSpanX / 2;

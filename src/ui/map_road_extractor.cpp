@@ -224,20 +224,57 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
     const size_t totalPx = static_cast<size_t>(W) * H;
     std::vector<uint8_t> rawMask(totalPx, 0);
     std::vector<uint8_t> isYellowMajor(totalPx, 0);
+    std::vector<uint8_t> ferryMask(totalPx, 0);
+    bool hasFerryPx = false;
 
     // 1. 直接读取高德纯路网透明图层（style=8&ltype=2）的 Alpha 通道
     for (int y = 0; y < H; ++y) {
         const QRgb* scan = reinterpret_cast<const QRgb*>(roadOnlyImage.constScanLine(y));
         for (int x = 0; x < W; ++x) {
             const QRgb px = scan[x];
-            // 放宽至 alpha >= 22，完整抓取校园内部与景区深处的浅色抗锯齿细步道
+            // 放宽至 alpha >= 22，完整抓取校园内部与景区深处的浅色抗锯齿细步道；
+            // 同时过滤高德 style=8&ltype=2 中叠加的浅蓝色水上轮渡/游船航线（如鼓浪屿海峡轮渡、西湖游船线），
+            // 避免在开阔湖面/海面上生成伪道路或水上漂浮地标。
             if (qAlpha(px) >= 22) {
-                rawMask[static_cast<size_t>(y) * W + x] = 1;
                 const int r = qRed(px), g = qGreen(px), b = qBlue(px);
+                if (b >= 224 && b >= r + 8 && g >= r + 4 && b >= g) {
+                    ferryMask[static_cast<size_t>(y) * W + x] = 1;
+                    hasFerryPx = true;
+                    continue;
+                }
+                rawMask[static_cast<size_t>(y) * W + x] = 1;
                 // 高德主干道呈明显暖黄/橙色调
                 if (r >= 205 && g >= 145 && (r - b) >= 35) {
                     isYellowMajor[static_cast<size_t>(y) * W + x] = 1;
                 }
+            }
+        }
+    }
+
+    // 同步剔除紧贴蓝色轮渡航线 2px 邻域内的虚线灰白像素中心核（保留暖色陆地道路），
+    // 彻底消除鼓浪屿海峡与西湖湖面上残留的短碎点。
+    if (hasFerryPx) {
+        for (int y = 0; y < H; ++y) {
+            const QRgb* scan = reinterpret_cast<const QRgb*>(roadOnlyImage.constScanLine(y));
+            for (int x = 0; x < W; ++x) {
+                const size_t idx = static_cast<size_t>(y) * W + x;
+                if (!rawMask[idx] || isYellowMajor[idx]) continue;
+                const QRgb px = scan[x];
+                if (qRed(px) >= qBlue(px) + 6) continue;  // 暖色陆地街道直接保留
+                bool nearFerry = false;
+                for (int dy = -2; dy <= 2 && !nearFerry; ++dy) {
+                    const int ny = y + dy;
+                    if (ny < 0 || ny >= H) continue;
+                    const size_t row = static_cast<size_t>(ny) * W;
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int nx = x + dx;
+                        if (nx >= 0 && nx < W && ferryMask[row + static_cast<size_t>(nx)]) {
+                            nearFerry = true;
+                            break;
+                        }
+                    }
+                }
+                if (nearFerry) rawMask[idx] = 0;
             }
         }
     }
@@ -1448,12 +1485,18 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         return true;
     };
 
+    const int marginLeft = std::clamp(W / 32, 30, 64);
+    // 右侧文字标签向节点右方延展，按画幅宽度的 ~9% 留足右侧安全边距防止边缘地标文字被裁切
+    const int marginRight = std::clamp(W / 11, 48, 220);
+    const int marginY = std::clamp(H / 24, 30, 68);
+
     int poiCount = 0;
     auto mountPois = [&](double minPx, int limit) {
         for (int oldId : poiOrder) {
             if (poiCount >= limit) break;
             const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
-            if (pt.x < 30 || pt.x > W - 30 || pt.y < 30 || pt.y > H - 30) continue;
+            if (pt.x < marginLeft || pt.x > W - marginRight ||
+                pt.y < marginY || pt.y > H - marginY) continue;
             if (!farEnough(pt, minPx)) continue;
             placed.push_back(pt);
             const int gid = oldToNew[static_cast<size_t>(oldId)];
@@ -1474,9 +1517,13 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             ++poiCount;
         }
     };
-    mountPois(92.0, 14);
+    // 大网格景区（如 8x6 / 10x8）按画幅对角线平滑放大地标最小间距，确保景点与设施均匀铺满整个景区；
+    // 标准 4x3（1024x768，对角线 1280px）保持 1.0 倍不变，完全不影响既有校园与小型景点分布。
+    const double spacingScale =
+        std::clamp(std::hypot(static_cast<double>(W), static_cast<double>(H)) / 1280.0, 1.0, 1.85);
+    mountPois(92.0 * spacingScale, 14);
     if (poiCount < 5) {
-        mountPois(54.0, 6);
+        mountPois(54.0 * spacingScale, 6);
     }
 
     int facCount = 0;
@@ -1484,7 +1531,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         for (int oldId : poiOrder) {
             if (facCount >= limit) break;
             const Pt& pt = nodes[static_cast<size_t>(oldId)].pt;
-            if (pt.x < 24 || pt.x > W - 24 || pt.y < 24 || pt.y > H - 24) continue;
+            if (pt.x < marginLeft || pt.x > W - marginRight ||
+                pt.y < marginY || pt.y > H - marginY) continue;
             if (!farEnough(pt, minPx)) continue;
             placed.push_back(pt);
             const int gid = oldToNew[static_cast<size_t>(oldId)];
@@ -1503,9 +1551,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             ++facCount;
         }
     };
-    mountFacilities(64.0, 12);
+    mountFacilities(64.0 * spacingScale, 12);
     if (facCount < 4) {
-        mountFacilities(42.0, 5);
+        mountFacilities(42.0 * spacingScale, 5);
     }
 
     return outGraph->nodeCount() >= 6 && outGraph->edgeCount() >= 6;
