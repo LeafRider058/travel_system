@@ -1,46 +1,42 @@
 // src/ui/personal_center_page.cpp
 #include "personal_center_page.h"
 
-#include <QAbstractItemView>
+#include <QAction>
+#include <QApplication>
 #include <QCheckBox>
-#include <QComboBox>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFont>
 #include <QFrame>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QGuiApplication>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QIcon>
 #include <QImage>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QLinearGradient>
-#include <QListWidget>
-#include <QMessageBox>
-#include <QPainter>
 #include <QProcess>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QSignalBlocker>
-#include <QSize>
 #include <QStackedWidget>
-#include <QTableWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 #include "app_icons.h"
 #include "app_settings.h"
 #include "app_theme.h"
+#include "diary_art_widgets.h"
 #include "motion.h"
+#include "personal_art_widgets.h"
+#include "remote_store.h"
 #include "services/user_service.h"
 #include "splash_screen.h"
 #include "storage/attraction_catalog.h"
@@ -51,57 +47,56 @@ namespace travel::ui {
 
 namespace {
 
-const char* kCardStyle =
-    "QFrame#PCard { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; }";
-
-QString toQt(const std::string& text) { return QString::fromStdString(text); }
-
-QLabel* makeSectionTitle(const QString& text) {
-    auto* label = new QLabel(text);
-    label->setStyleSheet(QStringLiteral("font-size:14px; font-weight:800; color:#0f172a;"));
-    return label;
-}
-
-QLabel* makeHint(const QString& text) {
-    auto* label = new QLabel(text);
-    label->setWordWrap(true);
-    label->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px;"));
-    return label;
-}
-
-QLabel* makeStatus() {
-    auto* label = new QLabel();
-    label->setWordWrap(true);
-    label->setStyleSheet(QStringLiteral("font-size:12px; color:#475569;"));
-    label->hide();
-    return label;
-}
-
-void setStatus(QLabel* label, const QString& text, bool ok) {
-    if (label == nullptr) return;
-    label->setText(text);
-    label->setStyleSheet(QStringLiteral("font-size:12px; color:%1;")
-                             .arg(ok ? QStringLiteral("#047857") : QStringLiteral("#b91c1c")));
-    label->show();
-}
-
-// 主窗口的最小尺寸（UnifiedAppWindow::setMinimumSize(1180, 740)）。
-// 缩放后若连这个都放不下，窗口会被屏幕裁掉一截 —— 但仍然允许选，
-// 只提示：1080p + 150% 缩放的机器逻辑空间本来就只有 1280×720，
-// 一刀切置灰会把用户当前正在用的那一档也判死，反而没法改回来。
 constexpr int kMinWinWidth = 1180;
 constexpr int kMinWinHeight = 740;
 
-// 返回空串 = 这一档在当前屏幕放得下；否则返回给用户看的理由
+QString toQt(const std::string& text) { return QString::fromStdString(text); }
+
+void clearLayoutItems(QLayout* layout) {
+    if (!layout) return;
+    while (QLayoutItem* item = layout->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->deleteLater();
+        } else if (QLayout* child = item->layout()) {
+            clearLayoutItems(child);
+        }
+        delete item;
+    }
+}
+
+QFrame* makeSurfaceCard(QWidget* parent = nullptr) {
+    auto* card = new QFrame(parent);
+    ThemeManager::instance().setSheet(
+        card, QStringLiteral("QFrame { background:#FFFFFF; border:1px solid #E2E8F0; "
+                             "border-radius:14px; }"));
+    return card;
+}
+
+QLabel* makeCardTitle(const QString& text, QWidget* parent = nullptr) {
+    auto* lbl = new QLabel(text, parent);
+    ThemeManager::instance().setSheet(
+        lbl, QStringLiteral("QLabel { color:#0F172A; font-size:15px; font-weight:800; "
+                            "background:transparent; border:none; }"));
+    return lbl;
+}
+
+QLabel* makeSubHint(const QString& text, QWidget* parent = nullptr) {
+    auto* lbl = new QLabel(text, parent);
+    lbl->setWordWrap(true);
+    ThemeManager::instance().setSheet(
+        lbl, QStringLiteral("QLabel { color:#475569; font-size:12px; "
+                            "background:transparent; border:none; }"));
+    return lbl;
+}
+
 QString scaleFitsReason(double factor) {
     const QScreen* screen = QGuiApplication::primaryScreen();
     if (screen == nullptr) return QString();
-    // availableGeometry 是逻辑像素（Qt 已经折过系统 DPI），除以倍率就是缩放后的可用空间
     const QRect avail = screen->availableGeometry();
     const int logicalW = static_cast<int>(avail.width() / factor);
     const int logicalH = static_cast<int>(avail.height() / factor);
     if (logicalW >= kMinWinWidth && logicalH >= kMinWinHeight) return QString();
-    return QStringLiteral("当前屏幕可用 %1×%2，选 %3% 后只剩 %4×%5，窗口可能超出屏幕。")
+    return QStringLiteral("当前屏幕可用 %1×%2，选 %3% 后仅剩 %4×%5，窗口可能超出屏幕。")
         .arg(avail.width())
         .arg(avail.height())
         .arg(static_cast<int>(factor * 100.0 + 0.5))
@@ -109,8 +104,6 @@ QString scaleFitsReason(double factor) {
         .arg(logicalH);
 }
 
-// 当前真正生效的倍率：启动时由 AppSettings 注进环境变量，没注就是 100%。
-// 用来区分「已保存」与「重启后生效」，避免用户以为下拉框没反应。
 double runningUiScale() {
     const QString env = qEnvironmentVariable("QT_SCALE_FACTOR").trimmed();
     if (env.isEmpty()) return 1.0;
@@ -119,22 +112,59 @@ double runningUiScale() {
     return ok && value > 0.0 ? value : 1.0;
 }
 
-void applyReadOnlyTable(QTableWidget* table, const QStringList& headers) {    table->setColumnCount(headers.size());
-    table->setHorizontalHeaderLabels(headers);
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
-    table->setAlternatingRowColors(true);
-    table->setShowGrid(false);
-    table->verticalHeader()->setVisible(false);
-    table->verticalHeader()->setDefaultSectionSize(34);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+const QStringList& presetTravelTags() {
+    static const QStringList kTags = {
+        QStringLiteral("山"),       QStringLiteral("湖泊"),     QStringLiteral("博物馆"),
+        QStringLiteral("古老城镇"), QStringLiteral("宫殿"),     QStringLiteral("寺庙"),
+        QStringLiteral("岛屿"),     QStringLiteral("保护区"),   QStringLiteral("主题公园"),
+        QStringLiteral("摄影"),     QStringLiteral("美食"),     QStringLiteral("亲子"),
+        QStringLiteral("徒步"),     QStringLiteral("海滨"),     QStringLiteral("自驾"),
+        QStringLiteral("人文"),
+    };
+    return kTags;
+}
+
+QString computeExplorerRank(int tags, int favs, int hist, int works) {
+    const int score = tags * 3 + favs * 5 + hist * 2 + works * 10;
+    if (score >= 80) return QStringLiteral("Lv.4 智游领航员");
+    if (score >= 45) return QStringLiteral("Lv.3 资深探索家");
+    if (score >= 18) return QStringLiteral("Lv.2 山海行者");
+    return QStringLiteral("Lv.1 启程旅者");
+}
+
+void attachPasswordVisibilityToggle(QLineEdit* edit) {
+    if (!edit) return;
+    edit->setEchoMode(QLineEdit::Password);
+    auto iconColor = []() {
+        return ThemeManager::instance().isDark() ? QColor("#CBD5E1") : QColor("#64748B");
+    };
+    auto* act = edit->addAction(
+        QIcon(makeProfileIconPixmap(ProfileIconKind::Eye, 15, iconColor())),
+        QLineEdit::TrailingPosition);
+    act->setToolTip(QStringLiteral("显示 / 隐藏口令"));
+    auto updateIcon = [edit, act, iconColor]() {
+        const bool showing = (edit->echoMode() == QLineEdit::Normal);
+        act->setIcon(QIcon(makeProfileIconPixmap(
+            showing ? ProfileIconKind::EyeOff : ProfileIconKind::Eye, 15, iconColor())));
+    };
+    QObject::connect(act, &QAction::triggered, edit, [edit, updateIcon]() {
+        const bool showing = (edit->echoMode() == QLineEdit::Normal);
+        edit->setEchoMode(showing ? QLineEdit::Password : QLineEdit::Normal);
+        updateIcon();
+    });
+    QObject::connect(&ThemeManager::instance(), &ThemeManager::themeChanged, edit,
+                     [updateIcon]() { updateIcon(); });
 }
 
 }  // namespace
 
 PersonalCenterPage::PersonalCenterPage(UserSession* session, QWidget* parent)
     : QWidget(parent), session_(session) {
+    setObjectName(QStringLiteral("PersonalCenterRoot"));
+    ThemeManager::instance().setSheet(
+        this, QStringLiteral("QWidget#PersonalCenterRoot { background-color:%1; }")
+                  .arg(QString::fromUtf8(bg::kCanvas)));
+
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
 
@@ -148,76 +178,107 @@ PersonalCenterPage::PersonalCenterPage(UserSession* session, QWidget* parent)
     root->addWidget(stack_);
 
     if (session_ != nullptr) {
-        connect(session_, &UserSession::currentUserChanged, this, [this](int) { refresh(); });
+        connect(session_, &UserSession::currentUserChanged, this, [this](int) {
+            cachedSocialUid_ = -1;
+            hasSocialProfile_ = false;
+            refresh();
+        });
         connect(session_, &UserSession::profileChanged, this, [this](int) { refresh(); });
         connect(session_, &UserSession::usersChanged, this, [this]() { refresh(); });
+        connect(session_, &UserSession::remoteBackendChanged, this, [this](bool, const QString&) {
+            cachedSocialUid_ = -1;
+            hasSocialProfile_ = false;
+            refresh();
+        });
     }
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this]() {
+        syncThemeIcons();
+        refreshPersonaTab();
+    });
+    syncThemeIcons();
     refresh();
 }
 
 void PersonalCenterPage::setCatalog(const ts::AttractionCatalog* catalog) {
     catalog_ = catalog;
-    refreshLists();
+    refreshSpotGrids();
+    refreshPersonaTab();
 }
 
 // ---------------------------------------------------------------------------
-// 未登录态
+// 1. 未登录态：现代欢迎引导卡
 // ---------------------------------------------------------------------------
 QWidget* PersonalCenterPage::buildLoggedOutPage() {
-    auto* page = new QWidget();
+    auto* page = new QWidget(this);
     auto* outer = new QVBoxLayout(page);
     outer->setContentsMargins(24, 24, 24, 24);
     outer->addStretch(1);
 
-    auto* card = new QFrame(page);
-    card->setObjectName(QStringLiteral("PCard"));
-    card->setStyleSheet(QString::fromUtf8(kCardStyle));
-    card->setMaximumWidth(520);
-    applyCardShadow(card, 18, 4, 22);
+    auto* card = makeSurfaceCard(page);
+    card->setMaximumWidth(540);
+    applyCardShadow(card, 20, 5, 24);
 
-    auto* layout = new QVBoxLayout(card);
-    layout->setContentsMargins(30, 30, 30, 30);
-    layout->setSpacing(12);
+    auto* lay = new QVBoxLayout(card);
+    lay->setContentsMargins(34, 34, 34, 30);
+    lay->setSpacing(14);
 
     auto* avatar = new QLabel(card);
-    avatar->setPixmap(makeUserAvatarPixmap(QString(), 76, 0));
+    avatar->setPixmap(makeUserAvatarPixmap(QString(), 78, 0));
     avatar->setAlignment(Qt::AlignCenter);
-    layout->addWidget(avatar);
+    lay->addWidget(avatar);
 
-    auto* title = new QLabel(QStringLiteral("登录后查看个人中心"), card);
+    auto* title = new QLabel(QStringLiteral("开启你的专属旅行空间"), card);
     title->setAlignment(Qt::AlignCenter);
-    title->setStyleSheet(QStringLiteral("font-size:19px; font-weight:800; color:#0f172a;"));
-    layout->addWidget(title);
+    ThemeManager::instance().setSheet(
+        title, QStringLiteral("QLabel { color:#0F172A; font-size:21px; font-weight:800; "
+                              "background:transparent; border:none; }"));
+    lay->addWidget(title);
 
-    auto* desc = makeHint(QStringLiteral(
-        "兴趣画像、收藏与浏览足迹会随账号一起同步；\n管理员还能在这里调整角色、重置口令、删除账号。"));
+    auto* desc = makeSubHint(
+        QStringLiteral("登录后即可管理旅行兴趣画像、收藏心仪景点、回顾足迹轨迹，并在云端实时同步社区游记与互动。"),
+        card);
     desc->setAlignment(Qt::AlignCenter);
-    desc->setStyleSheet(QStringLiteral("color:#64748b; font-size:12.5px;"));
-    layout->addWidget(desc);
+    lay->addWidget(desc);
 
-    auto* loginBtn = new QPushButton(QStringLiteral("去登录 / 注册"), card);
-    loginBtn->setMinimumHeight(40);
-    loginBtn->setMaximumWidth(240);
+    auto* perksRow = new QHBoxLayout();
+    perksRow->setSpacing(8);
+    perksRow->addStretch(1);
+    for (const QString& perk : {QStringLiteral("兴趣画像同步"), QStringLiteral("收藏与足迹"),
+                                QStringLiteral("旅友互动动态"), QStringLiteral("深浅双主题")}) {
+        auto* chip = new QLabel(perk, card);
+        ThemeManager::instance().setSheet(
+            chip, QStringLiteral("QLabel { background:#EFF6FF; color:#1D4ED8; "
+                                 "border:1px solid #DBEAFE; border-radius:10px; "
+                                 "padding:3px 10px; font-size:11px; font-weight:700; }"));
+        perksRow->addWidget(chip);
+    }
+    perksRow->addStretch(1);
+    lay->addLayout(perksRow);
+
+    auto* loginBtn = new QPushButton(QStringLiteral("立即登录 / 注册账号"), card);
+    loginBtn->setFixedHeight(42);
+    loginBtn->setMinimumWidth(220);
     loginBtn->setCursor(Qt::PointingHandCursor);
+    ThemeManager::instance().markDarkScope(loginBtn);
+    loginBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+        "stop:0 #2563EB, stop:1 #3B82F6); color:#FFFFFF; border:none; "
+        "border-radius:21px; min-height:40px; max-height:42px; padding:0px 24px; "
+        "font-size:13.5px; font-weight:800; }"
+        "QPushButton:hover { background:#1D4ED8; }"));
     connect(loginBtn, &QPushButton::clicked, this, &PersonalCenterPage::loginRequested);
+    lay->addWidget(loginBtn, 0, Qt::AlignHCenter);
 
-    auto* btnRow = new QHBoxLayout();
-    btnRow->addStretch(1);
-    btnRow->addWidget(loginBtn);
-    btnRow->addStretch(1);
-    layout->addLayout(btnRow);
-
-    // 设置是「本机偏好」，不依赖登录：未登录也要能改开屏 / 记住账号，
-    // 否则第一次启动的人必须先注册才能关掉动画，顺序不合理。
-    auto* settingsLink = new QPushButton(QStringLiteral("本机设置（开屏动画、记住账号）"), card);
+    auto* settingsLink = new QPushButton(QStringLiteral("进入本机偏好设置（主题 / 开屏 / 缩放）"), card);
     settingsLink->setCursor(Qt::PointingHandCursor);
     settingsLink->setFlat(true);
-    settingsLink->setStyleSheet(QStringLiteral(
-        "QPushButton { border:none; background:transparent; color:#2563eb; font-size:12px;"
-        "font-weight:600; padding:2px 4px; }"
-        "QPushButton:hover { color:#1d4ed8; text-decoration:underline; }"));
+    ThemeManager::instance().setSheet(
+        settingsLink, QStringLiteral(
+                          "QPushButton { border:none; background:transparent; color:#2563EB; "
+                          "font-size:12px; font-weight:700; padding:4px 8px; }"
+                          "QPushButton:hover { color:#1D4ED8; text-decoration:underline; }"));
     connect(settingsLink, &QPushButton::clicked, this, &PersonalCenterPage::showSettingsPage);
-    layout->addWidget(settingsLink, 0, Qt::AlignHCenter);
+    lay->addWidget(settingsLink, 0, Qt::AlignHCenter);
 
     outer->addWidget(card, 0, Qt::AlignHCenter);
     outer->addStretch(1);
@@ -225,638 +286,987 @@ QWidget* PersonalCenterPage::buildLoggedOutPage() {
 }
 
 // ---------------------------------------------------------------------------
-// 统计小卡
-// ---------------------------------------------------------------------------
-QWidget* PersonalCenterPage::createStatCard(QLabel** valueLabel, const QString& title,
-                                            const QString& accent) {
-    auto* card = new QFrame();
-    card->setObjectName(QStringLiteral("PCard"));
-    card->setStyleSheet(QString::fromUtf8(kCardStyle));
-    auto* layout = new QVBoxLayout(card);
-    layout->setContentsMargins(16, 12, 16, 12);
-    layout->setSpacing(2);
-
-    auto* value = new QLabel(QStringLiteral("--"), card);
-    value->setStyleSheet(QStringLiteral("font-size:22px; font-weight:800; color:%1;").arg(accent));
-    auto* caption = new QLabel(title, card);
-    caption->setStyleSheet(QStringLiteral("font-size:12px; color:#64748b;"));
-    layout->addWidget(value);
-    layout->addWidget(caption);
-    if (valueLabel != nullptr) *valueLabel = value;
-    return card;
-}
-
-// ---------------------------------------------------------------------------
-// 已登录态
+// 2. 已登录态主框架：横幅 + 4 枚可点击统计卡 + 5 栏滑动工作区
 // ---------------------------------------------------------------------------
 QWidget* PersonalCenterPage::buildLoggedInPage() {
-    auto* scroll = new QScrollArea();
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
+    auto* page = new QWidget(this);
+    auto* root = new QVBoxLayout(page);
+    root->setContentsMargins(20, 14, 20, 16);
+    root->setSpacing(12);
 
-    auto* container = new QWidget();
-    container->setObjectName(QStringLiteral("PCContainer"));
-    container->setStyleSheet(QStringLiteral("QWidget#PCContainer { background:#f4f7fb; }"));
-    auto* root = new QVBoxLayout(container);
-    root->setContentsMargins(22, 18, 22, 22);
-    root->setSpacing(14);
-
-    // ---- 头部身份卡 ----
-    auto* hero = new QFrame(container);
-    hero->setObjectName(QStringLiteral("PCHero"));
-    hero->setStyleSheet(QStringLiteral(
-        "QFrame#PCHero { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
-        " stop:0 #0f172a, stop:0.5 #1e3a8a, stop:1 #0369a1); border-radius:14px; }"));
-    applyCardShadow(hero, 22, 5, 28);
-
-    auto* heroLayout = new QHBoxLayout(hero);
-    heroLayout->setContentsMargins(24, 20, 24, 20);
-    heroLayout->setSpacing(18);
-
-    // 头像列：头像可点（换图）+ 「更换头像 / 恢复默认」两个文字按钮 + 一行反馈
-    auto* avatarCol = new QVBoxLayout();
-    avatarCol->setSpacing(4);
-    avatarButton_ = new QPushButton(hero);
-    avatarButton_->setFixedSize(78, 78);
-    avatarButton_->setCursor(Qt::PointingHandCursor);
-    avatarButton_->setToolTip(QStringLiteral("点击更换头像"));
-    avatarButton_->setFlat(true);
-    avatarButton_->setStyleSheet(QStringLiteral(
-        "QPushButton { border:none; background:transparent; padding:0; }"
-        "QPushButton:hover { background:rgba(255,255,255,0.10); border-radius:39px; }"));
-    connect(avatarButton_, &QPushButton::clicked, this, &PersonalCenterPage::onChangeAvatar);
-    avatarCol->addWidget(avatarButton_, 0, Qt::AlignHCenter);
-
-    auto* avatarLinks = new QHBoxLayout();
-    avatarLinks->setSpacing(6);
-    avatarLinks->setContentsMargins(0, 0, 0, 0);
-    auto* changeLink = new QPushButton(QStringLiteral("更换"), hero);
-    changeLink->setCursor(Qt::PointingHandCursor);
-    changeLink->setFlat(true);
-    changeLink->setStyleSheet(QStringLiteral(
-        "QPushButton { border:none; background:transparent; color:#cbd5e1; font-size:11px;"
-        "padding:1px 4px; } QPushButton:hover { color:#ffffff; text-decoration:underline; }"));
-    connect(changeLink, &QPushButton::clicked, this, &PersonalCenterPage::onChangeAvatar);
-    avatarResetBtn_ = new QPushButton(QStringLiteral("恢复默认"), hero);
-    avatarResetBtn_->setCursor(Qt::PointingHandCursor);
-    avatarResetBtn_->setFlat(true);
-    avatarResetBtn_->setVisible(false);
-    avatarResetBtn_->setStyleSheet(QStringLiteral(
-        "QPushButton { border:none; background:transparent; color:#94a3b8; font-size:11px;"
-        "padding:1px 4px; } QPushButton:hover { color:#ffffff; text-decoration:underline; }"));
-    connect(avatarResetBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onResetAvatar);
-    avatarLinks->addStretch(1);
-    avatarLinks->addWidget(changeLink);
-    avatarLinks->addWidget(avatarResetBtn_);
-    avatarLinks->addStretch(1);
-    avatarCol->addLayout(avatarLinks);
-
-    avatarStatus_ = new QLabel(hero);
-    avatarStatus_->setStyleSheet(QStringLiteral("color:#a7f3d0; font-size:10.5px;"));
-    avatarStatus_->setAlignment(Qt::AlignCenter);
-    avatarStatus_->setFixedHeight(14);
-    avatarCol->addWidget(avatarStatus_);
-
-    heroLayout->addLayout(avatarCol);
-
-    auto* identityCol = new QVBoxLayout();
-    identityCol->setSpacing(3);
-    auto* nameRow = new QHBoxLayout();
-    nameRow->setSpacing(9);
-    nameLabel_ = new QLabel(hero);
-    nameLabel_->setStyleSheet(QStringLiteral("color:#ffffff; font-size:23px; font-weight:800;"));
-    roleBadge_ = new QLabel(hero);
-    roleBadge_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    nameRow->addWidget(nameLabel_);
-    nameRow->addWidget(roleBadge_);
-    nameRow->addStretch(1);
-    identityCol->addLayout(nameRow);
-
-    metaLabel_ = new QLabel(hero);
-    metaLabel_->setStyleSheet(QStringLiteral("color:#cbd5e1; font-size:12.5px;"));
-    identityCol->addWidget(metaLabel_);
-    identityCol->addStretch(1);
-    heroLayout->addLayout(identityCol, 1);
-
-    // 右上角动作：设置（本机偏好）+ 退出登录
-    auto* heroActions = new QVBoxLayout();
-    heroActions->setSpacing(8);
-    auto* settingsBtn = new QPushButton(QStringLiteral("设置"), hero);
-    settingsBtn->setCursor(Qt::PointingHandCursor);
-    settingsBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:rgba(255,255,255,0.10); color:#e2e8f0;"
-        "border:1px solid rgba(255,255,255,0.28); border-radius:8px;"
-        "padding:7px 18px; font-size:12.5px; font-weight:700; }"
-        "QPushButton:hover { background:rgba(255,255,255,0.22); color:#ffffff; }"));
-    connect(settingsBtn, &QPushButton::clicked, this, &PersonalCenterPage::showSettingsPage);
-
-    auto* logoutBtn = new QPushButton(QStringLiteral("退出登录"), hero);
-    logoutBtn->setCursor(Qt::PointingHandCursor);
-    logoutBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:rgba(255,255,255,0.15); color:#ffffff;"
-        "border:1px solid rgba(255,255,255,0.42); border-radius:8px;"
-        "padding:8px 16px; font-size:12.5px; font-weight:700; }"
-        "QPushButton:hover { background:rgba(255,255,255,0.26); }"));
-    connect(logoutBtn, &QPushButton::clicked, this, [this]() {
+    // 顶部艺术化身份横幅
+    heroBanner_ = new ProfileHeroBanner(page);
+    applyCardShadow(heroBanner_, 20, 5, 24);
+    connect(heroBanner_, &ProfileHeroBanner::changeAvatarClicked, this,
+            &PersonalCenterPage::onChangeAvatar);
+    connect(heroBanner_, &ProfileHeroBanner::resetAvatarClicked, this,
+            &PersonalCenterPage::onResetAvatar);
+    connect(heroBanner_, &ProfileHeroBanner::toggleThemeClicked, this,
+            &PersonalCenterPage::onQuickToggleTheme);
+    connect(heroBanner_, &ProfileHeroBanner::settingsClicked, this,
+            &PersonalCenterPage::showSettingsPage);
+    connect(heroBanner_, &ProfileHeroBanner::logoutClicked, this, [this]() {
         if (session_ != nullptr) session_->logout();
     });
-    heroActions->addWidget(settingsBtn, 0, Qt::AlignRight);
-    heroActions->addWidget(logoutBtn, 0, Qt::AlignRight);
-    heroActions->addStretch(1);
-    heroLayout->addLayout(heroActions);
-    root->addWidget(hero);
+    root->addWidget(heroBanner_);
 
-    // ---- 统计条 ----
+    // 4 枚可点击概览统计卡
     auto* statsRow = new QHBoxLayout();
     statsRow->setSpacing(12);
-    statsRow->addWidget(createStatCard(&statTags_, QStringLiteral("兴趣标签"),
-                                       QStringLiteral("#2563eb")));
-    statsRow->addWidget(createStatCard(&statFavs_, QStringLiteral("收藏景点"),
-                                       QStringLiteral("#d97706")));
-    statsRow->addWidget(createStatCard(&statHist_, QStringLiteral("浏览足迹"),
-                                       QStringLiteral("#059669")));
-    statsRow->addWidget(createStatCard(&statRole_, QStringLiteral("账号角色"),
-                                       QStringLiteral("#7c3aed")));
+
+    tileTags_ = new ProfileStatTile(ProfileIconKind::Tag, QStringLiteral("兴趣画像标签"),
+                                    QColor("#2563EB"), page);
+    tileFavs_ = new ProfileStatTile(ProfileIconKind::HeartFilled, QStringLiteral("我的收藏景点"),
+                                    QColor("#E11D48"), page);
+    tileHist_ = new ProfileStatTile(ProfileIconKind::Footprint, QStringLiteral("浏览足迹记录"),
+                                    QColor("#059669"), page);
+    tileActivity_ = new ProfileStatTile(ProfileIconKind::Sparkle, QStringLiteral("社区动态与粉丝"),
+                                        QColor("#7C3AED"), page);
+
+    connect(tileTags_, &ProfileStatTile::clicked, this, [this]() { tabBar_->setCurrentIndex(0); });
+    connect(tileFavs_, &ProfileStatTile::clicked, this, [this]() { tabBar_->setCurrentIndex(1); });
+    connect(tileHist_, &ProfileStatTile::clicked, this, [this]() { tabBar_->setCurrentIndex(2); });
+    connect(tileActivity_, &ProfileStatTile::clicked, this,
+            [this]() { tabBar_->setCurrentIndex(3); });
+
+    statsRow->addWidget(tileTags_, 1);
+    statsRow->addWidget(tileFavs_, 1);
+    statsRow->addWidget(tileHist_, 1);
+    statsRow->addWidget(tileActivity_, 1);
     root->addLayout(statsRow);
 
-    // ---- 两列主体 ----
-    auto* columns = new QHBoxLayout();
-    columns->setSpacing(14);
+    // 5 栏滑动分段导航条
+    tabBar_ = new ProfileTabBar(
+        {
+            {ProfileIconKind::Compass, QStringLiteral("旅行档案"), -1},
+            {ProfileIconKind::HeartFilled, QStringLiteral("我的收藏"), 0},
+            {ProfileIconKind::Footprint, QStringLiteral("浏览足迹"), 0},
+            {ProfileIconKind::Diary, QStringLiteral("我的动态"), 0},
+            {ProfileIconKind::Shield, QStringLiteral("账号安全"), -1},
+        },
+        page);
+    connect(tabBar_, &ProfileTabBar::currentChanged, this, [this](int index) {
+        motion::switchStack(subStack_, index, motion::Axis::Horizontal);
+        if (index == 3 && !hasSocialProfile_) {
+            refreshActivityTab(true);
+        }
+    });
+    root->addWidget(tabBar_);
 
-    auto* leftCol = new QVBoxLayout();
-    leftCol->setSpacing(14);
+    // 5 个子页面堆栈
+    subStack_ = new QStackedWidget(page);
+    subStack_->addWidget(buildPersonaTab());
+    subStack_->addWidget(buildFavoritesTab());
+    subStack_->addWidget(buildHistoryTab());
+    subStack_->addWidget(buildActivityTab());
+    subStack_->addWidget(buildSecurityTab());
+    root->addWidget(subStack_, 1);
 
-    // 资料 + 兴趣
-    auto* profileCard = new QGroupBox(QStringLiteral("个人资料与兴趣画像"), container);
-    auto* profileLayout = new QVBoxLayout(profileCard);
-    profileLayout->setSpacing(8);
-    profileMetaLabel_ = new QLabel(profileCard);
-    profileMetaLabel_->setWordWrap(true);
-    profileMetaLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:12.5px;"));
-    profileLayout->addWidget(profileMetaLabel_);
-
-    auto* tagRow = new QHBoxLayout();
-    tagInput_ = new QLineEdit(profileCard);
-    tagInput_->setPlaceholderText(QStringLiteral("添加兴趣标签，如「江南古镇」"));
-    auto* addTagBtn = new QPushButton(QStringLiteral("添加"), profileCard);
-    addTagBtn->setProperty("role", QStringLiteral("secondary"));
-    tagRow->addWidget(tagInput_, 1);
-    tagRow->addWidget(addTagBtn);
-    profileLayout->addLayout(tagRow);
-
-    tagList_ = new QListWidget(profileCard);
-    tagList_->setMinimumHeight(104);
-    tagList_->setMaximumHeight(132);
-    tagList_->setToolTip(QStringLiteral("双击标签可删除"));
-    profileLayout->addWidget(tagList_);
-
-    auto* tagFoot = new QHBoxLayout();
-    auto* saveTagsBtn = new QPushButton(QStringLiteral("保存画像并同步推荐"), profileCard);
-    saveTagsBtn->setMinimumHeight(32);
-    profileStatus_ = makeStatus();
-    tagFoot->addWidget(saveTagsBtn);
-    tagFoot->addWidget(profileStatus_, 1);
-    profileLayout->addLayout(tagFoot);
-    leftCol->addWidget(profileCard);
-
-    // 安全设置
-    auto* pwdCard = new QGroupBox(QStringLiteral("安全设置 · 修改口令"), container);
-    auto* pwdLayout = new QVBoxLayout(pwdCard);
-    pwdLayout->setSpacing(7);
-    oldPwdInput_ = new QLineEdit(pwdCard);
-    oldPwdInput_->setEchoMode(QLineEdit::Password);
-    oldPwdInput_->setPlaceholderText(QStringLiteral("原口令"));
-    newPwdInput_ = new QLineEdit(pwdCard);
-    newPwdInput_->setEchoMode(QLineEdit::Password);
-    newPwdInput_->setPlaceholderText(QStringLiteral("新口令（至少 6 位）"));
-    confirmPwdInput_ = new QLineEdit(pwdCard);
-    confirmPwdInput_->setEchoMode(QLineEdit::Password);
-    confirmPwdInput_->setPlaceholderText(QStringLiteral("再输入一次新口令"));
-    pwdLayout->addWidget(oldPwdInput_);
-    pwdLayout->addWidget(newPwdInput_);
-    pwdLayout->addWidget(confirmPwdInput_);
-
-    auto* pwdFoot = new QHBoxLayout();
-    savePwdBtn_ = new QPushButton(QStringLiteral("更新口令"), pwdCard);
-    savePwdBtn_->setMinimumHeight(32);
-    pwdStatus_ = makeStatus();
-    pwdFoot->addWidget(savePwdBtn_);
-    pwdFoot->addWidget(pwdStatus_, 1);
-    pwdLayout->addLayout(pwdFoot);
-    pwdHint_ = makeHint(QStringLiteral(
-        "改密后会按「新口令 + 新盐」重算摘要并立即写盘；旧口令当场失效。"));
-    pwdLayout->addWidget(pwdHint_);
-    leftCol->addWidget(pwdCard);
-    leftCol->addStretch(1);
-
-    columns->addLayout(leftCol, 3);
-
-    auto* rightCol = new QVBoxLayout();
-    rightCol->setSpacing(14);
-
-    auto* favCard = new QGroupBox(QStringLiteral("我的收藏"), container);
-    auto* favLayout = new QVBoxLayout(favCard);
-    favList_ = new QListWidget(favCard);
-    favList_->setMinimumHeight(112);
-    favLayout->addWidget(favList_);
-    favEmptyHint_ = makeHint(QStringLiteral("还没有收藏。在推荐页选中景点后点「收藏」。"));
-    favLayout->addWidget(favEmptyHint_);
-    rightCol->addWidget(favCard, 1);
-
-    auto* histCard = new QGroupBox(QStringLiteral("我的浏览足迹"), container);
-    auto* histLayout = new QVBoxLayout(histCard);
-    histList_ = new QListWidget(histCard);
-    histList_->setMinimumHeight(112);
-    histLayout->addWidget(histList_);
-    histEmptyHint_ = makeHint(QStringLiteral("还没有足迹。打开景点详情会自动记录，最多保留 20 条。"));
-    histLayout->addWidget(histEmptyHint_);
-    rightCol->addWidget(histCard, 1);
-
-    columns->addLayout(rightCol, 2);
-    root->addLayout(columns);
-
-    // ---- 管理员区 ----
-    auto* adminBox = new QGroupBox(QStringLiteral("用户管理 · 仅管理员可操作"), container);
-    auto* adminLayout = new QVBoxLayout(adminBox);
-    adminLayout->setSpacing(8);
-
-    adminGuardLabel_ = new QLabel(adminBox);
-    adminGuardLabel_->setWordWrap(true);
-    adminGuardLabel_->setStyleSheet(QStringLiteral(
-        "background:#fff7ed; color:#9a3412; border:1px solid #fed7aa;"
-        "border-radius:7px; padding:7px 10px; font-size:12px;"));
-    adminLayout->addWidget(adminGuardLabel_);
-
-    adminTable_ = new QTableWidget(0, 5, adminBox);
-    applyReadOnlyTable(adminTable_, {QStringLiteral("uid"), QStringLiteral("用户名"),
-                                     QStringLiteral("角色"), QStringLiteral("兴趣 / 收藏"),
-                                     QStringLiteral("足迹")});
-    adminTable_->setMinimumHeight(196);  // 让 5 个账号一次看全（表头 + 5×34）
-    adminLayout->addWidget(adminTable_);
-
-    auto* adminBtns = new QHBoxLayout();
-    promoteBtn_ = new QPushButton(QStringLiteral("设为管理员"), adminBox);
-    promoteBtn_->setProperty("role", QStringLiteral("accent"));
-    demoteBtn_ = new QPushButton(QStringLiteral("降为普通用户"), adminBox);
-    demoteBtn_->setProperty("role", QStringLiteral("secondary"));
-    resetPwdBtn_ = new QPushButton(QStringLiteral("重置选中账号口令"), adminBox);
-    resetPwdBtn_->setProperty("role", QStringLiteral("secondary"));
-    deleteBtn_ = new QPushButton(QStringLiteral("删除选中账号"), adminBox);
-    deleteBtn_->setProperty("role", QStringLiteral("secondary"));
-    adminBtns->addWidget(promoteBtn_);
-    adminBtns->addWidget(demoteBtn_);
-    adminBtns->addWidget(resetPwdBtn_);
-    adminBtns->addWidget(deleteBtn_);
-    adminBtns->addStretch(1);
-    adminLayout->addLayout(adminBtns);
-
-    adminStatus_ = makeStatus();
-    adminLayout->addWidget(adminStatus_);
-    adminGroup_ = adminBox;
-    // 用户管理 / 封禁 / 审核功能已整体迁移至独立管理员工作台（AdminConsolePage）与 Web 管理后台，
-    // 个人中心保持纯粹的用户资料与偏好设置视图，不再向用户端暴露后台管理表。
-    adminGroup_->setVisible(false);
-    root->addWidget(adminBox);
-
-    root->addStretch(1);
-    scroll->setWidget(container);
-
-    // ---- 连接 ----
-    connect(addTagBtn, &QPushButton::clicked, this, &PersonalCenterPage::onAddTag);
-    connect(tagInput_, &QLineEdit::returnPressed, this, &PersonalCenterPage::onAddTag);
-    connect(saveTagsBtn, &QPushButton::clicked, this, &PersonalCenterPage::onSaveTags);
-    connect(tagList_, &QListWidget::itemDoubleClicked, this, &PersonalCenterPage::onRemoveTag);
-    connect(savePwdBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onSavePassword);
-    connect(confirmPwdInput_, &QLineEdit::returnPressed, this,
-            &PersonalCenterPage::onSavePassword);
-    connect(promoteBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onPromote);
-    connect(demoteBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onDemote);
-    connect(resetPwdBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onResetPassword);
-    connect(deleteBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onDeleteUser);
-
-    auto openSpot = [this](QListWidgetItem* item) {
-        if (item == nullptr) return;
-        emit openSpotRequested(item->text());
-    };
-    connect(favList_, &QListWidget::itemDoubleClicked, this, openSpot);
-    connect(histList_, &QListWidget::itemDoubleClicked, this, openSpot);
-
-    return scroll;
+    return page;
 }
 
 // ---------------------------------------------------------------------------
-// 设置页（本机偏好）
+// Sub-Tab 0: 旅行档案（交互式标签胶囊 + 热门推荐池 + 近期足迹速览 + 社交名片）
 // ---------------------------------------------------------------------------
-// 放在个人中心里的第三页，而不是弹窗：设置项会越来越多（启动、动效、数据），
-// 弹窗迟早要加滚动条，不如一开始就是可滚动的整页。
-// 未登录也能进：开屏动画与「记住账号」都发生在登录之前。
-QWidget* PersonalCenterPage::buildSettingsPage() {
-    auto* scroll = new QScrollArea();
+QWidget* PersonalCenterPage::buildPersonaTab() {
+    auto* page = new QWidget(this);
+    auto* row = new QHBoxLayout(page);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(14);
+
+    // 左侧：兴趣画像编辑卡
+    auto* leftCard = makeSurfaceCard(page);
+    auto* leftLay = new QVBoxLayout(leftCard);
+    leftLay->setContentsMargins(18, 16, 18, 16);
+    leftLay->setSpacing(12);
+
+    auto* headRow = new QHBoxLayout();
+    headRow->addWidget(makeCardTitle(QStringLiteral("旅行兴趣画像"), leftCard));
+    headRow->addStretch(1);
+    personaTipLabel_ = new QLabel(QStringLiteral("已自动同步推荐引擎"), leftCard);
+    ThemeManager::instance().setSheet(
+        personaTipLabel_, QStringLiteral(
+                              "QLabel { background:#ECFDF5; color:#047857; border:1px solid #A7F3D0; "
+                              "border-radius:10px; padding:2px 10px; font-size:11px; font-weight:700; }"));
+    headRow->addWidget(personaTipLabel_);
+    leftLay->addLayout(headRow);
+
+    leftLay->addWidget(makeSubHint(
+        QStringLiteral("定制你的旅行偏好标签（最多 12 个），点选下方热门标签或自定义输入即可实时生效。"),
+        leftCard));
+
+    // 已选标签区（动态渲染可点击 × 移除胶囊）
+    activeTagsBox_ = new QWidget(leftCard);
+    ThemeManager::instance().setSheet(
+        activeTagsBox_, QStringLiteral("QWidget { background:transparent; }"));
+    auto* activeLay = new QVBoxLayout(activeTagsBox_);
+    activeLay->setContentsMargins(0, 0, 0, 0);
+    activeLay->setSpacing(6);
+    leftLay->addWidget(activeTagsBox_);
+
+    // 自定义添加行
+    auto* addRow = new QHBoxLayout();
+    addRow->setSpacing(8);
+    tagInput_ = new QLineEdit(leftCard);
+    tagInput_->setPlaceholderText(QStringLiteral("自定义兴趣标签，如「江南古镇」「日出云海」..."));
+    tagInput_->setFixedHeight(36);
+    tagInput_->setClearButtonEnabled(true);
+    ThemeManager::instance().setSheet(
+        tagInput_, QStringLiteral(
+                       "QLineEdit { background:#F8FAFC; color:#0F172A; border:1px solid #CBD5E1; "
+                       "border-radius:18px; padding:0px 14px; font-size:12.5px; }"
+                       "QLineEdit:focus { background:#FFFFFF; border:1.5px solid #2563EB; }"));
+    connect(tagInput_, &QLineEdit::returnPressed, this, &PersonalCenterPage::onAddCustomTag);
+
+    auto* addBtn = new QPushButton(QStringLiteral("添加标签"), leftCard);
+    addBtn->setCursor(Qt::PointingHandCursor);
+    addBtn->setFixedHeight(36);
+    addBtn->setIcon(QIcon(makeProfileIconPixmap(ProfileIconKind::Plus, 13, Qt::white)));
+    addBtn->setIconSize(QSize(13, 13));
+    ThemeManager::instance().markDarkScope(addBtn);
+    addBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:#2563EB; color:#FFFFFF; border:none; "
+        "border-radius:18px; min-height:34px; max-height:36px; padding:0px 16px; "
+        "font-size:12px; font-weight:700; }"
+        "QPushButton:hover { background:#1D4ED8; }"));
+    connect(addBtn, &QPushButton::clicked, this, &PersonalCenterPage::onAddCustomTag);
+
+    addRow->addWidget(tagInput_, 1);
+    addRow->addWidget(addBtn);
+    leftLay->addLayout(addRow);
+
+    // 分隔线
+    auto* sep = new QFrame(leftCard);
+    sep->setFrameShape(QFrame::HLine);
+    ThemeManager::instance().setSheet(sep, QStringLiteral("QFrame { color:#E2E8F0; }"));
+    leftLay->addWidget(sep);
+
+    auto* presetTitle = new QLabel(QStringLiteral("热门旅行标签 · 一键点选"), leftCard);
+    ThemeManager::instance().setSheet(
+        presetTitle, QStringLiteral("QLabel { color:#334155; font-size:12.5px; font-weight:700; "
+                                    "background:transparent; border:none; }"));
+    leftLay->addWidget(presetTitle);
+
+    presetTagsBox_ = new QWidget(leftCard);
+    ThemeManager::instance().setSheet(
+        presetTagsBox_, QStringLiteral("QWidget { background:transparent; }"));
+    auto* presetGrid = new QGridLayout(presetTagsBox_);
+    presetGrid->setContentsMargins(0, 0, 0, 0);
+    presetGrid->setHorizontalSpacing(8);
+    presetGrid->setVerticalSpacing(8);
+    for (int c = 0; c < 4; ++c) presetGrid->setColumnStretch(c, 1);
+    leftLay->addWidget(presetTagsBox_);
+    leftLay->addStretch(1);
+
+    // 底部：画像状态与推荐联动说明条
+    auto* personaFooter = new QFrame(leftCard);
+    ThemeManager::instance().setSheet(
+        personaFooter, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
+                                      "border-radius:11px; }"));
+    auto* pfl = new QHBoxLayout(personaFooter);
+    pfl->setContentsMargins(12, 9, 12, 9);
+    pfl->setSpacing(10);
+    personaQuotaLabel_ = new QLabel(QStringLiteral("已选 0 / 12 个标签 · 用于个性化景点排序与 AI 行程建议"),
+                                    personaFooter);
+    personaQuotaLabel_->setWordWrap(true);
+    ThemeManager::instance().setSheet(
+        personaQuotaLabel_, QStringLiteral("QLabel { color:#475569; font-size:11.5px; "
+                                           "background:transparent; border:none; }"));
+    clearTagsBtn_ = new QPushButton(QStringLiteral("清空标签"), personaFooter);
+    clearTagsBtn_->setCursor(Qt::PointingHandCursor);
+    clearTagsBtn_->setFixedHeight(26);
+    ThemeManager::instance().setSheet(
+        clearTagsBtn_, QStringLiteral(
+                           "QPushButton { background:transparent; color:#E11D48; "
+                           "border:1px solid #FECDD3; border-radius:13px; "
+                           "min-height:24px; max-height:26px; padding:0px 10px; "
+                           "font-size:11px; font-weight:700; }"
+                           "QPushButton:hover { background:#FFF1F2; }"));
+    connect(clearTagsBtn_, &QPushButton::clicked, this, [this]() {
+        applyInterestsChange({}, QStringLiteral("已清空全部兴趣标签"));
+    });
+    pfl->addWidget(personaQuotaLabel_, 1);
+    pfl->addWidget(clearTagsBtn_);
+    leftLay->addWidget(personaFooter);
+
+    row->addWidget(leftCard, 3);
+
+    // 右侧：近期足迹速览 + 社区名片摘要
+    auto* rightCol = new QVBoxLayout();
+    rightCol->setSpacing(12);
+
+    // 近期足迹速览卡
+    auto* recentCard = makeSurfaceCard(page);
+    auto* recLay = new QVBoxLayout(recentCard);
+    recLay->setContentsMargins(16, 14, 16, 14);
+    recLay->setSpacing(9);
+
+    auto* recHead = new QHBoxLayout();
+    recHead->addWidget(makeCardTitle(QStringLiteral("近期足迹速览"), recentCard));
+    recHead->addStretch(1);
+    auto* allHistBtn = new QPushButton(QStringLiteral("查看全部 →"), recentCard);
+    allHistBtn->setCursor(Qt::PointingHandCursor);
+    allHistBtn->setFlat(true);
+    ThemeManager::instance().setSheet(
+        allHistBtn, QStringLiteral(
+                        "QPushButton { border:none; background:transparent; color:#2563EB; "
+                        "font-size:12px; font-weight:700; padding:2px 4px; }"
+                        "QPushButton:hover { color:#1D4ED8; }"));
+    connect(allHistBtn, &QPushButton::clicked, this, [this]() { tabBar_->setCurrentIndex(2); });
+    recHead->addWidget(allHistBtn);
+    recLay->addLayout(recHead);
+
+    recentHistPreviewLayout_ = new QVBoxLayout();
+    recentHistPreviewLayout_->setSpacing(7);
+    recLay->addLayout(recentHistPreviewLayout_, 1);
+    rightCol->addWidget(recentCard, 3);
+
+    // 社区影响力摘要卡
+    auto* socialCard = makeSurfaceCard(page);
+    auto* socLay = new QVBoxLayout(socialCard);
+    socLay->setContentsMargins(16, 14, 16, 14);
+    socLay->setSpacing(10);
+
+    auto* socHead = new QHBoxLayout();
+    socHead->addWidget(makeCardTitle(QStringLiteral("社区社交名片"), socialCard));
+    socHead->addStretch(1);
+    auto* openActBtn = new QPushButton(QStringLiteral("我的动态 →"), socialCard);
+    openActBtn->setCursor(Qt::PointingHandCursor);
+    openActBtn->setFlat(true);
+    ThemeManager::instance().setSheet(
+        openActBtn, QStringLiteral(
+                        "QPushButton { border:none; background:transparent; color:#7C3AED; "
+                        "font-size:12px; font-weight:700; padding:2px 4px; }"
+                        "QPushButton:hover { color:#6D28D9; }"));
+    connect(openActBtn, &QPushButton::clicked, this, [this]() { tabBar_->setCurrentIndex(3); });
+    socHead->addWidget(openActBtn);
+    socLay->addLayout(socHead);
+
+    auto* socGrid = new QHBoxLayout();
+    socGrid->setSpacing(8);
+    auto makeMiniStat = [&](const QString& cap, QLabel** outNum) {
+        auto* box = new QFrame(socialCard);
+        ThemeManager::instance().setSheet(
+            box, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
+                                "border-radius:10px; }"));
+        auto* bl = new QVBoxLayout(box);
+        bl->setContentsMargins(6, 9, 6, 9);
+        bl->setSpacing(2);
+        auto* num = new QLabel(QStringLiteral("--"), box);
+        num->setAlignment(Qt::AlignCenter);
+        ThemeManager::instance().setSheet(
+            num, QStringLiteral("QLabel { color:#0F172A; font-size:16px; font-weight:800; "
+                                "background:transparent; border:none; }"));
+        auto* c = new QLabel(cap, box);
+        c->setAlignment(Qt::AlignCenter);
+        ThemeManager::instance().setSheet(
+            c, QStringLiteral("QLabel { color:#64748B; font-size:11px; "
+                              "background:transparent; border:none; }"));
+        bl->addWidget(num);
+        bl->addWidget(c);
+        *outNum = num;
+        return box;
+    };
+    socGrid->addWidget(makeMiniStat(QStringLiteral("粉丝"), &socialFollowerVal_), 1);
+    socGrid->addWidget(makeMiniStat(QStringLiteral("关注"), &socialFollowingVal_), 1);
+    socGrid->addWidget(makeMiniStat(QStringLiteral("游记"), &socialDiariesVal_), 1);
+    socGrid->addWidget(makeMiniStat(QStringLiteral("评论"), &socialCommentsVal_), 1);
+    socLay->addLayout(socGrid);
+
+    socialSyncNote_ = makeSubHint(QStringLiteral("连接云端后自动同步旅友广场粉丝与内容数据"), socialCard);
+    socLay->addWidget(socialSyncNote_);
+    rightCol->addWidget(socialCard, 2);
+
+    row->addLayout(rightCol, 2);
+    return page;
+}
+
+// ---------------------------------------------------------------------------
+// Sub-Tab 1: 我的收藏
+// ---------------------------------------------------------------------------
+QWidget* PersonalCenterPage::buildFavoritesTab() {
+    auto* page = new QWidget(this);
+    auto* root = new QVBoxLayout(page);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(10);
+
+    auto* bar = makeSurfaceCard(page);
+    auto* bl = new QHBoxLayout(bar);
+    bl->setContentsMargins(14, 10, 14, 10);
+    bl->setSpacing(10);
+
+    favSearchInput_ = new QLineEdit(bar);
+    favSearchInput_->setPlaceholderText(QStringLiteral("搜索收藏的景点名称、所在地区或特色标签..."));
+    favSearchInput_->setClearButtonEnabled(true);
+    favSearchInput_->setFixedHeight(34);
+    ThemeManager::instance().setSheet(
+        favSearchInput_, QStringLiteral(
+                             "QLineEdit { background:#F8FAFC; color:#0F172A; "
+                             "border:1px solid #CBD5E1; border-radius:17px; "
+                             "padding:0px 14px; font-size:12.5px; }"
+                             "QLineEdit:focus { background:#FFFFFF; border:1.5px solid #2563EB; }"));
+    connect(favSearchInput_, &QLineEdit::textChanged, this, [this]() { refreshSpotGrids(); });
+
+    favSummaryLabel_ = makeSubHint(QString(), bar);
+    bl->addWidget(favSearchInput_, 1);
+    bl->addWidget(favSummaryLabel_);
+    root->addWidget(bar);
+
+    auto* scroll = new QScrollArea(page);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    ThemeManager::instance().setSheet(
+        scroll, QStringLiteral("QScrollArea { background:transparent; border:none; }"));
 
-    auto* container = new QWidget();
-    container->setObjectName(QStringLiteral("PCSettingsContainer"));
-    container->setStyleSheet(QStringLiteral("QWidget#PCSettingsContainer { background:#f4f7fb; }"));
+    auto* host = new QWidget(scroll);
+    ThemeManager::instance().setSheet(host, QStringLiteral("QWidget { background:transparent; }"));
+    favGrid_ = new QGridLayout(host);
+    favGrid_->setContentsMargins(2, 2, 6, 12);
+    favGrid_->setHorizontalSpacing(12);
+    favGrid_->setVerticalSpacing(12);
+    favGrid_->setAlignment(Qt::AlignTop);
+    favGrid_->setColumnStretch(0, 1);
+    favGrid_->setColumnStretch(1, 1);
+    scroll->setWidget(host);
+    root->addWidget(scroll, 1);
+
+    return page;
+}
+
+// ---------------------------------------------------------------------------
+// Sub-Tab 2: 浏览足迹
+// ---------------------------------------------------------------------------
+QWidget* PersonalCenterPage::buildHistoryTab() {
+    auto* page = new QWidget(this);
+    auto* root = new QVBoxLayout(page);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(10);
+
+    auto* bar = makeSurfaceCard(page);
+    auto* bl = new QHBoxLayout(bar);
+    bl->setContentsMargins(14, 10, 14, 10);
+    bl->setSpacing(10);
+
+    histSearchInput_ = new QLineEdit(bar);
+    histSearchInput_->setPlaceholderText(QStringLiteral("搜索浏览过的景点、地区或分类..."));
+    histSearchInput_->setClearButtonEnabled(true);
+    histSearchInput_->setFixedHeight(34);
+    ThemeManager::instance().setSheet(
+        histSearchInput_, QStringLiteral(
+                              "QLineEdit { background:#F8FAFC; color:#0F172A; "
+                              "border:1px solid #CBD5E1; border-radius:17px; "
+                              "padding:0px 14px; font-size:12.5px; }"
+                              "QLineEdit:focus { background:#FFFFFF; border:1.5px solid #2563EB; }"));
+    connect(histSearchInput_, &QLineEdit::textChanged, this, [this]() { refreshSpotGrids(); });
+
+    histSummaryLabel_ = makeSubHint(QString(), bar);
+    bl->addWidget(histSearchInput_, 1);
+    bl->addWidget(histSummaryLabel_);
+    root->addWidget(bar);
+
+    auto* scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    ThemeManager::instance().setSheet(
+        scroll, QStringLiteral("QScrollArea { background:transparent; border:none; }"));
+
+    auto* host = new QWidget(scroll);
+    ThemeManager::instance().setSheet(host, QStringLiteral("QWidget { background:transparent; }"));
+    histGrid_ = new QGridLayout(host);
+    histGrid_->setContentsMargins(2, 2, 6, 12);
+    histGrid_->setHorizontalSpacing(12);
+    histGrid_->setVerticalSpacing(12);
+    histGrid_->setAlignment(Qt::AlignTop);
+    histGrid_->setColumnStretch(0, 1);
+    histGrid_->setColumnStretch(1, 1);
+    scroll->setWidget(host);
+    root->addWidget(scroll, 1);
+
+    return page;
+}
+
+// ---------------------------------------------------------------------------
+// Sub-Tab 3: 我的动态（游记作品 + 互动评论）
+// ---------------------------------------------------------------------------
+QWidget* PersonalCenterPage::buildActivityTab() {
+    auto* page = new QWidget(this);
+    auto* root = new QVBoxLayout(page);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(10);
+
+    auto* headCard = makeSurfaceCard(page);
+    auto* hl = new QHBoxLayout(headCard);
+    hl->setContentsMargins(16, 10, 16, 10);
+    hl->setSpacing(10);
+
+    actSummaryLabel_ = makeSubHint(QStringLiteral("正在同步你在社区发布的游记与互动评论..."), headCard);
+    syncActivityBtn_ = new QPushButton(QStringLiteral("刷新动态"), headCard);
+    syncActivityBtn_->setCursor(Qt::PointingHandCursor);
+    syncActivityBtn_->setFixedHeight(30);
+    syncActivityBtn_->setIconSize(QSize(13, 13));
+    ThemeManager::instance().setSheet(
+        syncActivityBtn_, QStringLiteral(
+                              "QPushButton { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; "
+                              "border-radius:15px; min-height:28px; max-height:30px; padding:0px 13px; "
+                              "font-size:12px; font-weight:700; }"
+                              "QPushButton:hover { background:#DBEAFE; }"));
+    connect(syncActivityBtn_, &QPushButton::clicked, this, [this]() { refreshActivityTab(true); });
+
+    hl->addWidget(actSummaryLabel_, 1);
+    hl->addWidget(syncActivityBtn_);
+    root->addWidget(headCard);
+
+    auto* cols = new QHBoxLayout();
+    cols->setSpacing(12);
+
+    auto makeScrollCol = [&](const QString& title, QVBoxLayout** outLayout) {
+        auto* card = makeSurfaceCard(page);
+        auto* vl = new QVBoxLayout(card);
+        vl->setContentsMargins(16, 14, 16, 14);
+        vl->setSpacing(10);
+        vl->addWidget(makeCardTitle(title, card));
+
+        auto* sa = new QScrollArea(card);
+        sa->setWidgetResizable(true);
+        sa->setFrameShape(QFrame::NoFrame);
+        ThemeManager::instance().setSheet(
+            sa, QStringLiteral("QScrollArea { background:transparent; border:none; }"));
+        auto* host = new QWidget(sa);
+        ThemeManager::instance().setSheet(
+            host, QStringLiteral("QWidget { background:transparent; }"));
+        auto* listLay = new QVBoxLayout(host);
+        listLay->setContentsMargins(0, 2, 4, 4);
+        listLay->setSpacing(8);
+        listLay->setAlignment(Qt::AlignTop);
+        sa->setWidget(host);
+        vl->addWidget(sa, 1);
+
+        *outLayout = listLay;
+        return card;
+    };
+
+    cols->addWidget(makeScrollCol(QStringLiteral("我发布的游记"), &actDiariesLayout_), 1);
+    cols->addWidget(makeScrollCol(QStringLiteral("我的互动评论"), &actCommentsLayout_), 1);
+    root->addLayout(cols, 1);
+
+    return page;
+}
+
+// ---------------------------------------------------------------------------
+// Sub-Tab 4: 账号与安全
+// ---------------------------------------------------------------------------
+QWidget* PersonalCenterPage::buildSecurityTab() {
+    auto* page = new QWidget(this);
+    auto* row = new QHBoxLayout(page);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(14);
+
+    // 左侧：修改口令卡
+    auto* pwdCard = makeSurfaceCard(page);
+    auto* pl = new QVBoxLayout(pwdCard);
+    pl->setContentsMargins(20, 18, 20, 18);
+    pl->setSpacing(10);
+
+    pl->addWidget(makeCardTitle(QStringLiteral("修改登录口令"), pwdCard));
+    pwdHint_ = makeSubHint(
+        QStringLiteral("改密后按新盐重算安全摘要并立即生效，旧口令自动作废。"), pwdCard);
+    pl->addWidget(pwdHint_);
+
+    const QString inputQss = QStringLiteral(
+        "QLineEdit { background:#F8FAFC; color:#0F172A; border:1px solid #CBD5E1; "
+        "border-radius:10px; padding:0px 12px; font-size:13px; }"
+        "QLineEdit:focus { background:#FFFFFF; border:1.5px solid #2563EB; }");
+
+    oldPwdInput_ = new QLineEdit(pwdCard);
+    oldPwdInput_->setPlaceholderText(QStringLiteral("输入当前原口令"));
+    oldPwdInput_->setFixedHeight(38);
+    ThemeManager::instance().setSheet(oldPwdInput_, inputQss);
+    attachPasswordVisibilityToggle(oldPwdInput_);
+
+    newPwdInput_ = new QLineEdit(pwdCard);
+    newPwdInput_->setPlaceholderText(QStringLiteral("输入新口令（至少 6 位，建议字母+数字）"));
+    newPwdInput_->setFixedHeight(38);
+    ThemeManager::instance().setSheet(newPwdInput_, inputQss);
+    attachPasswordVisibilityToggle(newPwdInput_);
+
+    pwdStrengthBar_ = new PasswordStrengthBar(pwdCard);
+    connect(newPwdInput_, &QLineEdit::textChanged, pwdStrengthBar_, &PasswordStrengthBar::evaluate);
+
+    confirmPwdInput_ = new QLineEdit(pwdCard);
+    confirmPwdInput_->setPlaceholderText(QStringLiteral("再次确认新口令"));
+    confirmPwdInput_->setFixedHeight(38);
+    ThemeManager::instance().setSheet(confirmPwdInput_, inputQss);
+    attachPasswordVisibilityToggle(confirmPwdInput_);
+    connect(confirmPwdInput_, &QLineEdit::returnPressed, this, &PersonalCenterPage::onSavePassword);
+
+    pl->addWidget(oldPwdInput_);
+    pl->addWidget(newPwdInput_);
+    pl->addWidget(pwdStrengthBar_);
+    pl->addWidget(confirmPwdInput_);
+
+    auto* footRow = new QHBoxLayout();
+    footRow->setSpacing(10);
+    savePwdBtn_ = new QPushButton(QStringLiteral("保存并更新口令"), pwdCard);
+    savePwdBtn_->setCursor(Qt::PointingHandCursor);
+    savePwdBtn_->setFixedHeight(36);
+    ThemeManager::instance().markDarkScope(savePwdBtn_);
+    savePwdBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:#2563EB; color:#FFFFFF; border:none; "
+        "border-radius:18px; min-height:34px; max-height:36px; padding:0px 20px; "
+        "font-size:12.5px; font-weight:800; }"
+        "QPushButton:hover { background:#1D4ED8; }"));
+    connect(savePwdBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onSavePassword);
+
+    pwdStatus_ = new QLabel(pwdCard);
+    pwdStatus_->setWordWrap(true);
+    pwdStatus_->hide();
+    footRow->addWidget(savePwdBtn_);
+    footRow->addWidget(pwdStatus_, 1);
+    pl->addLayout(footRow);
+    pl->addStretch(1);
+
+    row->addWidget(pwdCard, 3);
+
+    // 右侧：账号安全概览 + 免登录快捷开关
+    auto* infoCard = makeSurfaceCard(page);
+    auto* il = new QVBoxLayout(infoCard);
+    il->setContentsMargins(20, 18, 20, 18);
+    il->setSpacing(11);
+
+    il->addWidget(makeCardTitle(QStringLiteral("账号与设备安全"), infoCard));
+
+    auto makeInfoRow = [&](const QString& key, QLabel** outVal) {
+        auto* r = new QFrame(infoCard);
+        ThemeManager::instance().setSheet(
+            r, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
+                              "border-radius:10px; }"));
+        auto* rl = new QHBoxLayout(r);
+        rl->setContentsMargins(12, 9, 12, 9);
+        auto* k = new QLabel(key, r);
+        ThemeManager::instance().setSheet(
+            k, QStringLiteral("QLabel { color:#64748B; font-size:12px; font-weight:600; "
+                              "background:transparent; border:none; }"));
+        auto* v = new QLabel(QStringLiteral("—"), r);
+        ThemeManager::instance().setSheet(
+            v, QStringLiteral("QLabel { color:#0F172A; font-size:12.5px; font-weight:700; "
+                              "background:transparent; border:none; }"));
+        rl->addWidget(k);
+        rl->addStretch(1);
+        rl->addWidget(v);
+        *outVal = v;
+        return r;
+    };
+
+    il->addWidget(makeInfoRow(QStringLiteral("当前账号"), &secAccountName_));
+    il->addWidget(makeInfoRow(QStringLiteral("用户 UID"), &secAccountUid_));
+    il->addWidget(makeInfoRow(QStringLiteral("身份权限"), &secAccountRole_));
+    il->addWidget(makeInfoRow(QStringLiteral("数据托管"), &secDataMode_));
+
+    secRememberSwitch_ = new motion::ToggleSwitch(
+        QStringLiteral("在本机记住当前账号（下次启动自动登录）"), infoCard);
+    secRememberSwitch_->setCursor(Qt::PointingHandCursor);
+    connect(secRememberSwitch_, &QCheckBox::toggled, this, &PersonalCenterPage::onToggleRemember);
+    il->addWidget(secRememberSwitch_);
+
+    auto* goSettingsBtn = new QPushButton(QStringLiteral("前往完整偏好设置（主题 / 缩放 / 数据目录）→"),
+                                          infoCard);
+    goSettingsBtn->setCursor(Qt::PointingHandCursor);
+    goSettingsBtn->setFixedHeight(36);
+    ThemeManager::instance().setSheet(
+        goSettingsBtn, QStringLiteral(
+                           "QPushButton { background:#F1F5F9; color:#334155; "
+                           "border:1px solid #E2E8F0; border-radius:10px; "
+                           "min-height:34px; max-height:36px; padding:0px 14px; "
+                           "font-size:12px; font-weight:700; }"
+                           "QPushButton:hover { background:#E2E8F0; color:#0F172A; }"));
+    connect(goSettingsBtn, &QPushButton::clicked, this, &PersonalCenterPage::showSettingsPage);
+    il->addWidget(goSettingsBtn);
+    il->addStretch(1);
+
+    row->addWidget(infoCard, 2);
+    return page;
+}
+
+// ---------------------------------------------------------------------------
+// 3. 现代双栏偏好设置页（可视化主题预览卡 + 分段缩放/开屏 + 快捷键 + 数据目录）
+// ---------------------------------------------------------------------------
+QWidget* PersonalCenterPage::buildSettingsPage() {
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    ThemeManager::instance().setSheet(
+        scroll, QStringLiteral("QScrollArea { background:transparent; border:none; }"));
+
+    auto* container = new QWidget(scroll);
+    ThemeManager::instance().setSheet(
+        container, QStringLiteral("QWidget { background:transparent; }"));
     auto* root = new QVBoxLayout(container);
-    root->setContentsMargins(22, 18, 22, 22);
+    root->setContentsMargins(20, 14, 20, 20);
     root->setSpacing(14);
 
-    // ---- 页头：返回 + 标题 ----
-    auto* head = new QHBoxLayout();
-    head->setSpacing(14);
-    auto* backBtn = new QPushButton(QStringLiteral("← 返回"), container);
-    backBtn->setProperty("role", QStringLiteral("secondary"));
-    backBtn->setCursor(Qt::PointingHandCursor);
-    connect(backBtn, &QPushButton::clicked, this, [this]() {
+    // 顶栏：返回 + 标题 + 数据源徽章 + 恢复默认
+    auto* headCard = makeSurfaceCard(container);
+    auto* head = new QHBoxLayout(headCard);
+    head->setContentsMargins(16, 12, 16, 12);
+    head->setSpacing(12);
+
+    backBtn_ = new QPushButton(QStringLiteral("返回个人中心"), headCard);
+    backBtn_->setCursor(Qt::PointingHandCursor);
+    backBtn_->setFixedHeight(34);
+    backBtn_->setIconSize(QSize(14, 14));
+    ThemeManager::instance().setSheet(
+        backBtn_, QStringLiteral(
+                      "QPushButton { background:#F1F5F9; color:#334155; border:1px solid #E2E8F0; "
+                      "border-radius:17px; min-height:32px; max-height:34px; padding:0px 14px; "
+                      "font-size:12px; font-weight:700; }"
+                      "QPushButton:hover { background:#E2E8F0; color:#0F172A; }"));
+    connect(backBtn_, &QPushButton::clicked, this, [this]() {
         if (stack_ == nullptr) return;
         const bool loggedIn = session_ != nullptr && session_->isLoggedIn();
         motion::switchStack(stack_, loggedIn ? loggedInPage_ : loggedOutPage_,
                             motion::Axis::Horizontal);
     });
-    head->addWidget(backBtn, 0, Qt::AlignVCenter);
 
-    auto* headText = new QVBoxLayout();
-    headText->setSpacing(1);
-    auto* title = new QLabel(QStringLiteral("设置"), container);
-    title->setStyleSheet(QStringLiteral("font-size:20px; font-weight:800; color:#0f172a;"));
-    headText->addWidget(title);
-    headText->addWidget(makeHint(QStringLiteral("本机偏好：跟着这台设备走，换账号登录不会被改掉。")));
-    head->addLayout(headText, 1);
+    auto* titleCol = new QVBoxLayout();
+    titleCol->setSpacing(2);
+    auto* title = new QLabel(QStringLiteral("偏好设置"), headCard);
+    ThemeManager::instance().setSheet(
+        title, QStringLiteral("QLabel { color:#0F172A; font-size:18px; font-weight:800; "
+                              "background:transparent; border:none; }"));
+    titleCol->addWidget(title);
+    titleCol->addWidget(
+        makeSubHint(QStringLiteral("本机外观与启动偏好随当前设备保存，切换账号不会被覆盖"), headCard));
 
-    // 当前数据源徽标：这次的账号/收藏/日记到底读的是服务器还是本地 CSV。
-    // 服务器配错了（或断网兜底）时，这一枚徽标是最直接的线索。
-    modeBadge_ = new QLabel(container);
+    modeBadge_ = new QLabel(headCard);
     modeBadge_->setAlignment(Qt::AlignCenter);
-    head->addWidget(modeBadge_, 0, Qt::AlignTop);
 
-    root->addLayout(head);
+    auto* resetAllBtn = new QPushButton(QStringLiteral("恢复默认"), headCard);
+    resetAllBtn->setCursor(Qt::PointingHandCursor);
+    resetAllBtn->setFixedHeight(32);
+    ThemeManager::instance().setSheet(
+        resetAllBtn, QStringLiteral(
+                         "QPushButton { background:#FFF1F2; color:#E11D48; border:1px solid #FECDD3; "
+                         "border-radius:16px; min-height:30px; max-height:32px; padding:0px 14px; "
+                         "font-size:12px; font-weight:700; }"
+                         "QPushButton:hover { background:#FFE4E6; }"));
+    connect(resetAllBtn, &QPushButton::clicked, this, &PersonalCenterPage::onResetSettings);
 
-    // ---- 启动体验 ----
-    auto* startupCard = new QGroupBox(QStringLiteral("启动体验"), container);
-    auto* startupLayout = new QVBoxLayout(startupCard);
-    startupLayout->setSpacing(9);
+    head->addWidget(backBtn_);
+    head->addLayout(titleCol, 1);
+    head->addWidget(modeBadge_);
+    head->addWidget(resetAllBtn);
+    root->addWidget(headCard);
 
-    auto* splashRow = new QHBoxLayout();
-    splashRow->setSpacing(10);
-    auto* splashLabel = new QLabel(QStringLiteral("开屏动画"), startupCard);
-    splashLabel->setStyleSheet(QStringLiteral("font-size:12.5px; font-weight:700; color:#334155;"));
-    splashModeBox_ = new QComboBox(startupCard);
-    splashModeBox_->setCursor(Qt::PointingHandCursor);
-    splashModeBox_->setMinimumWidth(210);
-    for (const auto mode : {AppSettings::SplashMode::kFirstRun, AppSettings::SplashMode::kAlways,
-                            AppSettings::SplashMode::kNever}) {
-        // data 存枚举值：下拉框顺序变了也不会写错策略
-        splashModeBox_->addItem(AppSettings::splashModeName(mode), static_cast<int>(mode));
-    }
-    splashRow->addWidget(splashLabel);
-    splashRow->addWidget(splashModeBox_);
-    splashRow->addStretch(1);
-    startupLayout->addLayout(splashRow);
+    // 主体 2 列卡片网格
+    auto* grid = new QGridLayout();
+    grid->setHorizontalSpacing(14);
+    grid->setVerticalSpacing(14);
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
 
-    splashHint_ = makeHint(QString());
-    startupLayout->addWidget(splashHint_);
+    const QString segBtnQss = QStringLiteral(
+        "QPushButton { background:#F1F5F9; color:#475569; border:1px solid #E2E8F0; "
+        "border-radius:10px; min-height:30px; max-height:32px; padding:0px 12px; "
+        "font-size:12px; font-weight:700; }"
+        "QPushButton:hover { background:#E2E8F0; color:#0F172A; }"
+        "QPushButton:checked { background:#EFF6FF; color:#1D4ED8; border:1.5px solid #3B82F6; }");
 
-    auto* splashBtns = new QHBoxLayout();
-    splashBtns->setSpacing(8);
-    previewSplashBtn_ = new QPushButton(QStringLiteral("预览一次"), startupCard);
-    previewSplashBtn_->setProperty("role", QStringLiteral("secondary"));
-    previewSplashBtn_->setCursor(Qt::PointingHandCursor);
-    splashBtns->addWidget(previewSplashBtn_);
-    auto* resetFirstBtn = new QPushButton(QStringLiteral("重置为首次启动"), startupCard);
-    resetFirstBtn->setProperty("role", QStringLiteral("secondary"));
-    resetFirstBtn->setCursor(Qt::PointingHandCursor);
-    splashBtns->addWidget(resetFirstBtn);
-    splashBtns->addStretch(1);
-    startupLayout->addLayout(splashBtns);
+    // ---- Card 1: 外观与主题 ----
+    auto* appearCard = makeSurfaceCard(container);
+    auto* al = new QVBoxLayout(appearCard);
+    al->setContentsMargins(18, 16, 18, 16);
+    al->setSpacing(11);
+    al->addWidget(makeCardTitle(QStringLiteral("外观与交互"), appearCard));
 
-    splashStatus_ = makeStatus();
-    startupLayout->addWidget(splashStatus_);
-    root->addWidget(startupCard);
+    auto* themeCardsRow = new QHBoxLayout();
+    themeCardsRow->setSpacing(10);
+    themeLightCard_ = new ThemeChoiceCard(ThemeChoiceCard::PreviewKind::Light,
+                                          QStringLiteral("浅色模式"),
+                                          QStringLiteral("明亮通透日间"), appearCard);
+    themeDarkCard_ = new ThemeChoiceCard(ThemeChoiceCard::PreviewKind::Dark,
+                                         QStringLiteral("深色模式"),
+                                         QStringLiteral("护眼静谧夜间"), appearCard);
+    themeSystemCard_ = new ThemeChoiceCard(ThemeChoiceCard::PreviewKind::System,
+                                           QStringLiteral("跟随系统"),
+                                           QStringLiteral("自动适配系统"), appearCard);
+    connect(themeLightCard_, &ThemeChoiceCard::clicked, this,
+            [this]() { onSelectThemeMode(AppSettings::ThemeMode::kLight); });
+    connect(themeDarkCard_, &ThemeChoiceCard::clicked, this,
+            [this]() { onSelectThemeMode(AppSettings::ThemeMode::kDark); });
+    connect(themeSystemCard_, &ThemeChoiceCard::clicked, this,
+            [this]() { onSelectThemeMode(AppSettings::ThemeMode::kSystem); });
+    themeCardsRow->addWidget(themeLightCard_, 1);
+    themeCardsRow->addWidget(themeDarkCard_, 1);
+    themeCardsRow->addWidget(themeSystemCard_, 1);
+    al->addLayout(themeCardsRow);
 
-    // ---- 界面（缩放 + 快捷键） ----
-    // 快捷键不做独立卡片：并进这一张，「界面」刚好能一屏看到，也少一层边框。
-    auto* uiCard = new QGroupBox(QStringLiteral("界面与操作"), container);
-    auto* uiLayout = new QVBoxLayout(uiCard);
-    uiLayout->setSpacing(9);
+    themeHint_ = makeSubHint(QString(), appearCard);
+    al->addWidget(themeHint_);
 
-    // ---- 主题：浅色 / 深色 / 跟随系统 ----
-    // 放在缩放前面，因为它是这组里唯一「改完立刻能看到效果」的设置。
-    auto* themeRow = new QHBoxLayout();
-    themeRow->setSpacing(10);
-    auto* themeLabel = new QLabel(QStringLiteral("界面主题"), uiCard);
-    themeLabel->setStyleSheet(QStringLiteral("font-size:12.5px; font-weight:700; color:#334155;"));
-    themeModeBox_ = new QComboBox(uiCard);
-    themeModeBox_->setCursor(Qt::PointingHandCursor);
-    themeModeBox_->setMinimumWidth(240);
-    for (const auto mode : {AppSettings::ThemeMode::kLight, AppSettings::ThemeMode::kDark,
-                             AppSettings::ThemeMode::kSystem}) {
-        themeModeBox_->addItem(AppSettings::themeModeName(mode), static_cast<int>(mode));
-    }
-    themeRow->addWidget(themeLabel);
-    themeRow->addWidget(themeModeBox_);
-    themeRow->addStretch(1);
-    uiLayout->addLayout(themeRow);
-
-    themeHint_ = makeHint(QString());
-    uiLayout->addWidget(themeHint_);
-
-    // 界面动效：即时生效，关闭后所有过渡退化为直接到最终状态
     motionCheck_ = new motion::ToggleSwitch(
-        QStringLiteral("启用界面过渡动效（页面切换、弹窗、按钮反馈、面板展开）"), uiCard);
-    uiLayout->addWidget(motionCheck_);
-    uiLayout->addWidget(makeHint(
-        QStringLiteral("动效时长 200–320ms，只用于操作反馈；低配电脑或投影演示时可关闭。")));
-    connect(motionCheck_, &QCheckBox::toggled, this, [](bool on) {
+        QStringLiteral("启用界面微动效（平滑切换、胶囊光晕与轻提示）"), appearCard);
+    connect(motionCheck_, &QCheckBox::toggled, this, [this](bool on) {
         AppSettings::setMotionEnabled(on);
         motion::setEnabled(on);
+        motion::showToast(this, on ? QStringLiteral("已开启界面平滑动效")
+                                   : QStringLiteral("已关闭过渡动效（简洁直达模式）"),
+                          motion::ToastTone::Info);
     });
+    al->addWidget(motionCheck_);
+
+    auto* scaleTitle = new QLabel(QStringLiteral("界面等比缩放（重启生效）"), appearCard);
+    ThemeManager::instance().setSheet(
+        scaleTitle, QStringLiteral("QLabel { color:#334155; font-size:12.5px; font-weight:700; "
+                                   "background:transparent; border:none; }"));
+    al->addWidget(scaleTitle);
 
     auto* scaleRow = new QHBoxLayout();
-    scaleRow->setSpacing(10);
-    auto* scaleLabel = new QLabel(QStringLiteral("界面缩放"), uiCard);
-    scaleLabel->setStyleSheet(QStringLiteral("font-size:12.5px; font-weight:700; color:#334155;"));
-    uiScaleBox_ = new QComboBox(uiCard);
-    uiScaleBox_->setCursor(Qt::PointingHandCursor);
-    uiScaleBox_->setMinimumWidth(240);
-    for (const auto scale : {AppSettings::UiScale::kCompact, AppSettings::UiScale::kNormal,
-                             AppSettings::UiScale::kComfort}) {
-        // data 存枚举值：顺序调整也不会写错档位
-        uiScaleBox_->addItem(AppSettings::uiScaleName(scale), static_cast<int>(scale));
-        // 放不下的档位只加提示、不置灰：见 scaleFitsReason 上的注释
-        uiScaleBox_->setItemData(uiScaleBox_->count() - 1,
-                                 scaleFitsReason(AppSettings::uiScaleFactor(scale)),
-                                 Qt::ToolTipRole);
-    }
-    scaleRow->addWidget(scaleLabel);
-    scaleRow->addWidget(uiScaleBox_);
-    scaleRow->addStretch(1);
-    uiLayout->addLayout(scaleRow);
+    scaleRow->setSpacing(8);
+    auto makeScaleBtn = [&](const QString& txt, AppSettings::UiScale sc) {
+        auto* b = new QPushButton(txt, appearCard);
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(scaleFitsReason(AppSettings::uiScaleFactor(sc)));
+        ThemeManager::instance().setSheet(b, segBtnQss);
+        connect(b, &QPushButton::clicked, this, [this, sc]() { onSelectUiScale(sc); });
+        return b;
+    };
+    scaleCompactBtn_ = makeScaleBtn(QStringLiteral("90% 紧凑"), AppSettings::UiScale::kCompact);
+    scaleNormalBtn_ = makeScaleBtn(QStringLiteral("100% 标准"), AppSettings::UiScale::kNormal);
+    scaleComfortBtn_ = makeScaleBtn(QStringLiteral("110% 舒适"), AppSettings::UiScale::kComfort);
+    restartAppBtn_ = new QPushButton(QStringLiteral("立即重启生效"), appearCard);
+    restartAppBtn_->setCursor(Qt::PointingHandCursor);
+    ThemeManager::instance().markDarkScope(restartAppBtn_);
+    restartAppBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:#2563EB; color:#FFFFFF; border:none; "
+        "border-radius:10px; min-height:30px; max-height:32px; padding:0px 12px; "
+        "font-size:12px; font-weight:700; }"
+        "QPushButton:hover { background:#1D4ED8; }"));
+    connect(restartAppBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onRestartApp);
 
-    uiScaleHint_ = makeHint(QString());
-    uiLayout->addWidget(uiScaleHint_);
+    scaleRow->addWidget(scaleCompactBtn_, 1);
+    scaleRow->addWidget(scaleNormalBtn_, 1);
+    scaleRow->addWidget(scaleComfortBtn_, 1);
+    scaleRow->addWidget(restartAppBtn_);
+    al->addLayout(scaleRow);
 
-    auto* scaleBtns = new QHBoxLayout();
-    scaleBtns->setSpacing(8);
-    auto* restartBtn = new QPushButton(QStringLiteral("立即重启应用"), uiCard);
-    restartBtn->setProperty("role", QStringLiteral("secondary"));
-    restartBtn->setCursor(Qt::PointingHandCursor);
-    connect(restartBtn, &QPushButton::clicked, this, &PersonalCenterPage::onRestartApp);
-    uiScaleStatus_ = makeStatus();
-    scaleBtns->addWidget(restartBtn, 0);
-    scaleBtns->addStretch(1);
-    scaleBtns->addWidget(uiScaleStatus_, 1);
-    uiLayout->addLayout(scaleBtns);
+    uiScaleHint_ = makeSubHint(QString(), appearCard);
+    al->addWidget(uiScaleHint_);
+    al->addStretch(1);
+    grid->addWidget(appearCard, 0, 0);
 
-    // 细分隔线：缩放是「可改的设置」，快捷键是「只读速查」，视觉上分一下
-    auto* divider = new QFrame(uiCard);
-    divider->setFrameShape(QFrame::HLine);
-    divider->setStyleSheet(QStringLiteral("color:#e2e8f0;"));
-    uiLayout->addWidget(divider);
+    // ---- Card 2: 启动体验与自动登录 ----
+    auto* bootCard = makeSurfaceCard(container);
+    auto* bl = new QVBoxLayout(bootCard);
+    bl->setContentsMargins(18, 16, 18, 16);
+    bl->setSpacing(11);
+    bl->addWidget(makeCardTitle(QStringLiteral("启动与登录体验"), bootCard));
 
-    // 这里的每一条都对应代码里真实存在的按键：不写「计划中」的快捷键，
-    // 否则用户按了没反应，比没有这张表更糟。
+    auto* splashCap = new QLabel(QStringLiteral("开屏智算路网动画策略"), bootCard);
+    ThemeManager::instance().setSheet(
+        splashCap, QStringLiteral("QLabel { color:#334155; font-size:12.5px; font-weight:700; "
+                                  "background:transparent; border:none; }"));
+    bl->addWidget(splashCap);
+
+    auto* splashRow = new QHBoxLayout();
+    splashRow->setSpacing(8);
+    auto makeSplashBtn = [&](const QString& txt, AppSettings::SplashMode m) {
+        auto* b = new QPushButton(txt, bootCard);
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        ThemeManager::instance().setSheet(b, segBtnQss);
+        connect(b, &QPushButton::clicked, this, [this, m]() { onSelectSplashMode(m); });
+        return b;
+    };
+    splashFirstBtn_ = makeSplashBtn(QStringLiteral("仅首次启动"), AppSettings::SplashMode::kFirstRun);
+    splashAlwaysBtn_ = makeSplashBtn(QStringLiteral("每次启动"), AppSettings::SplashMode::kAlways);
+    splashNeverBtn_ = makeSplashBtn(QStringLiteral("不播放"), AppSettings::SplashMode::kNever);
+    splashRow->addWidget(splashFirstBtn_, 1);
+    splashRow->addWidget(splashAlwaysBtn_, 1);
+    splashRow->addWidget(splashNeverBtn_, 1);
+    bl->addLayout(splashRow);
+
+    splashHint_ = makeSubHint(QString(), bootCard);
+    bl->addWidget(splashHint_);
+
+    auto* splashActRow = new QHBoxLayout();
+    splashActRow->setSpacing(8);
+    previewSplashBtn_ = new QPushButton(QStringLiteral("预览一次开屏"), bootCard);
+    previewSplashBtn_->setCursor(Qt::PointingHandCursor);
+    ThemeManager::instance().setSheet(previewSplashBtn_, segBtnQss);
+    connect(previewSplashBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onPreviewSplash);
+
+    auto* resetFirstBtn = new QPushButton(QStringLiteral("重置首次标记"), bootCard);
+    resetFirstBtn->setCursor(Qt::PointingHandCursor);
+    ThemeManager::instance().setSheet(resetFirstBtn, segBtnQss);
+    connect(resetFirstBtn, &QPushButton::clicked, this,
+            &PersonalCenterPage::onResetSplashFirstRun);
+    splashActRow->addWidget(previewSplashBtn_);
+    splashActRow->addWidget(resetFirstBtn);
+    splashActRow->addStretch(1);
+    bl->addLayout(splashActRow);
+
+    auto* sep2 = new QFrame(bootCard);
+    sep2->setFrameShape(QFrame::HLine);
+    ThemeManager::instance().setSheet(sep2, QStringLiteral("QFrame { color:#E2E8F0; }"));
+    bl->addWidget(sep2);
+
+    rememberCheck_ = new motion::ToggleSwitch(
+        QStringLiteral("在这台设备上记住登录状态（下次自动登录）"), bootCard);
+    rememberCheck_->setCursor(Qt::PointingHandCursor);
+    connect(rememberCheck_, &QCheckBox::toggled, this, &PersonalCenterPage::onToggleRemember);
+    bl->addWidget(rememberCheck_);
+
+    rememberHint_ = makeSubHint(QString(), bootCard);
+    bl->addWidget(rememberHint_);
+
+    clearRememberBtn_ = new QPushButton(QStringLiteral("清除本机免登录令牌"), bootCard);
+    clearRememberBtn_->setCursor(Qt::PointingHandCursor);
+    ThemeManager::instance().setSheet(
+        clearRememberBtn_, QStringLiteral(
+                               "QPushButton { background:#F8FAFC; color:#DC2626; "
+                               "border:1px solid #E2E8F0; border-radius:10px; "
+                               "min-height:30px; max-height:32px; padding:0px 13px; "
+                               "font-size:12px; font-weight:700; }"
+                               "QPushButton:hover { background:#FFF1F2; border-color:#FECDD3; }"
+                               "QPushButton:disabled { color:#94A3B8; background:#F1F5F9; }"));
+    connect(clearRememberBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onClearRemembered);
+    bl->addWidget(clearRememberBtn_, 0, Qt::AlignLeft);
+    bl->addStretch(1);
+    grid->addWidget(bootCard, 0, 1);
+
+    // ---- Card 3: 快捷键速查 ----
+    auto* keyCard = makeSurfaceCard(container);
+    auto* kl = new QVBoxLayout(keyCard);
+    kl->setContentsMargins(18, 16, 18, 16);
+    kl->setSpacing(10);
+    kl->addWidget(makeCardTitle(QStringLiteral("快捷键速查"), keyCard));
+
     auto* keyGrid = new QGridLayout();
-    keyGrid->setHorizontalSpacing(16);
-    keyGrid->setVerticalSpacing(7);
+    keyGrid->setHorizontalSpacing(12);
+    keyGrid->setVerticalSpacing(8);
     struct KeyHint {
         const char* keys;
         const char* what;
     };
     const KeyHint kHints[] = {
-        {"Ctrl + 1 … 6", "切换主页面（首页 / 推荐 / 导航 / 日记 / AI / 个人中心）"},
-        {"Ctrl + P", "打开设置（Ctrl + , 亦可；被输入法占用时用这个）"},
-        {"Enter", "登录、注册、AI 输入框里直接提交"},
-        {"Esc", "跳过开屏动画；关闭当前弹窗"},
-        {"单击开屏", "立即跳过开屏动画"},
+        {"Ctrl + 1 … 7", "切换主功能页面（首页 / 推荐 / 导航 / 日记 / AI / 个人 / 广场）"},
+        {"Ctrl + P", "随时打开本偏好设置页（Ctrl + , 亦可）"},
+        {"Enter", "登录、注册、AI 对话与私信框快速发送"},
+        {"Shift + Enter", "旅友私信输入框内换行"},
+        {"Esc / 单击", "立即跳过开屏动画或关闭弹窗"},
     };
-    // 两列排：5 条压成 3 行，尽量让整张卡片留在首屏
-    int keyIndex = 0;
-    for (const auto& hint : kHints) {
-        const int row = keyIndex / 2;
-        const int col = (keyIndex % 2) * 2;
-        auto* keyLabel = new QLabel(QString::fromUtf8(hint.keys), uiCard);
-        keyLabel->setStyleSheet(QStringLiteral(
-            "background:#f1f5f9; border:1px solid #e2e8f0; border-radius:6px;"
-            "padding:3px 9px; color:#334155; font-size:11.5px; font-weight:700;"));
-        keyLabel->setAlignment(Qt::AlignCenter);
-        keyGrid->addWidget(keyLabel, row, col);
-        auto* what = makeHint(QString::fromUtf8(hint.what));
-        what->setWordWrap(false);
-        keyGrid->addWidget(what, row, col + 1);
-        ++keyIndex;
+    for (int i = 0; i < 5; ++i) {
+        auto* kCap = new QLabel(QString::fromUtf8(kHints[i].keys), keyCard);
+        kCap->setAlignment(Qt::AlignCenter);
+        ThemeManager::instance().setSheet(
+            kCap, QStringLiteral(
+                      "QLabel { background:#F1F5F9; color:#334155; border:1px solid #CBD5E1; "
+                      "border-radius:7px; padding:3px 10px; font-size:11.5px; font-weight:700; }"));
+        auto* wLbl = makeSubHint(QString::fromUtf8(kHints[i].what), keyCard);
+        keyGrid->addWidget(kCap, i, 0);
+        keyGrid->addWidget(wLbl, i, 1);
     }
     keyGrid->setColumnStretch(1, 1);
-    keyGrid->setColumnStretch(3, 1);
-    uiLayout->addLayout(keyGrid);
-    root->addWidget(uiCard);
+    kl->addLayout(keyGrid);
+    kl->addStretch(1);
+    grid->addWidget(keyCard, 1, 0);
 
-    // ---- 登录与本机 ----
-    auto* loginCard = new QGroupBox(QStringLiteral("登录与本机"), container);
-    auto* loginLayout = new QVBoxLayout(loginCard);
-    loginLayout->setSpacing(9);
-    rememberCheck_ = new motion::ToggleSwitch(
-        QStringLiteral("在这台设备上记住登录状态（下次启动自动登录）"), loginCard);
-    rememberCheck_->setCursor(Qt::PointingHandCursor);
-    loginLayout->addWidget(rememberCheck_);
-
-    rememberHint_ = makeHint(QString());
-    loginLayout->addWidget(rememberHint_);
-
-    auto* rememberRow = new QHBoxLayout();
-    rememberRow->setSpacing(10);
-    clearRememberBtn_ = new QPushButton(QStringLiteral("清除本机登录令牌"), loginCard);
-    clearRememberBtn_->setProperty("role", QStringLiteral("secondary"));
-    clearRememberBtn_->setCursor(Qt::PointingHandCursor);
-    rememberStatus_ = makeStatus();
-    rememberRow->addWidget(clearRememberBtn_, 0);
-    // 显式占位：状态标签隐藏时若只靠它的 stretch，按钮会被摊满整行
-    rememberRow->addStretch(1);
-    rememberRow->addWidget(rememberStatus_, 1);
-    loginLayout->addLayout(rememberRow);
-    root->addWidget(loginCard);
-
-    // ---- 账户数据位置（只读，排障用） ----
-    auto* dataCard = new QGroupBox(QStringLiteral("账户数据位置"), container);
-    auto* dataLayout = new QVBoxLayout(dataCard);
-    dataLayout->setSpacing(9);
+    // ---- Card 4: 账户数据位置 ----
+    auto* dataCard = makeSurfaceCard(container);
+    auto* dl = new QVBoxLayout(dataCard);
+    dl->setContentsMargins(18, 16, 18, 16);
+    dl->setSpacing(10);
+    dl->addWidget(makeCardTitle(QStringLiteral("账户数据与存储位置"), dataCard));
 
     dataSourceLabel_ = new QLabel(dataCard);
     dataSourceLabel_->setWordWrap(true);
-    dataSourceLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    dataSourceLabel_->setStyleSheet(QStringLiteral("color:#334155; font-size:12.5px; font-weight:600;"));
-    dataLayout->addWidget(dataSourceLabel_);
+    ThemeManager::instance().setSheet(
+        dataSourceLabel_, QStringLiteral("QLabel { color:#1E293B; font-size:12.5px; font-weight:700; "
+                                         "background:transparent; border:none; }"));
+    dl->addWidget(dataSourceLabel_);
 
     dataPathLabel_ = new QLabel(dataCard);
     dataPathLabel_->setWordWrap(true);
     dataPathLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    dataPathLabel_->setStyleSheet(QStringLiteral("color:#475569; font-size:12px;"));
-    dataLayout->addWidget(dataPathLabel_);
+    ThemeManager::instance().setSheet(
+        dataPathLabel_, QStringLiteral(
+                            "QLabel { background:#F8FAFC; color:#475569; border:1px solid #E2E8F0; "
+                            "border-radius:10px; padding:10px 12px; font-size:11.5px; }"));
+    dl->addWidget(dataPathLabel_);
 
-    auto* dataRow = new QHBoxLayout();
-    auto* openDirBtn = new QPushButton(QStringLiteral("打开数据目录"), dataCard);
-    openDirBtn->setProperty("role", QStringLiteral("secondary"));
-    openDirBtn->setCursor(Qt::PointingHandCursor);
-    connect(openDirBtn, &QPushButton::clicked, this, &PersonalCenterPage::onOpenDataDir);
-    dataRow->addWidget(openDirBtn);
-    dataRow->addStretch(1);
-    dataLayout->addLayout(dataRow);
-    dataLayout->addWidget(makeHint(
-        QStringLiteral("账号表与头像都放在仓库的 data/users/ 下；服务器模式下账号表以服务端为准，"
-                       "本地文件只是离线快照。")));
-    root->addWidget(dataCard);
+    auto* dataActRow = new QHBoxLayout();
+    dataActRow->setSpacing(8);
+    openDirBtn_ = new QPushButton(QStringLiteral("打开数据目录"), dataCard);
+    openDirBtn_->setCursor(Qt::PointingHandCursor);
+    openDirBtn_->setIconSize(QSize(14, 14));
+    ThemeManager::instance().setSheet(openDirBtn_, segBtnQss);
+    connect(openDirBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onOpenDataDir);
 
-    // ---- 页脚：恢复默认 ----
-    auto* foot = new QHBoxLayout();
-    foot->setSpacing(10);
-    auto* resetAllBtn = new QPushButton(QStringLiteral("恢复默认设置"), container);
-    resetAllBtn->setProperty("role", QStringLiteral("secondary"));
-    resetAllBtn->setCursor(Qt::PointingHandCursor);
-    connect(resetAllBtn, &QPushButton::clicked, this, &PersonalCenterPage::onResetSettings);
-    settingsStatus_ = makeStatus();
-    foot->addWidget(resetAllBtn, 0);
-    foot->addStretch(1);
-    foot->addWidget(settingsStatus_, 1);
-    root->addLayout(foot);
+    copyPathBtn_ = new QPushButton(QStringLiteral("复制路径"), dataCard);
+    copyPathBtn_->setCursor(Qt::PointingHandCursor);
+    copyPathBtn_->setIconSize(QSize(14, 14));
+    ThemeManager::instance().setSheet(copyPathBtn_, segBtnQss);
+    connect(copyPathBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onCopyDataDir);
 
-    root->addWidget(makeHint(
-        QStringLiteral("这些偏好只保存在本机（QSettings），换设备不会同步；"
-                       "账号资料、兴趣画像、收藏与足迹仍以服务器为准。")));
+    dataActRow->addWidget(openDirBtn_);
+    dataActRow->addWidget(copyPathBtn_);
+    dataActRow->addStretch(1);
+    dl->addLayout(dataActRow);
+    dl->addWidget(makeSubHint(
+        QStringLiteral("服务器模式下账号、画像与收藏以服务端为准，本地文件仅作离线快照。"), dataCard));
+    dl->addStretch(1);
+    grid->addWidget(dataCard, 1, 1);
 
+    root->addLayout(grid);
     root->addStretch(1);
     scroll->setWidget(container);
-
-    connect(splashModeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            &PersonalCenterPage::onSplashModeChanged);
-    connect(uiScaleBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            &PersonalCenterPage::onUiScaleChanged);
-    connect(themeModeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            &PersonalCenterPage::onThemeModeChanged);
-    connect(previewSplashBtn_, &QPushButton::clicked, this, &PersonalCenterPage::onPreviewSplash);
-    connect(resetFirstBtn, &QPushButton::clicked, this,
-            &PersonalCenterPage::onResetSplashFirstRun);
-    connect(rememberCheck_, &QCheckBox::toggled, this, &PersonalCenterPage::onToggleRemember);
-    connect(clearRememberBtn_, &QPushButton::clicked, this,
-            &PersonalCenterPage::onClearRemembered);
     return scroll;
 }
 
 // ---------------------------------------------------------------------------
-// 刷新
+// 刷新逻辑
 // ---------------------------------------------------------------------------
+void PersonalCenterPage::syncThemeIcons() {
+    const bool dark = ThemeManager::instance().isDark();
+    const QColor neutralFg = dark ? QColor("#CBD5E1") : QColor("#334155");
+    const QColor accentFg = dark ? QColor("#93C5FD") : QColor("#1D4ED8");
+
+    if (backBtn_) {
+        backBtn_->setIcon(QIcon(makeProfileIconPixmap(ProfileIconKind::Back, 14, neutralFg)));
+    }
+    if (openDirBtn_) {
+        openDirBtn_->setIcon(QIcon(makeProfileIconPixmap(ProfileIconKind::Folder, 14, neutralFg)));
+    }
+    if (copyPathBtn_) {
+        copyPathBtn_->setIcon(QIcon(makeProfileIconPixmap(ProfileIconKind::Copy, 14, neutralFg)));
+    }
+    if (syncActivityBtn_) {
+        syncActivityBtn_->setIcon(
+            QIcon(makeProfileIconPixmap(ProfileIconKind::Refresh, 13, accentFg)));
+    }
+}
+
 void PersonalCenterPage::refresh() {
     if (stack_ == nullptr || session_ == nullptr) return;
     const bool loggedIn = session_->isLoggedIn();
-    // 设置页未登录也能停留：刷新时不要把它顶回登录引导页
-    const bool onSettings = stack_->currentWidget() == settingsPage_;
-    if (!onSettings) stack_->setCurrentWidget(loggedIn ? loggedInPage_ : loggedOutPage_);
+    const bool onSettings = (stack_->currentWidget() == settingsPage_);
+    if (!onSettings) {
+        stack_->setCurrentWidget(loggedIn ? loggedInPage_ : loggedOutPage_);
+    }
     refreshSettings();
     if (!loggedIn) return;
 
+    // 首次登录或切换账号时拉一次社区公开资料，补充真实粉丝/关注/游记/评论计数
+    if (!hasSocialProfile_ || cachedSocialUid_ != session_->currentUid()) {
+        refreshActivityTab(true);
+    }
     refreshHeader();
-    refreshLists();
-    refreshAdminTable();
-    refreshAdminAvailability();
+    refreshPersonaTab();
+    refreshSpotGrids();
+    refreshSecurityTab();
 }
 
 void PersonalCenterPage::showSettingsPage() {
@@ -865,160 +1275,659 @@ void PersonalCenterPage::showSettingsPage() {
     refreshSettings();
 }
 
-void PersonalCenterPage::refreshSettings() {
-    if (splashModeBox_ != nullptr) {
-        // 程序化回填会触发 currentIndexChanged，先挡住信号，避免把读到的值又写一遍
-        const QSignalBlocker blocker(splashModeBox_);
-        const int index = splashModeBox_->findData(static_cast<int>(AppSettings::splashMode()));
-        if (index >= 0) splashModeBox_->setCurrentIndex(index);
+void PersonalCenterPage::refreshHeader() {
+    const ts::UserRecord* me = session_ ? session_->currentUser() : nullptr;
+    if (me == nullptr || heroBanner_ == nullptr) return;
+
+    const QString name = toQt(me->name);
+    const QString avatarPath = session_->avatarPathFor(me->uid);
+    const bool isAdmin = (me->role == ts::UserRole::kAdmin);
+    const bool isRemote = session_->isRemoteBacked();
+    const int works = hasSocialProfile_
+                          ? (cachedSocialProfile_.diaries.size() + cachedSocialProfile_.comments.size())
+                          : 0;
+
+    QString meta = QStringLiteral("UID #%1 · 兴趣 %2 · 收藏 %3 · 足迹 %4")
+                       .arg(me->uid)
+                       .arg(me->interestTags.size())
+                       .arg(me->favorites.size())
+                       .arg(me->history.size());
+    if (hasSocialProfile_) {
+        meta += QStringLiteral(" · 粉丝 %1 · 关注 %2")
+                    .arg(cachedSocialProfile_.followerCount)
+                    .arg(cachedSocialProfile_.followingCount);
     }
 
-    // ---- 主题 ----
-    // 读「当前生效的模式」而不是本机偏好：命令行 --theme 只覆盖本次运行、不写偏好，
-    // 若读偏好，下拉框会显示浅色而界面其实是深色。
-    const auto currentTheme = ThemeManager::instance().mode();
-    if (themeModeBox_ != nullptr) {
-        // 程序化回填会触发 currentIndexChanged，先挡住信号，避免把读到的值又写一遍
-        const QSignalBlocker blocker(themeModeBox_);
-        const int index = themeModeBox_->findData(static_cast<int>(currentTheme));
-        if (index >= 0) themeModeBox_->setCurrentIndex(index);
+    heroBanner_->setUserData(
+        makeAvatarPixmap(avatarPath, name, 76, me->uid), !avatarPath.isEmpty(), name, me->uid,
+        isAdmin,
+        computeExplorerRank(me->interestTags.size(), me->favorites.size(), me->history.size(),
+                            works),
+        meta, isRemote);
+
+    if (tileTags_) {
+        tileTags_->setValue(QString::number(me->interestTags.size()),
+                            me->interestTags.size() > 0 ? QStringLiteral("已生效")
+                                                        : QStringLiteral("待定制"));
     }
-    if (themeHint_ != nullptr) {
-        const auto mode = currentTheme;
-        const bool dark = ThemeManager::instance().isDark();
-        QString text;
-        if (mode == AppSettings::ThemeMode::kSystem) {
-            text = QStringLiteral("跟随系统：当前系统是%1，界面已按%2显示；"
-                                  "系统主题变了这里会自动跟着变。")
-                       .arg(dark ? QStringLiteral("深色") : QStringLiteral("浅色"),
-                            dark ? QStringLiteral("深色") : QStringLiteral("浅色"));
+    if (tileFavs_) {
+        tileFavs_->setValue(QString::number(me->favorites.size()), QStringLiteral("个景点"));
+    }
+    if (tileHist_) {
+        tileHist_->setValue(QString::number(me->history.size()), QStringLiteral("条记录"));
+    }
+    if (tileActivity_) {
+        if (hasSocialProfile_) {
+            tileActivity_->setValue(
+                QString::number(works),
+                QStringLiteral("条动态 · %1 粉").arg(cachedSocialProfile_.followerCount));
         } else {
-            text = QStringLiteral("当前为%1主题 · 切换后立即生效，不需要重启。")
-                       .arg(AppSettings::themeModeName(mode));
+            tileActivity_->setValue(QStringLiteral("--"),
+                                    isRemote ? QStringLiteral("点击同步")
+                                             : QStringLiteral("离线模式"));
         }
-        themeHint_->setText(text);
     }
 
-    // ---- 界面缩放 ----
-    if (motionCheck_ != nullptr) {
+    if (tabBar_) {
+        tabBar_->setBadgeCount(1, me->favorites.size());
+        tabBar_->setBadgeCount(2, me->history.size());
+        tabBar_->setBadgeCount(3, works);
+    }
+}
+
+void PersonalCenterPage::refreshPersonaTab() {
+    const ts::UserRecord* me = session_ ? session_->currentUser() : nullptr;
+    if (me == nullptr) return;
+
+    QStringList myTags;
+    for (int i = 0; i < me->interestTags.size(); ++i) {
+        const QString t = toQt(me->interestTags[i]).trimmed();
+        if (!t.isEmpty()) myTags.push_back(t);
+    }
+
+    // 重建已选标签胶囊区（每行最多 4 枚，左对齐）
+    if (activeTagsBox_ && activeTagsBox_->layout()) {
+        auto* vbox = qobject_cast<QVBoxLayout*>(activeTagsBox_->layout());
+        clearLayoutItems(vbox);
+        if (myTags.isEmpty()) {
+            auto* emptyCard = new QFrame(activeTagsBox_);
+            ThemeManager::instance().setSheet(
+                emptyCard, QStringLiteral("QFrame { background:#F8FAFC; border:1px dashed #CBD5E1; "
+                                          "border-radius:11px; }"));
+            auto* el = new QHBoxLayout(emptyCard);
+            el->setContentsMargins(14, 12, 14, 12);
+            el->addWidget(makeSubHint(
+                QStringLiteral("还没有兴趣标签，点击下方热门旅行标签即可一键定制你的专属推荐画像"),
+                emptyCard));
+            vbox->addWidget(emptyCard);
+        } else {
+            QHBoxLayout* curRow = nullptr;
+            int col = 0;
+            for (const QString& tag : myTags) {
+                if (!curRow || col >= 4) {
+                    if (curRow) curRow->addStretch(1);
+                    curRow = new QHBoxLayout();
+                    curRow->setContentsMargins(0, 0, 0, 0);
+                    curRow->setSpacing(7);
+                    vbox->addLayout(curRow);
+                    col = 0;
+                }
+                auto* chip = new QFrame(activeTagsBox_);
+                ThemeManager::instance().setSheet(
+                    chip, QStringLiteral("QFrame { background:#EFF6FF; border:1px solid #93C5FD; "
+                                         "border-radius:14px; }"));
+                auto* cl = new QHBoxLayout(chip);
+                cl->setContentsMargins(10, 4, 6, 4);
+                cl->setSpacing(5);
+                auto* lbl = new QLabel(QStringLiteral("# %1").arg(tag), chip);
+                ThemeManager::instance().setSheet(
+                    lbl, QStringLiteral("QLabel { color:#1D4ED8; font-size:12px; font-weight:700; "
+                                        "background:transparent; border:none; }"));
+                auto* rm = new QPushButton(chip);
+                rm->setCursor(Qt::PointingHandCursor);
+                rm->setFixedSize(18, 18);
+                rm->setToolTip(QStringLiteral("移除「%1」").arg(tag));
+                rm->setIcon(QIcon(makeProfileIconPixmap(
+                    ProfileIconKind::Close, 10,
+                    ThemeManager::instance().isDark() ? QColor("#93C5FD") : QColor("#2563EB"))));
+                rm->setIconSize(QSize(10, 10));
+                ThemeManager::instance().setSheet(
+                    rm, QStringLiteral(
+                            "QPushButton { background:transparent; border:none; border-radius:9px; "
+                            "padding:0px; }"
+                            "QPushButton:hover { background:#DBEAFE; }"));
+                connect(rm, &QPushButton::clicked, this, [this, tag]() { onRemoveTag(tag); });
+                cl->addWidget(lbl);
+                cl->addWidget(rm);
+                curRow->addWidget(chip);
+                ++col;
+            }
+            if (curRow) curRow->addStretch(1);
+        }
+    }
+
+    // 重建热门旅行标签一键点选池（4 列等宽满铺网格，兼顾精致胶囊感与横向空间利用率）
+    if (presetTagsBox_ && presetTagsBox_->layout()) {
+        auto* grid = qobject_cast<QGridLayout*>(presetTagsBox_->layout());
+        clearLayoutItems(grid);
+        const QStringList& presets = presetTravelTags();
+        for (int i = 0; i < presets.size(); ++i) {
+            const QString& tag = presets[i];
+            const bool picked = myTags.contains(tag);
+            auto* btn = new QPushButton(
+                picked ? QStringLiteral("✓ %1").arg(tag) : QStringLiteral("+ %1").arg(tag),
+                presetTagsBox_);
+            btn->setCursor(Qt::PointingHandCursor);
+            btn->setFixedHeight(32);
+            ThemeManager::instance().setSheet(
+                btn,
+                picked
+                    ? QStringLiteral(
+                          "QPushButton { background:#ECFDF5; color:#047857; "
+                          "border:1px solid #6EE7B7; border-radius:16px; "
+                          "min-height:30px; max-height:32px; padding:0px 10px; "
+                          "font-size:12px; font-weight:700; }"
+                          "QPushButton:hover { background:#D1FAE5; }")
+                    : QStringLiteral(
+                          "QPushButton { background:#F8FAFC; color:#475569; "
+                          "border:1px solid #E2E8F0; border-radius:16px; "
+                          "min-height:30px; max-height:32px; padding:0px 10px; "
+                          "font-size:12px; font-weight:600; }"
+                          "QPushButton:hover { background:#EFF6FF; color:#1D4ED8; "
+                          "border-color:#93C5FD; }"));
+            connect(btn, &QPushButton::clicked, this, [this, tag]() { onTogglePresetTag(tag); });
+            grid->addWidget(btn, i / 4, i % 4);
+        }
+    }
+
+    if (personaQuotaLabel_) {
+        const QString statusNote =
+            myTags.isEmpty()
+                ? QStringLiteral("挑选 2~5 个偏好标签，可显著提升景点推荐与 AI 行程精准度")
+                : QStringLiteral("已选 %1 / 12 个标签 · 推荐排序与 AI 行程规划已实时生效")
+                      .arg(myTags.size());
+        personaQuotaLabel_->setText(statusNote);
+    }
+    if (clearTagsBtn_) {
+        clearTagsBtn_->setVisible(!myTags.isEmpty());
+    }
+
+    // 重建近期足迹速览（最多展示前 4 条）
+    if (recentHistPreviewLayout_) {
+        clearLayoutItems(recentHistPreviewLayout_);
+        if (me->history.size() == 0) {
+            recentHistPreviewLayout_->addWidget(makeSubHint(
+                QStringLiteral("暂无浏览足迹，去「景点推荐」探索感兴趣的目的地吧")));
+        } else {
+            const int showCount = std::min<int>(me->history.size(), 4);
+            for (int i = 0; i < showCount; ++i) {
+                const int uid = me->history[i];
+                QString name = QStringLiteral("景点 #%1").arg(uid);
+                QString sub;
+                if (catalog_ != nullptr) {
+                    if (const auto* poi = catalog_->byUid(uid)) {
+                        name = toQt(poi->name);
+                        sub = toQt(poi->region);
+                        if (!poi->category.empty()) {
+                            sub += (sub.isEmpty() ? QString() : QStringLiteral(" · ")) +
+                                   toQt(poi->category);
+                        }
+                    }
+                }
+                auto* item = new QFrame(this);
+                ThemeManager::instance().setSheet(
+                    item, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
+                                         "border-radius:10px; }"));
+                auto* il = new QHBoxLayout(item);
+                il->setContentsMargins(11, 7, 10, 7);
+                il->setSpacing(8);
+
+                auto* badge = new QLabel(QStringLiteral("#%1").arg(i + 1), item);
+                ThemeManager::instance().setSheet(
+                    badge, QStringLiteral("QLabel { background:#ECFDF5; color:#047857; "
+                                          "border-radius:8px; padding:1px 6px; font-size:10.5px; "
+                                          "font-weight:800; }"));
+                auto* textCol = new QVBoxLayout();
+                textCol->setSpacing(1);
+                auto* nl = new ElidedLabel(name, item);
+                ThemeManager::instance().setSheet(
+                    nl, QStringLiteral("QLabel { color:#0F172A; font-size:12.5px; font-weight:700; "
+                                       "background:transparent; border:none; }"));
+                textCol->addWidget(nl);
+                if (!sub.isEmpty()) {
+                    auto* sl = new ElidedLabel(sub, item);
+                    ThemeManager::instance().setSheet(
+                        sl, QStringLiteral("QLabel { color:#64748B; font-size:11px; "
+                                           "background:transparent; border:none; }"));
+                    textCol->addWidget(sl);
+                }
+
+                auto* goBtn = new QPushButton(QStringLiteral("查看"), item);
+                goBtn->setCursor(Qt::PointingHandCursor);
+                goBtn->setFixedHeight(24);
+                ThemeManager::instance().setSheet(
+                    goBtn, QStringLiteral(
+                               "QPushButton { background:#EFF6FF; color:#1D4ED8; "
+                               "border:1px solid #BFDBFE; border-radius:12px; "
+                               "min-height:22px; max-height:24px; padding:0px 10px; "
+                               "font-size:11px; font-weight:700; }"
+                               "QPushButton:hover { background:#DBEAFE; }"));
+                connect(goBtn, &QPushButton::clicked, this,
+                        [this, name]() { emit openSpotRequested(name); });
+
+                il->addWidget(badge);
+                il->addLayout(textCol, 1);
+                il->addWidget(goBtn);
+                recentHistPreviewLayout_->addWidget(item);
+            }
+        }
+        recentHistPreviewLayout_->addStretch(1);
+    }
+
+    // 社区名片统计同步
+    if (hasSocialProfile_) {
+        if (socialFollowerVal_)
+            socialFollowerVal_->setText(QString::number(cachedSocialProfile_.followerCount));
+        if (socialFollowingVal_)
+            socialFollowingVal_->setText(QString::number(cachedSocialProfile_.followingCount));
+        if (socialDiariesVal_)
+            socialDiariesVal_->setText(QString::number(cachedSocialProfile_.diaries.size()));
+        if (socialCommentsVal_)
+            socialCommentsVal_->setText(QString::number(cachedSocialProfile_.comments.size()));
+        if (socialSyncNote_) {
+            socialSyncNote_->setText(QStringLiteral("已与旅友广场云端账号数据实时同步"));
+        }
+    } else {
+        for (QLabel* lbl : {socialFollowerVal_, socialFollowingVal_, socialDiariesVal_, socialCommentsVal_}) {
+            if (lbl) lbl->setText(QStringLiteral("--"));
+        }
+        if (socialSyncNote_) {
+            socialSyncNote_->setText(
+                (session_ && session_->isRemoteBacked())
+                    ? QStringLiteral("点击「我的动态 →」拉取最新社区互动数据")
+                    : QStringLiteral("当前处于本机离线模式，接入服务器后展示社区社交数据"));
+        }
+    }
+}
+
+void PersonalCenterPage::refreshSpotGrids() {
+    const ts::UserRecord* me = session_ ? session_->currentUser() : nullptr;
+    if (me == nullptr) return;
+
+    auto isFavUid = [&](int uid) {
+        for (int i = 0; i < me->favorites.size(); ++i) {
+            if (me->favorites[i] == uid) return true;
+        }
+        return false;
+    };
+
+    auto buildCardData = [&](int uid, int orderNum) {
+        SpotRecordCard::Data d;
+        d.poiUid = uid;
+        d.orderNum = orderNum;
+        d.name = QStringLiteral("景点 #%1").arg(uid);
+        d.isFavorite = isFavUid(uid);
+        if (catalog_ != nullptr) {
+            if (const auto* poi = catalog_->byUid(uid)) {
+                d.name = toQt(poi->name);
+                d.region = toQt(poi->region);
+                d.category = toQt(poi->category);
+                d.rating = poi->rating;
+                const QString rawTags = toQt(poi->tags);
+                if (!rawTags.isEmpty()) {
+                    d.tags = rawTags.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+                }
+            }
+        }
+        return d;
+    };
+
+    auto populateGrid = [&](QGridLayout* grid, const ts::ArrayList<int>& uids,
+                            const QString& query, QLabel* summaryLbl, bool isHistory) {
+        if (!grid) return;
+        clearLayoutItems(grid);
+        const QString kw = query.trimmed();
+
+        QVector<SpotRecordCard::Data> items;
+        for (int i = 0; i < uids.size(); ++i) {
+            auto d = buildCardData(uids[i], isHistory ? (i + 1) : 0);
+            if (!kw.isEmpty()) {
+                const bool match = d.name.contains(kw, Qt::CaseInsensitive) ||
+                                   d.region.contains(kw, Qt::CaseInsensitive) ||
+                                   d.category.contains(kw, Qt::CaseInsensitive) ||
+                                   d.tags.join(QLatin1Char(' ')).contains(kw, Qt::CaseInsensitive);
+                if (!match) continue;
+            }
+            items.push_back(d);
+        }
+
+        if (summaryLbl) {
+            summaryLbl->setText(
+                isHistory
+                    ? QStringLiteral("共 %1 条足迹（最多保留 20 条 · 支持一键收藏）").arg(uids.size())
+                    : QStringLiteral("共收藏 %1 个景点").arg(uids.size()));
+        }
+
+        if (items.isEmpty()) {
+            auto* empty = makeSurfaceCard(grid->parentWidget());
+            auto* el = new QVBoxLayout(empty);
+            el->setContentsMargins(24, 42, 24, 42);
+            el->setSpacing(10);
+            auto* icon = new QLabel(empty);
+            icon->setAlignment(Qt::AlignCenter);
+            icon->setPixmap(makeProfileIconPixmap(
+                isHistory ? ProfileIconKind::Footprint : ProfileIconKind::HeartOutline, 42,
+                QColor("#94A3B8")));
+            auto* txt = new QLabel(
+                uids.size() == 0
+                    ? (isHistory ? QStringLiteral("还没有浏览足迹，打开任意景点详情会自动记录")
+                                 : QStringLiteral("还没有收藏景点，可在「浏览足迹」或「景点推荐」中一键收藏"))
+                    : QStringLiteral("没有匹配「%1」的景点记录").arg(kw),
+                empty);
+            txt->setAlignment(Qt::AlignCenter);
+            ThemeManager::instance().setSheet(
+                txt, QStringLiteral("QLabel { color:#64748B; font-size:13px; font-weight:600; "
+                                    "background:transparent; border:none; }"));
+            el->addWidget(icon);
+            el->addWidget(txt);
+            if (!isHistory && uids.size() == 0 && me->history.size() > 0) {
+                auto* jumpHist = new QPushButton(QStringLiteral("去浏览足迹挑选收藏 →"), empty);
+                jumpHist->setCursor(Qt::PointingHandCursor);
+                jumpHist->setFixedHeight(32);
+                ThemeManager::instance().setSheet(
+                    jumpHist, QStringLiteral(
+                                  "QPushButton { background:#EFF6FF; color:#1D4ED8; "
+                                  "border:1px solid #BFDBFE; border-radius:16px; "
+                                  "min-height:30px; max-height:32px; padding:0px 16px; "
+                                  "font-size:12px; font-weight:700; }"
+                                  "QPushButton:hover { background:#DBEAFE; }"));
+                connect(jumpHist, &QPushButton::clicked, this,
+                        [this]() { tabBar_->setCurrentIndex(2); });
+                el->addWidget(jumpHist, 0, Qt::AlignCenter);
+            }
+            grid->addWidget(empty, 0, 0, 1, 2);
+            return;
+        }
+
+        for (int i = 0; i < items.size(); ++i) {
+            auto* card = new SpotRecordCard(items[i], grid->parentWidget());
+            connect(card, &SpotRecordCard::openSpotClicked, this,
+                    &PersonalCenterPage::openSpotRequested);
+            connect(card, &SpotRecordCard::toggleFavoriteClicked, this,
+                    &PersonalCenterPage::onToggleSpotFavorite);
+            grid->addWidget(card, i / 2, i % 2);
+        }
+    };
+
+    populateGrid(favGrid_, me->favorites, favSearchInput_ ? favSearchInput_->text() : QString(),
+                 favSummaryLabel_, false);
+    populateGrid(histGrid_, me->history, histSearchInput_ ? histSearchInput_->text() : QString(),
+                 histSummaryLabel_, true);
+}
+
+void PersonalCenterPage::refreshActivityTab(bool forceFetch) {
+    if (session_ == nullptr || !session_->isLoggedIn()) return;
+
+    if (forceFetch && session_->isRemoteBacked() && session_->remoteStore() != nullptr) {
+        travel::net::CommunityUserProfile prof;
+        QString err;
+        if (session_->remoteStore()->fetchCommunityUserProfile(session_->currentUid(), &prof, &err)) {
+            cachedSocialProfile_ = prof;
+            cachedSocialUid_ = session_->currentUid();
+            hasSocialProfile_ = true;
+        }
+    }
+
+    if (actDiariesLayout_) clearLayoutItems(actDiariesLayout_);
+    if (actCommentsLayout_) clearLayoutItems(actCommentsLayout_);
+
+    if (!hasSocialProfile_) {
+        if (actSummaryLabel_) {
+            actSummaryLabel_->setText(
+                session_->isRemoteBacked()
+                    ? QStringLiteral("暂未拉取到云端动态，点击右侧「刷新动态」重试")
+                    : QStringLiteral("当前为本机离线模式，接入服务器后可查看你在社区发布的游记与评论"));
+        }
+        if (actDiariesLayout_) {
+            actDiariesLayout_->addWidget(makeSubHint(QStringLiteral("暂无可展示的云端游记数据")));
+        }
+        if (actCommentsLayout_) {
+            actCommentsLayout_->addWidget(makeSubHint(QStringLiteral("暂无可展示的云端评论数据")));
+        }
+        return;
+    }
+
+    const auto& p = cachedSocialProfile_;
+    if (actSummaryLabel_) {
+        actSummaryLabel_->setText(
+            QStringLiteral("粉丝 %1 · 关注 %2 · 已发布 %3 篇游记 · %4 条社区评论")
+                .arg(p.followerCount)
+                .arg(p.followingCount)
+                .arg(p.diaries.size())
+                .arg(p.comments.size()));
+    }
+
+    if (actDiariesLayout_) {
+        if (p.diaries.isEmpty()) {
+            actDiariesLayout_->addWidget(
+                makeSubHint(QStringLiteral("你还没有发布旅行游记，去「旅游日记与 AIGC」记录精彩旅程吧")));
+        } else {
+            for (const auto& d : p.diaries) {
+                auto* card = new QFrame(this);
+                ThemeManager::instance().setSheet(
+                    card, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
+                                         "border-radius:11px; }"));
+                auto* cl = new QVBoxLayout(card);
+                cl->setContentsMargins(12, 10, 12, 10);
+                cl->setSpacing(4);
+                auto* tl = new ElidedLabel(d.title, card);
+                ThemeManager::instance().setSheet(
+                    tl, QStringLiteral("QLabel { color:#0F172A; font-size:13px; font-weight:700; "
+                                       "background:transparent; border:none; }"));
+                auto* ml = new QLabel(QStringLiteral("%1 · 热度 %2 · ★ %3")
+                                          .arg(d.destination)
+                                          .arg(d.views)
+                                          .arg(d.avgRating, 0, 'f', 1),
+                                      card);
+                ThemeManager::instance().setSheet(
+                    ml, QStringLiteral("QLabel { color:#64748B; font-size:11.5px; "
+                                       "background:transparent; border:none; }"));
+                cl->addWidget(tl);
+                cl->addWidget(ml);
+                actDiariesLayout_->addWidget(card);
+            }
+        }
+        actDiariesLayout_->addStretch(1);
+    }
+
+    if (actCommentsLayout_) {
+        if (p.comments.isEmpty()) {
+            actCommentsLayout_->addWidget(makeSubHint(QStringLiteral("还没有发布过游记评论")));
+        } else {
+            for (const auto& c : p.comments) {
+                auto* card = new QFrame(this);
+                ThemeManager::instance().setSheet(
+                    card, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
+                                         "border-radius:11px; }"));
+                auto* cl = new QVBoxLayout(card);
+                cl->setContentsMargins(12, 10, 12, 10);
+                cl->setSpacing(4);
+                auto* tl = new ElidedLabel(QStringLiteral("评《%1》").arg(c.diaryTitle), card);
+                ThemeManager::instance().setSheet(
+                    tl, QStringLiteral("QLabel { color:#2563EB; font-size:12px; font-weight:700; "
+                                       "background:transparent; border:none; }"));
+                auto* body = new QLabel(c.content, card);
+                body->setWordWrap(true);
+                ThemeManager::instance().setSheet(
+                    body, QStringLiteral("QLabel { color:#1E293B; font-size:12.5px; "
+                                         "background:transparent; border:none; }"));
+                auto* dt = new QLabel(c.date, card);
+                ThemeManager::instance().setSheet(
+                    dt, QStringLiteral("QLabel { color:#64748B; font-size:11px; "
+                                       "background:transparent; border:none; }"));
+                cl->addWidget(tl);
+                cl->addWidget(body);
+                cl->addWidget(dt);
+                actCommentsLayout_->addWidget(card);
+            }
+        }
+        actCommentsLayout_->addStretch(1);
+    }
+
+    refreshHeader();
+    refreshPersonaTab();
+}
+
+void PersonalCenterPage::refreshSecurityTab() {
+    const ts::UserRecord* me = session_ ? session_->currentUser() : nullptr;
+    if (me == nullptr) return;
+
+    const bool remote = session_->isRemoteBacked();
+    if (secAccountName_) secAccountName_->setText(toQt(me->name));
+    if (secAccountUid_) secAccountUid_->setText(QStringLiteral("#%1").arg(me->uid));
+    if (secAccountRole_) secAccountRole_->setText(QString::fromUtf8(ts::userRoleName(me->role)));
+    if (secDataMode_) {
+        secDataMode_->setText(remote ? QStringLiteral("云端实时同步") : QStringLiteral("本机离线存储"));
+    }
+    if (pwdHint_) {
+        pwdHint_->setText(
+            remote ? QStringLiteral("当前账号由云端服务器托管：改密会立即同步至服务器，旧口令当场失效。")
+                   : QStringLiteral("改密后按新盐重算摘要并立即写盘，旧口令当场失效。"));
+    }
+    if (secRememberSwitch_) {
+        const QSignalBlocker blocker(secRememberSwitch_);
+        secRememberSwitch_->setChecked(session_->rememberedUid() == session_->currentUid());
+    }
+}
+
+void PersonalCenterPage::refreshSettings() {
+    // 主题预览卡状态
+    const auto currentTheme = ThemeManager::instance().mode();
+    if (themeLightCard_) themeLightCard_->setSelected(currentTheme == AppSettings::ThemeMode::kLight);
+    if (themeDarkCard_) themeDarkCard_->setSelected(currentTheme == AppSettings::ThemeMode::kDark);
+    if (themeSystemCard_) themeSystemCard_->setSelected(currentTheme == AppSettings::ThemeMode::kSystem);
+    if (themeHint_) {
+        const bool dark = ThemeManager::instance().isDark();
+        if (currentTheme == AppSettings::ThemeMode::kSystem) {
+            themeHint_->setText(QStringLiteral("跟随系统：当前已自动适配为%1主题。")
+                                    .arg(dark ? QStringLiteral("深色") : QStringLiteral("浅色")));
+        } else {
+            themeHint_->setText(QStringLiteral("当前为%1主题 · 点击卡片切换后立即生效，无需重启。")
+                                    .arg(AppSettings::themeModeName(currentTheme)));
+        }
+    }
+
+    // 动效开关
+    if (motionCheck_) {
         const QSignalBlocker blocker(motionCheck_);
         motionCheck_->setChecked(motion::enabled());
     }
-    if (uiScaleBox_ != nullptr) {
-        const QSignalBlocker blocker(uiScaleBox_);
-        const int index = uiScaleBox_->findData(static_cast<int>(AppSettings::uiScale()));
-        if (index >= 0) uiScaleBox_->setCurrentIndex(index);
-    }
-    if (uiScaleHint_ != nullptr) {
-        const double wanted = AppSettings::uiScaleFactor();
-        const double running = runningUiScale();
-        const bool pending = !qFuzzyCompare(wanted, running);
+
+    // 界面缩放按钮组
+    const auto curScale = AppSettings::uiScale();
+    if (scaleCompactBtn_) scaleCompactBtn_->setChecked(curScale == AppSettings::UiScale::kCompact);
+    if (scaleNormalBtn_) scaleNormalBtn_->setChecked(curScale == AppSettings::UiScale::kNormal);
+    if (scaleComfortBtn_) scaleComfortBtn_->setChecked(curScale == AppSettings::UiScale::kComfort);
+
+    const double wanted = AppSettings::uiScaleFactor();
+    const double running = runningUiScale();
+    const bool pending = !qFuzzyCompare(wanted, running);
+    if (restartAppBtn_) restartAppBtn_->setVisible(pending);
+    if (uiScaleHint_) {
         const QString reason = scaleFitsReason(wanted);
-        QString text = QStringLiteral("整窗等比缩放（字号、间距、图标一起变），重启后生效。");
-        if (pending) {
-            text = QStringLiteral("已保存为 %1%，当前仍按 %2% 显示：点「立即重启应用」后生效。")
-                       .arg(static_cast<int>(wanted * 100.0 + 0.5))
-                       .arg(static_cast<int>(running * 100.0 + 0.5));
-        }
-        if (!reason.isEmpty()) {
-            text += QStringLiteral(" ") + reason;
-        }
-        uiScaleHint_->setText(text);
-        uiScaleHint_->setStyleSheet(pending || !reason.isEmpty()
-                                        ? QStringLiteral("color:#b45309; font-size:12px;")
-                                        : QStringLiteral("color:#64748b; font-size:12px;"));
+        QString txt = pending
+                          ? QStringLiteral("已保存为 %1%，当前运行 %2%：点击「立即重启生效」应用新缩放。")
+                                .arg(static_cast<int>(wanted * 100.0 + 0.5))
+                                .arg(static_cast<int>(running * 100.0 + 0.5))
+                          : QStringLiteral("当前正以 %1% 缩放运行，字号、间距与图标等比适配。")
+                                .arg(static_cast<int>(running * 100.0 + 0.5));
+        if (!reason.isEmpty()) txt += QStringLiteral(" ") + reason;
+        uiScaleHint_->setText(txt);
     }
 
-    // ---- 数据源：这次到底在用服务器还是本地 CSV ----
-    const bool remote = session_ != nullptr && session_->isRemoteBacked();
-    if (modeBadge_ != nullptr) {
-        modeBadge_->setText(remote ? QStringLiteral("● 服务器数据") : QStringLiteral("● 本机数据"));
-        modeBadge_->setStyleSheet(
-            remote ? QStringLiteral("background:#ecfdf5; color:#047857; border:1px solid #a7f3d0;"
-                                    "border-radius:11px; padding:4px 12px; font-size:11.5px;"
-                                    "font-weight:700;")
-                   : QStringLiteral("background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;"
-                                    "border-radius:11px; padding:4px 12px; font-size:11.5px;"
-                                    "font-weight:700;"));
-    }
-    if (dataSourceLabel_ != nullptr) {
-        dataSourceLabel_->setText(
-            remote ? QStringLiteral("数据源：服务器（账号、画像、收藏、足迹、日记以服务端为准）")
-                   : QStringLiteral("数据源：本机 CSV（离线可用）。若已配置服务器却显示本机，"
-                                    "说明本次启动没连上，检查 config/server.json 与网络。"));
-    }
-
-    const QString lastPlayed = AppSettings::lastSplashText();
-    if (splashHint_ != nullptr) {
-        QString text;
-        switch (AppSettings::splashMode()) {
+    // 开屏策略按钮组
+    const auto splashM = AppSettings::splashMode();
+    if (splashFirstBtn_) splashFirstBtn_->setChecked(splashM == AppSettings::SplashMode::kFirstRun);
+    if (splashAlwaysBtn_) splashAlwaysBtn_->setChecked(splashM == AppSettings::SplashMode::kAlways);
+    if (splashNeverBtn_) splashNeverBtn_->setChecked(splashM == AppSettings::SplashMode::kNever);
+    if (splashHint_) {
+        const QString lastPlayed = AppSettings::lastSplashText();
+        switch (splashM) {
             case AppSettings::SplashMode::kAlways:
-                text = QStringLiteral("每次启动都播放（约 2.8 秒，单击或按 Esc 可跳过）。");
-                if (!lastPlayed.isEmpty()) text += QStringLiteral("上次播放：%1。").arg(lastPlayed);
+                splashHint_->setText(
+                    QStringLiteral("每次启动播放约 2.8 秒（单击或 Esc 可跳过）%1")
+                        .arg(lastPlayed.isEmpty() ? QString()
+                                                  : QStringLiteral(" · 上次：%1").arg(lastPlayed)));
                 break;
             case AppSettings::SplashMode::kNever:
-                text = QStringLiteral("启动时不播放，直接进入登录页。想看看效果可以点「预览一次」。");
+                splashHint_->setText(QStringLiteral("启动时直接进入主界面，不播放开屏动画。"));
                 break;
             case AppSettings::SplashMode::kFirstRun:
             default:
-                text = lastPlayed.isEmpty()
-                           ? QStringLiteral("本机还没播放过：下次启动会完整播放一次，之后直接进界面。")
-                           : QStringLiteral("已于 %1 播放过，之后启动不再展示。想再看一次，"
-                                            "点「重置为首次启动」。")
-                                 .arg(lastPlayed);
+                splashHint_->setText(
+                    lastPlayed.isEmpty()
+                        ? QStringLiteral("本机尚未播放过：下次启动将完整播放一次。")
+                        : QStringLiteral("已于 %1 播放过，后续启动将直接进入界面。").arg(lastPlayed));
                 break;
         }
-        splashHint_->setText(text);
     }
 
-    // ---- 记住账号 ----
+    // 记住账号状态
     const bool loggedIn = session_ != nullptr && session_->isLoggedIn();
     const int rememberedUid = session_ != nullptr ? session_->rememberedUid() : -1;
     const bool hasToken = rememberedUid > 0;
     const bool currentRemembered = loggedIn && rememberedUid == session_->currentUid();
-    const bool otherRemembered = loggedIn && hasToken && !currentRemembered;
     const bool opted = session_ != nullptr ? session_->rememberAccountOptIn() : true;
-    if (rememberCheck_ != nullptr) {
-        // 已登录时以「本机实际记的是不是当前账号」为准；未登录时显示登录页的默认勾选偏好
+    if (rememberCheck_) {
         const QSignalBlocker blocker(rememberCheck_);
         rememberCheck_->setChecked(loggedIn ? currentRemembered : opted);
     }
-    if (rememberHint_ != nullptr) {
-        const ts::UserRecord* me = session_ != nullptr ? session_->currentUser() : nullptr;
-        const QString meName = me != nullptr ? toQt(me->name) : QString();
-        const QString rememberedName = session_ != nullptr ? session_->rememberedUserName()
-                                                           : QString();
-        QString text;
-        if (currentRemembered) {
-            text = QStringLiteral("已记住「%1」：下次启动自动登录。本机只存一枚免登录令牌，"
-                                  "不含明文口令，改口令或退出登录后立即失效。")
-                       .arg(rememberedName.isEmpty() ? meName : rememberedName);
-        } else if (otherRemembered) {
-            text = QStringLiteral("本机当前记住的是「%1」，不是当前账号。勾选后改为记住「%2」；"
-                                  "取消勾选只清除旧令牌。")
-                       .arg(rememberedName.isEmpty() ? QStringLiteral("其它账号") : rememberedName,
-                            meName);
-        } else if (loggedIn) {
-            text = QStringLiteral("当前账号还没写入免登录令牌：勾选后立即写入；"
-                                  "服务器模式下需要服务端签发令牌。");
-        } else if (hasToken) {
-            text = QStringLiteral("本机已记住「%1」：下次启动自动登录。取消勾选可清除。")
-                       .arg(rememberedName.isEmpty() ? QStringLiteral("上次登录的账号")
-                                                     : rememberedName);
-        } else {
-            text = QStringLiteral("当前未登录。勾选后下次登录页会默认勾上「记住账号」，"
-                                  "登录成功即写入本机令牌。");
-        }
-        rememberHint_->setText(text);
+    if (secRememberSwitch_) {
+        const QSignalBlocker blocker(secRememberSwitch_);
+        secRememberSwitch_->setChecked(currentRemembered);
     }
-    if (clearRememberBtn_ != nullptr) clearRememberBtn_->setVisible(hasToken);
+    if (rememberHint_) {
+        const QString remName = session_ ? session_->rememberedUserName() : QString();
+        if (currentRemembered) {
+            rememberHint_->setText(
+                QStringLiteral("已记住「%1」，下次启动自动登录（仅存免密令牌，不含明文口令）。")
+                    .arg(remName.isEmpty() ? QStringLiteral("当前账号") : remName));
+        } else if (hasToken) {
+            rememberHint_->setText(
+                QStringLiteral("本机已记住「%1」，勾选可切换记住当前账号，或点击下方清除。")
+                    .arg(remName.isEmpty() ? QStringLiteral("上次账号") : remName));
+        } else {
+            rememberHint_->setText(
+                QStringLiteral("开启后将签发本机免登录令牌，退出登录或修改口令后立即失效。"));
+        }
+    }
+    if (clearRememberBtn_) clearRememberBtn_->setVisible(hasToken);
 
-    // ---- 数据位置 ----
-    if (dataPathLabel_ != nullptr) {
-        const QString usersPath = session_ != nullptr ? session_->usersPath() : QString();
+    // 数据源与路径
+    const bool remote = session_ != nullptr && session_->isRemoteBacked();
+    if (modeBadge_) {
+        modeBadge_->setText(remote ? QStringLiteral("● 云端服务器数据") : QStringLiteral("● 本机离线数据"));
+        ThemeManager::instance().setSheet(
+            modeBadge_,
+            remote ? QStringLiteral(
+                         "QLabel { background:#ECFDF5; color:#047857; border:1px solid #A7F3D0; "
+                         "border-radius:11px; padding:4px 12px; font-size:11.5px; font-weight:700; }")
+                   : QStringLiteral(
+                         "QLabel { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; "
+                         "border-radius:11px; padding:4px 12px; font-size:11.5px; font-weight:700; }"));
+    }
+    if (dataSourceLabel_) {
+        const QString url = (remote && session_->remoteStore() != nullptr)
+                                ? session_->remoteStore()->config().baseUrl
+                                : QString();
+        dataSourceLabel_->setText(
+            remote ? QStringLiteral("当前数据源：云端服务器（%1）").arg(url)
+                   : QStringLiteral("当前数据源：本机离线 CSV（未连接服务器时自动启用）"));
+    }
+    if (dataPathLabel_) {
+        const QString usersPath = session_ ? session_->usersPath() : QString();
         if (usersPath.isEmpty()) {
-            dataPathLabel_->setText(
-                QStringLiteral("账号表：未找到 data/users/users.csv（当前可能只连服务器）。"));
+            dataPathLabel_->setText(QStringLiteral("账号表：未检测到本地 users.csv（纯云端模式）"));
         } else {
             const QString usersAbs = QFileInfo(usersPath).absoluteFilePath();
             const QString avatarDir = QFileInfo(usersPath).absolutePath() + QStringLiteral("/avatars");
@@ -1029,157 +1938,99 @@ void PersonalCenterPage::refreshSettings() {
     }
 }
 
-void PersonalCenterPage::refreshHeader() {
+// ---------------------------------------------------------------------------
+// 交互动作
+// ---------------------------------------------------------------------------
+void PersonalCenterPage::applyInterestsChange(const QStringList& newTags, const QString& toastMsg) {
+    if (session_ == nullptr || !session_->isLoggedIn()) return;
+    QString err;
+    if (!session_->setInterests(newTags, &err)) {
+        motion::showToast(this, QStringLiteral("保存兴趣画像失败：%1").arg(err),
+                          motion::ToastTone::Warning);
+        return;
+    }
+    motion::showToast(this, toastMsg, motion::ToastTone::Success);
+}
+
+void PersonalCenterPage::onAddCustomTag() {
+    if (!tagInput_ || !session_ || !session_->isLoggedIn()) return;
+    const QString tag = tagInput_->text().trimmed();
+    if (tag.isEmpty()) return;
+
     const ts::UserRecord* me = session_->currentUser();
-    if (me == nullptr) return;
-
-    const QString name = toQt(me->name);
-    const QString avatarPath = session_->avatarPathFor(me->uid);
-    avatarButton_->setIcon(QIcon(makeAvatarPixmap(avatarPath, name, 78, me->uid)));
-    avatarButton_->setIconSize(QSize(78, 78));
-    if (avatarResetBtn_ != nullptr) avatarResetBtn_->setVisible(!avatarPath.isEmpty());
-    nameLabel_->setText(name);
-
-    const bool admin = me->role == ts::UserRole::kAdmin;
-    roleBadge_->setText(QString::fromUtf8(ts::userRoleName(me->role)));
-    roleBadge_->setStyleSheet(
-        admin ? QStringLiteral("background:rgba(139,92,246,0.30); color:#f5f3ff;"
-                               "border:1px solid rgba(216,180,254,0.55); border-radius:9px;"
-                               "padding:3px 11px; font-size:12px; font-weight:700;")
-              : QStringLiteral("background:rgba(255,255,255,0.16); color:#e2e8f0;"
-                               "border:1px solid rgba(255,255,255,0.30); border-radius:9px;"
-                               "padding:3px 11px; font-size:12px; font-weight:700;"));
-
-    metaLabel_->setText(QStringLiteral("uid=%1 · 兴趣 %2 个 · 收藏 %3 个 · 足迹 %4 条%5")
-                            .arg(me->uid)
-                            .arg(me->interestTags.size())
-                            .arg(me->favorites.size())
-                            .arg(me->history.size())
-                            .arg(admin ? QStringLiteral(" · 管理员身份") : QString()));
-
-    if (statTags_ != nullptr) statTags_->setText(QString::number(me->interestTags.size()));
-    if (statFavs_ != nullptr) statFavs_->setText(QString::number(me->favorites.size()));
-    if (statHist_ != nullptr) statHist_->setText(QString::number(me->history.size()));
-    if (statRole_ != nullptr) {
-        statRole_->setText(admin ? QStringLiteral("管理员") : QStringLiteral("普通"));
-        statRole_->setStyleSheet(QStringLiteral("font-size:%1px; font-weight:800; color:#7c3aed;")
-                                     .arg(admin ? 20 : 22));
+    if (!me) return;
+    QStringList tags;
+    for (int i = 0; i < me->interestTags.size(); ++i) tags.push_back(toQt(me->interestTags[i]));
+    if (tags.contains(tag)) {
+        motion::showToast(this, QStringLiteral("「%1」已在你的兴趣画像中").arg(tag),
+                          motion::ToastTone::Info);
+        tagInput_->clear();
+        return;
     }
-
-    if (profileMetaLabel_ != nullptr) {
-        QString tags;
-        for (int i = 0; i < me->interestTags.size(); ++i) {
-            if (i > 0) tags += QStringLiteral("、");
-            tags += toQt(me->interestTags[i]);
-        }
-        profileMetaLabel_->setText(
-            QStringLiteral("账号 %1 · uid=%2 · %3\n当前画像：%4")
-                .arg(name)
-                .arg(me->uid)
-                .arg(QString::fromUtf8(ts::userRoleName(me->role)))
-                .arg(tags.isEmpty() ? QStringLiteral("（尚未设置）") : tags));
+    if (tags.size() >= 12) {
+        motion::showToast(this, QStringLiteral("兴趣标签最多设置 12 个"),
+                          motion::ToastTone::Warning);
+        return;
     }
+    tags.push_back(tag);
+    tagInput_->clear();
+    applyInterestsChange(tags, QStringLiteral("已添加「%1」，推荐页同步生效").arg(tag));
+}
 
-    // 兴趣标签列表
-    if (tagList_ != nullptr) {
-        tagList_->clear();
-        for (int i = 0; i < me->interestTags.size(); ++i) {
-            tagList_->addItem(toQt(me->interestTags[i]));
+void PersonalCenterPage::onTogglePresetTag(const QString& tag) {
+    if (!session_ || !session_->isLoggedIn()) return;
+    const ts::UserRecord* me = session_->currentUser();
+    if (!me) return;
+
+    QStringList tags;
+    for (int i = 0; i < me->interestTags.size(); ++i) tags.push_back(toQt(me->interestTags[i]));
+    if (tags.contains(tag)) {
+        tags.removeAll(tag);
+        applyInterestsChange(tags, QStringLiteral("已移除兴趣标签「%1」").arg(tag));
+    } else {
+        if (tags.size() >= 12) {
+            motion::showToast(this, QStringLiteral("兴趣标签最多设置 12 个"),
+                              motion::ToastTone::Warning);
+            return;
         }
+        tags.push_back(tag);
+        applyInterestsChange(tags, QStringLiteral("已添加「%1」，推荐页同步生效").arg(tag));
     }
 }
 
-void PersonalCenterPage::refreshLists() {
-    if (favList_ == nullptr || session_ == nullptr) return;
+void PersonalCenterPage::onRemoveTag(const QString& tag) {
+    if (!session_ || !session_->isLoggedIn()) return;
     const ts::UserRecord* me = session_->currentUser();
-    if (me == nullptr) return;
+    if (!me) return;
 
-    auto fill = [this](QListWidget* list, const ts::ArrayList<int>& uids, QLabel* emptyHint,
-                       const QString& suffix) {
-        list->clear();
-        for (int i = 0; i < uids.size(); ++i) {
-            QString name = QStringLiteral("uid=%1").arg(uids[i]);
-            if (catalog_ != nullptr) {
-                const ts::PoiCandidate* poi = catalog_->byUid(uids[i]);
-                if (poi != nullptr) name = toQt(poi->name);
+    QStringList tags;
+    for (int i = 0; i < me->interestTags.size(); ++i) tags.push_back(toQt(me->interestTags[i]));
+    if (!tags.removeOne(tag)) return;
+    applyInterestsChange(tags, QStringLiteral("已移除兴趣标签「%1」").arg(tag));
+}
+
+void PersonalCenterPage::onToggleSpotFavorite(int poiUid) {
+    if (!session_ || !session_->isLoggedIn() || poiUid < 0) return;
+    QString err;
+    if (!session_->toggleFavorite(poiUid, &err)) {
+        motion::showToast(this, QStringLiteral("更新收藏失败：%1").arg(err),
+                          motion::ToastTone::Warning);
+        return;
+    }
+    bool nowFav = false;
+    if (const auto* me = session_->currentUser()) {
+        for (int i = 0; i < me->favorites.size(); ++i) {
+            if (me->favorites[i] == poiUid) {
+                nowFav = true;
+                break;
             }
-            list->addItem(name + suffix);
         }
-        const bool empty = uids.size() == 0;
-        list->setVisible(!empty);
-        if (emptyHint != nullptr) emptyHint->setVisible(empty);
-    };
-
-    fill(favList_, me->favorites, favEmptyHint_, QString());
-    fill(histList_, me->history, histEmptyHint_, QString());
+    }
+    motion::showToast(this, nowFav ? QStringLiteral("已加入我的收藏")
+                                   : QStringLiteral("已取消收藏"),
+                      nowFav ? motion::ToastTone::Success : motion::ToastTone::Info);
 }
 
-void PersonalCenterPage::refreshAdminTable() {
-    if (adminTable_ == nullptr || session_ == nullptr) return;
-    const ts::UserService* service = session_->service();
-    if (service == nullptr) return;
-
-    // 记住当前选中行，刷新后尽量还原（否则每次操作都要重新找目标）
-    int keepUid = selectedAdminUid();
-    adminTable_->setRowCount(0);
-    for (int i = 0; i < service->userCount(); ++i) {
-        const ts::UserRecord& user = service->users()[i];
-        const int row = adminTable_->rowCount();
-        adminTable_->insertRow(row);
-        auto put = [this, row](int col, const QString& text) {
-            adminTable_->setItem(row, col, new QTableWidgetItem(text));
-        };
-        put(0, QString::number(user.uid));
-        put(1, toQt(user.name) + (user.uid == session_->currentUid() ? QStringLiteral("（我）")
-                                                                     : QString()));
-        put(2, QString::fromUtf8(ts::userRoleName(user.role)));
-        put(3, QStringLiteral("%1 / %2").arg(user.interestTags.size()).arg(user.favorites.size()));
-        put(4, QString::number(user.history.size()));
-        if (user.uid == keepUid) adminTable_->selectRow(row);
-    }
-}
-
-void PersonalCenterPage::refreshAdminAvailability() {
-    const bool remote = session_ != nullptr && session_->isRemoteBacked();
-    const bool admin = session_ != nullptr && session_->isAdmin();
-
-    if (pwdHint_ != nullptr) {
-        pwdHint_->setText(remote
-            ? QStringLiteral("当前账号由服务器托管：改密会实时同步到服务器（PBKDF2 摘要），旧口令当场失效。")
-            : QStringLiteral("改密后会按「新口令 + 新盐」重算摘要并立即写盘；旧口令当场失效。"));
-        pwdHint_->setStyleSheet(QStringLiteral("color:#64748b; font-size:12px;"));
-    }
-    for (QLineEdit* input : {oldPwdInput_, newPwdInput_, confirmPwdInput_}) {
-        if (input != nullptr) input->setEnabled(true);
-    }
-    if (savePwdBtn_ != nullptr) savePwdBtn_->setEnabled(true);
-
-    if (adminGroup_ != nullptr) {
-        adminGroup_->setVisible(false);
-    }
-    if (adminGuardLabel_ != nullptr) {
-        adminGuardLabel_->setVisible(false);
-    }
-    for (QPushButton* button : {promoteBtn_, demoteBtn_, resetPwdBtn_, deleteBtn_}) {
-        if (button != nullptr) button->setEnabled(admin);
-    }
-    if (!admin && adminStatus_ != nullptr) adminStatus_->hide();
-}
-
-int PersonalCenterPage::selectedAdminUid() const {
-    if (adminTable_ == nullptr) return -1;
-    const int row = adminTable_->currentRow();
-    if (row < 0) return -1;
-    QTableWidgetItem* item = adminTable_->item(row, 0);
-    return item != nullptr ? item->text().toInt() : -1;
-}
-
-// ---------------------------------------------------------------------------
-// 画像
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// 头像：选图 → session 裁切落盘 → profileChanged → 本页与账号卡一起刷新
-// ---------------------------------------------------------------------------
 void PersonalCenterPage::onChangeAvatar() {
     if (session_ == nullptr || !session_->isLoggedIn()) return;
     const QString file = QFileDialog::getOpenFileName(
@@ -1189,119 +2040,150 @@ void PersonalCenterPage::onChangeAvatar() {
 
     QImage image(file);
     if (image.isNull()) {
-        if (avatarStatus_ != nullptr) avatarStatus_->setText(QStringLiteral("这张图读不出来"));
+        motion::showToast(this, QStringLiteral("无法读取所选图片文件"), motion::ToastTone::Warning);
         return;
     }
     QString error;
     if (!session_->setAvatar(image, &error)) {
-        if (avatarStatus_ != nullptr) avatarStatus_->setText(error);
+        motion::showToast(this, QStringLiteral("更新头像失败：%1").arg(error),
+                          motion::ToastTone::Warning);
         return;
     }
-    if (avatarStatus_ != nullptr) {
-        avatarStatus_->setText(QStringLiteral("头像已更新"));
-        // 3 秒后自己消失，不占版面
+    if (heroBanner_) {
+        heroBanner_->setAvatarFeedback(QStringLiteral("✓ 头像已更新"));
         QTimer::singleShot(3000, this, [this]() {
-            if (avatarStatus_ != nullptr) avatarStatus_->clear();
+            if (heroBanner_) heroBanner_->setAvatarFeedback(QString());
         });
     }
+    motion::showToast(this, QStringLiteral("个人头像已更新并全局同步"), motion::ToastTone::Success);
 }
 
 void PersonalCenterPage::onResetAvatar() {
     if (session_ == nullptr || !session_->isLoggedIn()) return;
     QString error;
-    if (!session_->clearAvatar(&error) && avatarStatus_ != nullptr) {
-        avatarStatus_->setText(error);
+    if (!session_->clearAvatar(&error)) {
+        motion::showToast(this, error, motion::ToastTone::Warning);
+        return;
     }
+    motion::showToast(this, QStringLiteral("已恢复默认首字母头像"), motion::ToastTone::Info);
 }
 
-// ---------------------------------------------------------------------------
-// 设置：开屏 / 记住账号 / 数据目录
-// ---------------------------------------------------------------------------
-void PersonalCenterPage::onSplashModeChanged(int index) {
-    if (index < 0 || splashModeBox_ == nullptr) return;
-    bool ok = false;
-    const int raw = splashModeBox_->itemData(index).toInt(&ok);
-    if (!ok) return;
-    const auto mode = static_cast<AppSettings::SplashMode>(raw);
+void PersonalCenterPage::onQuickToggleTheme() {
+    const bool toDark = !ThemeManager::instance().isDark();
+    const auto target = toDark ? AppSettings::ThemeMode::kDark : AppSettings::ThemeMode::kLight;
+    ThemeManager::instance().setMode(target);
+    refreshSettings();
+    motion::showToast(this, toDark ? QStringLiteral("已切换至深色护眼主题")
+                                   : QStringLiteral("已切换至浅色明亮主题"),
+                      motion::ToastTone::Info);
+}
+
+void PersonalCenterPage::onSavePassword() {
+    if (!session_ || !oldPwdInput_) return;
+    if (pwdStatus_) pwdStatus_->hide();
+
+    const QString oldPwd = oldPwdInput_->text();
+    const QString newPwd = newPwdInput_->text();
+    const QString confirm = confirmPwdInput_->text();
+
+    auto showErr = [&](const QString& msg) {
+        if (pwdStatus_) {
+            pwdStatus_->setText(msg);
+            ThemeManager::instance().setSheet(
+                pwdStatus_, QStringLiteral("QLabel { color:#DC2626; font-size:12px; font-weight:600; "
+                                           "background:transparent; border:none; }"));
+            pwdStatus_->show();
+        }
+        motion::showToast(this, msg, motion::ToastTone::Warning);
+    };
+
+    if (oldPwd.isEmpty()) {
+        showErr(QStringLiteral("请输入当前原口令"));
+        return;
+    }
+    if (newPwd.size() < ts::UserService::kMinPasswordLength) {
+        showErr(QStringLiteral("新口令至少需要 %1 位").arg(ts::UserService::kMinPasswordLength));
+        return;
+    }
+    if (newPwd != confirm) {
+        showErr(QStringLiteral("两次输入的新口令不一致"));
+        return;
+    }
+    if (newPwd == oldPwd) {
+        showErr(QStringLiteral("新口令不能与原口令相同"));
+        return;
+    }
+
+    QString error;
+    if (!session_->changePassword(oldPwd, newPwd, &error)) {
+        showErr(QStringLiteral("修改失败：%1").arg(error));
+        return;
+    }
+    oldPwdInput_->clear();
+    newPwdInput_->clear();
+    confirmPwdInput_->clear();
+    if (pwdStrengthBar_) pwdStrengthBar_->evaluate(QString());
+
+    const QString okMsg = session_->isRemoteBacked()
+                              ? QStringLiteral("口令已同步更新到服务器，下次登录请使用新口令")
+                              : QStringLiteral("口令已更新并安全落盘，下次登录请使用新口令");
+    if (pwdStatus_) {
+        pwdStatus_->setText(okMsg);
+        ThemeManager::instance().setSheet(
+            pwdStatus_, QStringLiteral("QLabel { color:#059669; font-size:12px; font-weight:600; "
+                                       "background:transparent; border:none; }"));
+        pwdStatus_->show();
+    }
+    motion::showToast(this, okMsg, motion::ToastTone::Success);
+}
+
+void PersonalCenterPage::onSelectThemeMode(AppSettings::ThemeMode mode) {
+    ThemeManager::instance().setMode(mode);
+    refreshSettings();
+    motion::showToast(this, QStringLiteral("已切换为%1主题").arg(AppSettings::themeModeName(mode)),
+                      motion::ToastTone::Success);
+}
+
+void PersonalCenterPage::onSelectUiScale(AppSettings::UiScale scale) {
+    AppSettings::setUiScale(scale);
+    refreshSettings();
+    const int pct = static_cast<int>(AppSettings::uiScaleFactor(scale) * 100.0 + 0.5);
+    motion::showToast(this, QStringLiteral("已保存界面缩放 %1%（重启后生效）").arg(pct),
+                      motion::ToastTone::Info);
+}
+
+void PersonalCenterPage::onSelectSplashMode(AppSettings::SplashMode mode) {
     AppSettings::setSplashMode(mode);
     refreshSettings();
-    setStatus(splashStatus_,
-              QStringLiteral("已保存 · %1，下次启动生效").arg(AppSettings::splashModeName(mode)),
-              true);
-    QTimer::singleShot(3200, this, [this]() {
-        if (splashStatus_ != nullptr) splashStatus_->hide();
-    });
+    motion::showToast(this,
+                      QStringLiteral("开屏策略已更新为：%1").arg(AppSettings::splashModeName(mode)),
+                      motion::ToastTone::Success);
 }
 
 void PersonalCenterPage::onPreviewSplash() {
-    if (previewSplashBtn_ != nullptr) previewSplashBtn_->setEnabled(false);
+    if (previewSplashBtn_) previewSplashBtn_->setEnabled(false);
     {
-        // 无父窗口的栈上对象：run() 内部跑局部事件循环，结束后自己 hide。
-        // 预览刻意不调用 noteSplashCompleted()，否则「首次启动」的机会会被预览吃掉。
         SplashScreen splash;
         splash.show();
         splash.run();
     }
-    if (previewSplashBtn_ != nullptr) previewSplashBtn_->setEnabled(true);
-    setStatus(splashStatus_, QStringLiteral("预览结束 · 不计入「首次启动」记录"), true);
+    if (previewSplashBtn_) previewSplashBtn_->setEnabled(true);
+    motion::showToast(this, QStringLiteral("开屏预览结束（不计入首次启动记录）"),
+                      motion::ToastTone::Info);
 }
 
 void PersonalCenterPage::onResetSplashFirstRun() {
     AppSettings::resetSplashFirstRun();
     refreshSettings();
-    setStatus(splashStatus_, QStringLiteral("已重置 · 下次启动会重新播放一次"), true);
-}
-
-void PersonalCenterPage::onUiScaleChanged(int index) {
-    if (index < 0 || uiScaleBox_ == nullptr) return;
-    bool ok = false;
-    const int raw = uiScaleBox_->itemData(index).toInt(&ok);
-    if (!ok) return;
-    const auto scale = static_cast<AppSettings::UiScale>(raw);
-    const double factor = AppSettings::uiScaleFactor(scale);
-
-    AppSettings::setUiScale(scale);
-    refreshSettings();
-    const double running = runningUiScale();
-    if (qFuzzyCompare(running, factor)) {
-        setStatus(uiScaleStatus_,
-                  QStringLiteral("当前就是 %1% · 无需重启")
-                      .arg(static_cast<int>(factor * 100.0 + 0.5)),
-                  true);
-    } else {
-        setStatus(uiScaleStatus_,
-                  QStringLiteral("已保存 · 重启应用后按 %1% 显示")
-                      .arg(static_cast<int>(factor * 100.0 + 0.5)),
-                  true);
-    }
-    // 屏幕放不下的档位不拦着（可能只是这台机器是临时用的），但要当场说清楚后果
-    const QString reason = scaleFitsReason(factor);
-    if (!reason.isEmpty()) {
-        setStatus(uiScaleStatus_, reason, false);
-    }
-}
-
-void PersonalCenterPage::onThemeModeChanged(int index) {
-    if (index < 0 || themeModeBox_ == nullptr) return;
-    bool ok = false;
-    const int raw = themeModeBox_->itemData(index).toInt(&ok);
-    if (!ok) return;
-    const auto mode = static_cast<AppSettings::ThemeMode>(raw);
-    // 主题管理器会顺手把偏好写进 QSettings，这里不用再存一遍
-    ThemeManager::instance().setMode(mode);
-    refreshSettings();
-    setStatus(settingsStatus_,
-              QStringLiteral("已切换为%1主题 · 无需重启").arg(AppSettings::themeModeName(mode)),
-              true);
+    motion::showToast(this, QStringLiteral("已重置首次启动标记，下次启动将播放开屏"),
+                      motion::ToastTone::Success);
 }
 
 void PersonalCenterPage::onRestartApp() {
     const QString exe = QCoreApplication::applicationFilePath();
-    // 不带原命令行参数：重启走常规启动流程，记住的令牌仍在，会自动登录
     if (!QProcess::startDetached(exe, QStringList())) {
-        setStatus(uiScaleStatus_,
-                  QStringLiteral("重启失败 · 无法拉起 %1").arg(QDir::toNativeSeparators(exe)),
-                  false);
+        motion::showToast(this, QStringLiteral("无法重启应用：%1").arg(exe),
+                          motion::ToastTone::Warning);
         return;
     }
     QCoreApplication::quit();
@@ -1309,26 +2191,28 @@ void PersonalCenterPage::onRestartApp() {
 
 void PersonalCenterPage::onToggleRemember(bool on) {
     if (session_ == nullptr) return;
-    // 勾选状态与登录页的「记住账号」是同一个键：两处不各存一份，避免互相打脸
     session_->setRememberAccountOptIn(on);
     if (!on) {
         session_->forgetRememberedAccount();
         refreshSettings();
-        setStatus(rememberStatus_, QStringLiteral("已关闭：本机不再保存免登录令牌"), true);
+        motion::showToast(this, QStringLiteral("已关闭本机自动登录并清除令牌"),
+                          motion::ToastTone::Info);
         return;
     }
     if (!session_->isLoggedIn()) {
         refreshSettings();
-        setStatus(rememberStatus_, QStringLiteral("已勾选：下次登录页会默认记住这个账号"), true);
+        motion::showToast(this, QStringLiteral("下次登录页将默认勾选记住账号"),
+                          motion::ToastTone::Info);
         return;
     }
     session_->rememberAccount();
     refreshSettings();
     if (session_->hasRememberedAccount()) {
-        setStatus(rememberStatus_, QStringLiteral("已记住当前账号，下次启动自动登录"), true);
+        motion::showToast(this, QStringLiteral("已记住当前账号，下次启动自动登录"),
+                          motion::ToastTone::Success);
     } else {
-        setStatus(rememberStatus_,
-                  QStringLiteral("未能写入令牌：服务器未签发，或账号状态已变化"), false);
+        motion::showToast(this, QStringLiteral("未能写入免登录令牌，请重新登录后重试"),
+                          motion::ToastTone::Warning);
     }
 }
 
@@ -1336,217 +2220,38 @@ void PersonalCenterPage::onClearRemembered() {
     if (session_ == nullptr) return;
     session_->forgetRememberedAccount();
     refreshSettings();
-    setStatus(rememberStatus_,
-              QStringLiteral("本机令牌已清除 · 下次启动需要重新登录（当前登录不受影响）"), true);
+    motion::showToast(this, QStringLiteral("本机免登录令牌已清除"), motion::ToastTone::Info);
 }
 
 void PersonalCenterPage::onOpenDataDir() {
-    QString dir = session_ != nullptr ? session_->usersPath() : QString();
+    const QString dir = session_ ? session_->usersPath() : QString();
     QDir target = dir.isEmpty() ? QDir(QDir::currentPath() + QStringLiteral("/data/users"))
                                 : QDir(QFileInfo(dir).absolutePath());
     if (!target.exists()) QDir().mkpath(target.absolutePath());
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(target.absolutePath()))) {
-        setStatus(settingsStatus_, QStringLiteral("打不开目录：%1").arg(target.absolutePath()),
-                  false);
+        motion::showToast(this, QStringLiteral("无法打开目录：%1").arg(target.absolutePath()),
+                          motion::ToastTone::Warning);
+    }
+}
+
+void PersonalCenterPage::onCopyDataDir() {
+    const QString dir = session_ ? session_->usersPath() : QString();
+    const QString path = dir.isEmpty() ? QDir(QDir::currentPath() + QStringLiteral("/data/users")).absolutePath()
+                                       : QFileInfo(dir).absolutePath();
+    if (QClipboard* cb = QApplication::clipboard()) {
+        cb->setText(QDir::toNativeSeparators(path));
+        motion::showToast(this, QStringLiteral("数据目录路径已复制到剪贴板"),
+                          motion::ToastTone::Success);
     }
 }
 
 void PersonalCenterPage::onResetSettings() {
     AppSettings::resetStartupPreferences();
-    motion::setEnabled(AppSettings::motionEnabled());  // 默认开启
-    // 恢复默认要把主题也拉回浅色（resetStartupPreferences 已经把键删了，
-    // themeMode() 此时读到的就是默认值）
+    motion::setEnabled(AppSettings::motionEnabled());
     ThemeManager::instance().setMode(AppSettings::themeMode());
     refreshSettings();
-    setStatus(settingsStatus_,
-              QStringLiteral("已恢复默认：开屏仅首次启动播放（下次启动会重新播放一次）、"
-                             "界面缩放 100%、主题浅色"),
-              true);
-}
-
-void PersonalCenterPage::onAddTag() {
-    if (tagInput_ == nullptr || session_ == nullptr || !session_->isLoggedIn()) return;
-    const QString tag = tagInput_->text().trimmed();
-    if (tag.isEmpty()) return;
-    if (tagList_->count() >= 12) {
-        setStatus(profileStatus_, QStringLiteral("兴趣标签最多 12 个"), false);
-        return;
-    }
-    for (int i = 0; i < tagList_->count(); ++i) {
-        if (tagList_->item(i)->text() == tag) {
-            setStatus(profileStatus_, QStringLiteral("「%1」已在画像中").arg(tag), false);
-            tagInput_->clear();
-            return;
-        }
-    }
-    tagList_->addItem(tag);
-    tagInput_->clear();
-    onSaveTags();
-}
-
-void PersonalCenterPage::onSaveTags() {
-    if (tagList_ == nullptr || session_ == nullptr) return;
-    QStringList tags;
-    for (int i = 0; i < tagList_->count(); ++i) {
-        tags.append(tagList_->item(i)->text());
-    }
-    QString error;
-    if (!session_->setInterests(tags, &error)) {
-        setStatus(profileStatus_, QStringLiteral("保存失败：%1").arg(error), false);
-        return;
-    }
-    setStatus(profileStatus_, QStringLiteral("已保存 %1 个标签，推荐页同步生效").arg(tags.size()),
-              true);
-}
-
-void PersonalCenterPage::onRemoveTag(QListWidgetItem* item) {
-    if (item == nullptr || tagList_ == nullptr) return;
-    const QString removed = item->text();
-    delete tagList_->takeItem(tagList_->row(item));
-    onSaveTags();
-    setStatus(profileStatus_, QStringLiteral("已移除「%1」").arg(removed), true);
-}
-
-// ---------------------------------------------------------------------------
-// 改密
-// ---------------------------------------------------------------------------
-void PersonalCenterPage::onSavePassword() {
-    if (session_ == nullptr) return;
-    if (oldPwdInput_ == nullptr) return;
-    if (pwdStatus_ != nullptr) pwdStatus_->hide();
-
-    const QString oldPwd = oldPwdInput_->text();
-    const QString newPwd = newPwdInput_->text();
-    const QString confirm = confirmPwdInput_->text();
-    if (oldPwd.isEmpty()) {
-        setStatus(pwdStatus_, QStringLiteral("请输入原口令"), false);
-        return;
-    }
-    if (newPwd.size() < ts::UserService::kMinPasswordLength) {
-        setStatus(pwdStatus_,
-                  QStringLiteral("新口令至少 %1 位")
-                      .arg(ts::UserService::kMinPasswordLength),
-                  false);
-        return;
-    }
-    if (newPwd != confirm) {
-        setStatus(pwdStatus_, QStringLiteral("两次输入的新口令不一致"), false);
-        return;
-    }
-    if (newPwd == oldPwd) {
-        setStatus(pwdStatus_, QStringLiteral("新口令不能与原口令相同"), false);
-        return;
-    }
-
-    QString error;
-    if (!session_->changePassword(oldPwd, newPwd, &error)) {
-        setStatus(pwdStatus_, QStringLiteral("修改失败：%1").arg(error), false);
-        return;
-    }
-    oldPwdInput_->clear();
-    newPwdInput_->clear();
-    confirmPwdInput_->clear();
-    setStatus(pwdStatus_,
-              session_->isRemoteBacked()
-                  ? QStringLiteral("口令已同步更新到服务器，下次登录请使用新口令")
-                  : QStringLiteral("口令已更新并写入磁盘，下次登录请使用新口令"),
-              true);
-}
-
-// ---------------------------------------------------------------------------
-// 管理员操作
-// ---------------------------------------------------------------------------
-void PersonalCenterPage::onPromote() {
-    if (session_ == nullptr) return;
-    const int uid = selectedAdminUid();
-    if (uid < 0) {
-        setStatus(adminStatus_, QStringLiteral("请先在表格中选中一个账号"), false);
-        return;
-    }
-    QString error;
-    if (!session_->setRole(uid, true, &error)) {
-        setStatus(adminStatus_, QStringLiteral("操作失败：%1").arg(error), false);
-        return;
-    }
-    setStatus(adminStatus_, QStringLiteral("uid=%1 已设为管理员").arg(uid), true);
-    refresh();
-}
-
-void PersonalCenterPage::onDemote() {
-    if (session_ == nullptr) return;
-    const int uid = selectedAdminUid();
-    if (uid < 0) {
-        setStatus(adminStatus_, QStringLiteral("请先在表格中选中一个账号"), false);
-        return;
-    }
-    if (uid == session_->currentUid()) {
-        setStatus(adminStatus_, QStringLiteral("不能把自己降级，请让另一位管理员操作"), false);
-        return;
-    }
-    QString error;
-    if (!session_->setRole(uid, false, &error)) {
-        setStatus(adminStatus_, QStringLiteral("操作失败：%1").arg(error), false);
-        return;
-    }
-    setStatus(adminStatus_, QStringLiteral("uid=%1 已降为普通用户").arg(uid), true);
-    refresh();
-}
-
-void PersonalCenterPage::onResetPassword() {
-    if (session_ == nullptr) return;
-    const int uid = selectedAdminUid();
-    if (uid < 0) {
-        setStatus(adminStatus_, QStringLiteral("请先在表格中选中一个账号"), false);
-        return;
-    }
-    bool ok = false;
-    const QString password = QInputDialog::getText(
-        this, QStringLiteral("重置口令"),
-        QStringLiteral("为 uid=%1 设置新口令（至少 6 位）：").arg(uid), QLineEdit::Password,
-        QString(), &ok);
-    if (!ok) return;
-    QString error;
-    if (!session_->resetPasswordFor(uid, password, &error)) {
-        setStatus(adminStatus_, QStringLiteral("重置失败：%1").arg(error), false);
-        return;
-    }
-    setStatus(adminStatus_, QStringLiteral("uid=%1 的口令已重置，请线下告知本人").arg(uid), true);
-}
-
-void PersonalCenterPage::onDeleteUser() {
-    if (session_ == nullptr) return;
-    const int uid = selectedAdminUid();
-    if (uid < 0) {
-        setStatus(adminStatus_, QStringLiteral("请先在表格中选中一个账号"), false);
-        return;
-    }
-    if (uid == session_->currentUid()) {
-        setStatus(adminStatus_, QStringLiteral("不能删除当前登录的账号"), false);
-        return;
-    }
-    const ts::UserRecord* target = session_->service()->findByUid(uid);
-    if (target == nullptr) return;
-    const QString name = toQt(target->name);
-    const auto answer = QMessageBox::question(
-        this, QStringLiteral("删除账号"),
-        QStringLiteral("确定删除账号「%1」（uid=%2）吗？\n\n它的兴趣画像、收藏与足迹会一并删除，"
-                       "且不可恢复。")
-            .arg(name)
-            .arg(uid),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (answer != QMessageBox::Yes) return;
-
-    QString error;
-    if (!session_->removeUser(uid, &error)) {
-        setStatus(adminStatus_, QStringLiteral("删除失败：%1").arg(error), false);
-        return;
-    }
-    setStatus(adminStatus_,
-              session_->isRemoteBacked()
-                  ? QStringLiteral("已从服务器删除账号「%1」").arg(name)
-                  : QStringLiteral("已删除账号「%1」并同步 users.csv").arg(name),
-              true);
-    refresh();
+    motion::showToast(this, QStringLiteral("已恢复全部本机默认偏好设置"),
+                      motion::ToastTone::Success);
 }
 
 }  // namespace travel::ui

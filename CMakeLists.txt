@@ -195,6 +195,8 @@ if(TS_BUILD_GUI)
             src/ui/auth_page.h
             src/ui/personal_center_page.cpp
             src/ui/personal_center_page.h
+            src/ui/personal_art_widgets.cpp
+            src/ui/personal_art_widgets.h
             src/ui/admin_console_page.cpp
             src/ui/admin_console_page.h
             src/ui/community_hub_page.cpp
