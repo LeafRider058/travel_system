@@ -1079,13 +1079,13 @@ QWidget* DiaryMainWindow::createCommunityTab() {
     advRow1->setSpacing(7);
     advRow1->addWidget(new QLabel("Top-K 数量:"));
     topKSpin_ = new QSpinBox();
-    topKSpin_->setRange(1, 50);
+    topKSpin_->setRange(1, 500);
     topKSpin_->setValue(30);
-    topKSpin_->setFixedWidth(68);
+    topKSpin_->setFixedWidth(72);
     advRow1->addWidget(topKSpin_);
 
     auto* recBtn = new QPushButton("最小堆 Top-K 推荐");
-    connect(recBtn, &QPushButton::clicked, this, &DiaryMainWindow::onRefreshRecommend);
+    connect(recBtn, &QPushButton::clicked, this, &DiaryMainWindow::onTopKRecommend);
     advRow1->addWidget(recBtn);
 
     advRow1->addSpacing(10);
@@ -1894,10 +1894,39 @@ void DiaryMainWindow::applyTheme() {
 void DiaryMainWindow::onRefreshRecommend() {
     auto mode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
     auto interests = splitTags(interestInput_->text());
+    const size_t total = diaryService_.count();
+    auto list = diaryService_.recommendTopK(total, mode, interests);
+
+    // 常规浏览（含「全部」及各分类标签）展示当前分类下的全部帖子，不做 Top-K 截断；
+    // Top-K 截断仅在高级算法抽屉显式点击「最小堆 Top-K 推荐」时生效。
+    std::vector<DiaryEntry> filtered;
+    filtered.reserve(list.size());
+    for (const auto& e : list) {
+        if (matchesDiaryCategory(e, activeCategory_)) {
+            filtered.push_back(e);
+        }
+    }
+    populateDiaryFeed(filtered);
+    if (activeCategory_ == QStringLiteral("全部")) {
+        searchStatsLabel_->setText(
+            QStringLiteral("分类「全部」· 共展示全部 %1 篇游记").arg(filtered.size()));
+    } else {
+        searchStatsLabel_->setText(QStringLiteral("分类「%1」· 展示 %2 / %3 篇游记")
+                                       .arg(activeCategory_)
+                                       .arg(filtered.size())
+                                       .arg(total));
+    }
+}
+
+void DiaryMainWindow::onTopKRecommend() {
+    auto mode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
+    auto interests = splitTags(interestInput_->text());
+    const size_t total = diaryService_.count();
     const size_t k = static_cast<size_t>(topKSpin_ ? topKSpin_->value() : 30);
-    auto list = diaryService_.recommendTopK(std::max(k, diaryService_.count()), mode, interests);
+    auto list = diaryService_.recommendTopK(std::max(k, total), mode, interests);
 
     std::vector<DiaryEntry> filtered;
+    filtered.reserve(std::min(k, list.size()));
     for (const auto& e : list) {
         if (matchesDiaryCategory(e, activeCategory_)) {
             filtered.push_back(e);
@@ -1905,10 +1934,11 @@ void DiaryMainWindow::onRefreshRecommend() {
         }
     }
     populateDiaryFeed(filtered);
-    searchStatsLabel_->setText(QString("分类「%1」· 展示 %2 / %3 篇精选游记")
+    searchStatsLabel_->setText(QStringLiteral("最小堆 Top-%1 推荐（%2 · 展示 %3 / %4 篇）")
+                                   .arg(k)
                                    .arg(activeCategory_)
                                    .arg(filtered.size())
-                                   .arg(diaryService_.count()));
+                                   .arg(total));
 }
 
 void DiaryMainWindow::onCategoryPillClicked(const QString& categoryKey) {
@@ -2275,6 +2305,8 @@ void DiaryMainWindow::onPublishDiary() {
     pendingVideos_.clear();
 
     refreshAigcDiarySelector();
+    activeCategory_ = QStringLiteral("全部");
+    updateCategoryPillStyles();
     onRefreshRecommend();
     const QString toastMsg =
         filteredByServer

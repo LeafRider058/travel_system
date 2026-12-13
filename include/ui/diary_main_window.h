@@ -51,6 +51,7 @@ public:
 
 private slots:
     void onRefreshRecommend();
+    void onTopKRecommend();
     void onUnifiedSearch();
     void onCategoryPillClicked(const QString& categoryKey);
     void onSearchDestination();
