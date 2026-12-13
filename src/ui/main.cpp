@@ -386,6 +386,8 @@ int main(int argc, char** argv) {
                 unifiedWindow.showAdminPage();
             } else if (page == 8) {
                 unifiedWindow.showCommunityPage();
+            } else if (page == 9) {
+                unifiedWindow.showCommunityMessagesPage();
             } else {
                 unifiedWindow.switchToPage(page);
             }

@@ -1,31 +1,45 @@
 // src/ui/community_hub_page.h
-// 旅友广场与多端用户互通平台页（Qt 6 原生界面）
+// 旅友广场与主流社交体验互通中心（Qt 6 原生界面）
 //
-// 所有注册用户（不论来自桌面客户端还是 Web 社区）实时汇聚在同一服务端：
-//   1. 顶部平台互联横幅：显示当前连接的服务器地址与局域网共享地址（供多台电脑/手机直连），
-//      支持一键切换本机 / 局域网 / 云端服务器地址，以及一键打开 Web 社区（/community）；
-//   2. Tab 1 旅友名录与关注互通：实时检索平台真实用户、查看公开主页（游记/评论/兴趣）、
-//      一键关注/取消关注、发起私信；
-//   3. Tab 2 旅友私信实时聊天：多用户站内私信会话与 2.5s 自动实时拉取，受全站禁言与违禁词规则保护。
+// 全面升级为现代社交桌面端体验（融合小红书发现页 + 微信/Telegram 实时私信）：
+//   1. 顶部艺术化星轨横幅：实时节点状态、社区活跃概览、一键打开 Web 社区与切换节点；
+//   2. 滑动分段导航：『发现旅友（总数）』与『消息私信（实时未读红点）』无缝切换；
+//   3. 发现旅友：实时检索 + 智能筛选胶囊（全部 / 已关注 / 同好推荐 / 活跃创作者）+ 排序 +
+//      响应卡片网格（圆形头像、活跃态、共同兴趣标签、动效一键关注、一键私信）+
+//      页内右侧「旅友主页抽屉」（艺术封面、游记与评论双栏，告别生硬模态弹窗）；
+//   4. 消息私信：左侧微信风会话列表（本地筛选、全部/未读切换、相对时间、未读红点胶囊），
+//      右侧原生气泡聊天流（分组时间条、互动通知金卡、头像直达主页、已读回执、破冰快捷语、
+//      Enter 发送 / Shift+Enter 换行与常用表情面板），2.5s 无闪烁实时同步。
 #pragma once
 
+#include <QHash>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
 #include "remote_store.h"
 
+class QComboBox;
+class QGridLayout;
 class QLabel;
 class QLineEdit;
-class QListWidget;
 class QNetworkAccessManager;
 class QPushButton;
-class QTabWidget;
-class QTableWidget;
-class QTextBrowser;
+class QScrollArea;
+class QStackedWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace travel::ui {
 
+class ChatComposerEdit;
+class ConversationRowWidget;
+class ElidedLabel;
+class FollowPillButton;
+class SocialHeroHeader;
+class SocialSegmentBar;
+class TravelerCardWidget;
+class TravelerProfilePanel;
 class UserSession;
 
 class CommunityHubPage : public QWidget {
@@ -35,55 +49,105 @@ public:
     explicit CommunityHubPage(UserSession* session, QWidget* parent = nullptr);
 
     void refreshAll();
+    void showMessagesTab();
 
 signals:
     void loginRequested();
 
+protected:
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+
 private:
-    QWidget* createHeaderCard();
-    QWidget* createTravelersTab();
-    QWidget* createMessagesTab();
+    enum class DiscoverFilter { All, Following, SharedInterests, ActiveCreators };
+    enum class DiscoverSort { Recommended, Followers, RecentActive };
+
+    QWidget* createDiscoverPage();
+    QWidget* createMessagesPage();
 
     bool ensureOnline(travel::net::RemoteStore** outStore, QString* outErr = nullptr) const;
+    QPixmap avatarFor(int uid, const QString& name, int size) const;
+    QStringList currentUserInterests() const;
+    QStringList sharedInterestsWith(const travel::net::CommunityUserItem& u) const;
+    const travel::net::CommunityUserItem* findCachedUser(int uid) const;
+
     void refreshServerInfo();
     void refreshTravelers(bool interactive = false);
-    void refreshConversations(bool interactive = false);
-    // 用 cachedConvs_ 重绘会话列表与「未读」页签角标（不发网络请求，不触发聊天重载），
-    // 返回未读总数
-    int syncConversationUi();
-    void loadChatWith(int peerUid, const QString& peerName, bool switchToChat = false);
+    void rebuildTravelerGrid();
+    void updateFilterChipCounts();
+    void updateHeaderStats();
+    void openProfileInDrawer(int uid);
 
-    void onInspectProfile();
-    void onToggleFollow();
-    void onStartChat();
+    void refreshConversations(bool interactive = false);
+    int syncConversationUi();
+    void loadChatWith(int peerUid, const QString& peerName, bool switchToChat = false,
+                      bool forceRebuild = false);
+    void rebuildChatStream(const QVector<travel::net::DirectMessageItem>& msgs);
+    void updateChatHeaderFollowState();
+    void updateSendButtonVisual();
+
+    void handleToggleFollow(int targetUid);
+    void handleStartChat(int targetUid, const QString& targetName);
     void onSendMessage();
+    void sendTextMessage(const QString& text);
     void onSwitchServer();
     void onOpenWebCommunity();
     void pollLiveSync();
 
     UserSession* session_ = nullptr;
 
-    QLabel* serverPill_ = nullptr;
-    QLabel* lanShareLabel_ = nullptr;
-    QTabWidget* tabs_ = nullptr;
+    // 顶部横幅与分段切换
+    SocialHeroHeader* heroHeader_ = nullptr;
+    SocialSegmentBar* segmentBar_ = nullptr;
+    QWidget* guestHintBar_ = nullptr;
+    QStackedWidget* mainStack_ = nullptr;
 
-    // Tab 1: 旅友名录
+    // Page 0: 发现旅友
     QLineEdit* searchInput_ = nullptr;
-    QTableWidget* usersTable_ = nullptr;
+    QTimer* searchDebounceTimer_ = nullptr;
+    QPushButton* filterAllBtn_ = nullptr;
+    QPushButton* filterFollowingBtn_ = nullptr;
+    QPushButton* filterSharedBtn_ = nullptr;
+    QPushButton* filterActiveBtn_ = nullptr;
+    QComboBox* sortCombo_ = nullptr;
+    QScrollArea* cardsScroll_ = nullptr;
+    QWidget* cardsHost_ = nullptr;
+    QGridLayout* cardsGrid_ = nullptr;
+    TravelerProfilePanel* profilePanel_ = nullptr;
     QVector<travel::net::CommunityUserItem> cachedUsers_;
+    QHash<int, TravelerCardWidget*> cardWidgets_;
+    DiscoverFilter activeFilter_ = DiscoverFilter::All;
+    DiscoverSort activeSort_ = DiscoverSort::Recommended;
+    int selectedProfileUid_ = 0;
+    bool profileDrawerClosedByUser_ = false;
 
-    // Tab 2: 站内私信
-    QListWidget* convList_ = nullptr;
-    QLabel* chatHeaderLabel_ = nullptr;
-    QTextBrowser* chatBrowser_ = nullptr;
-    QLineEdit* msgInput_ = nullptr;
-    QPushButton* emojiBtn_ = nullptr;
-    QPushButton* sendBtn_ = nullptr;
+    // Page 1: 消息私信
+    QLineEdit* convSearchInput_ = nullptr;
+    QPushButton* convAllBtn_ = nullptr;
+    QPushButton* convUnreadBtn_ = nullptr;
+    bool convUnreadOnly_ = false;
+    QScrollArea* convScroll_ = nullptr;
+    QVBoxLayout* convListLayout_ = nullptr;
+    QHash<int, ConversationRowWidget*> convRowWidgets_;
     QVector<travel::net::ConversationItem> cachedConvs_;
+
+    QStackedWidget* chatPaneStack_ = nullptr;
+    QLabel* chatPeerAvatar_ = nullptr;
+    ElidedLabel* chatPeerName_ = nullptr;
+    QLabel* chatPeerSub_ = nullptr;
+    FollowPillButton* chatFollowBtn_ = nullptr;
+    QPushButton* chatProfileBtn_ = nullptr;
+    QScrollArea* chatScroll_ = nullptr;
+    QWidget* chatStreamHost_ = nullptr;
+    QVBoxLayout* chatStreamLayout_ = nullptr;
+    ChatComposerEdit* msgInput_ = nullptr;
+    QPushButton* emojiBtn_ = nullptr;
+    QPushButton* quickReplyBtn_ = nullptr;
+    QPushButton* sendBtn_ = nullptr;
+
     int activePeerUid_ = 0;
     QString activePeerName_;
-    // 只在「刚切进旅友广场」时自动落到私信页（有未读通知时），
-    // 心跳刷新不抢用户正在看的旅友名录
+    QString lastRenderedChatSig_;
     bool pendingInboxJump_ = false;
 
     // 实时同步心跳

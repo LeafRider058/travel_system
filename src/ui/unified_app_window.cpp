@@ -1255,6 +1255,11 @@ void UnifiedAppWindow::showCommunityPage() {
     switchToPage(6);
 }
 
+void UnifiedAppWindow::showCommunityMessagesPage() {
+    showCommunityPage();
+    if (communityPage_ != nullptr) communityPage_->showMessagesTab();
+}
+
 void UnifiedAppWindow::showAdminPage() {
     setAdminWorkspaceMode(true);
 }

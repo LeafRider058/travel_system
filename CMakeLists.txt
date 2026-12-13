@@ -199,6 +199,8 @@ if(TS_BUILD_GUI)
             src/ui/admin_console_page.h
             src/ui/community_hub_page.cpp
             src/ui/community_hub_page.h
+            src/ui/community_art_widgets.cpp
+            src/ui/community_art_widgets.h
             src/ui/app_settings.cpp
             src/ui/app_settings.h
             src/ui/splash_screen.cpp

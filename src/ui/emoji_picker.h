@@ -7,37 +7,41 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QGuiApplication>
+#include <functional>
+
+#include "theme.h"
 
 namespace travel::ui {
 
-inline QPushButton* createEmojiPickerButton(QLineEdit* targetInput, QWidget* parent,
-                                            int heightPx = 34) {
+inline QPushButton* createEmojiPickerButtonCallback(std::function<void(const QString&)> onInsert,
+                                                    QWidget* parent,
+                                                    int heightPx = 34) {
     auto* btn = new QPushButton(QStringLiteral("😊"), parent);
     btn->setToolTip(QStringLiteral("插入常用表情"));
     btn->setCursor(Qt::PointingHandCursor);
     btn->setFixedSize(heightPx + 4, heightPx);
-    btn->setStyleSheet(QStringLiteral(
-        "QPushButton { background:#F8FAFC; border:1px solid #CBD5E1; border-radius:8px; "
-        "font-size:16px; padding:0px; }"
-        "QPushButton:hover { background:#EFF6FF; border-color:#60A5FA; }"
-        "QPushButton:disabled { background:#F1F5F9; color:#94A3B8; border-color:#E2E8F0; }"));
+    ThemeManager::instance().setSheet(
+        btn, QStringLiteral(
+                 "QPushButton { background:#F8FAFC; border:1px solid #CBD5E1; border-radius:9px; "
+                 "font-size:16px; padding:0px; }"
+                 "QPushButton:hover { background:#EFF6FF; border-color:#60A5FA; }"
+                 "QPushButton:disabled { background:#F1F5F9; color:#94A3B8; border-color:#E2E8F0; }"));
 
-    QPointer<QLineEdit> safeInput(targetInput);
-    QObject::connect(btn, &QPushButton::clicked, btn, [btn, safeInput]() {
-        if (!safeInput) return;
-
+    QObject::connect(btn, &QPushButton::clicked, btn, [btn, onInsert]() {
         auto* popup = new QFrame(btn->window(), Qt::Popup | Qt::FramelessWindowHint);
         popup->setAttribute(Qt::WA_DeleteOnClose, true);
         popup->setObjectName(QStringLiteral("EmojiPickerPopup"));
-        popup->setStyleSheet(QStringLiteral(
-            "QFrame#EmojiPickerPopup { background:#FFFFFF; border:1px solid #CBD5E1; "
-            "border-radius:12px; }"));
+        ThemeManager::instance().setSheet(
+            popup, QStringLiteral(
+                       "QFrame#EmojiPickerPopup { background:#FFFFFF; border:1px solid #CBD5E1; "
+                       "border-radius:12px; }"));
 
         auto* root = new QVBoxLayout(popup);
         root->setContentsMargins(10, 8, 10, 10);
@@ -87,7 +91,7 @@ inline QPushButton* createEmojiPickerButton(QLineEdit* targetInput, QWidget* par
             tb->setCheckable(true);
             tb->setChecked(idx == 0);
             tb->setCursor(Qt::PointingHandCursor);
-            tb->setStyleSheet(tabStyle);
+            ThemeManager::instance().setSheet(tb, tabStyle);
             tabRow->addWidget(tb);
             tabBtns.push_back(tb);
 
@@ -101,12 +105,9 @@ inline QPushButton* createEmojiPickerButton(QLineEdit* targetInput, QWidget* par
                 auto* eBtn = new QPushButton(em, page);
                 eBtn->setFixedSize(34, 34);
                 eBtn->setCursor(Qt::PointingHandCursor);
-                eBtn->setStyleSheet(cellStyle);
-                QObject::connect(eBtn, &QPushButton::clicked, popup, [safeInput, popup, em]() {
-                    if (safeInput && safeInput->isEnabled()) {
-                        safeInput->insert(em);
-                        safeInput->setFocus();
-                    }
+                ThemeManager::instance().setSheet(eBtn, cellStyle);
+                QObject::connect(eBtn, &QPushButton::clicked, popup, [onInsert, popup, em]() {
+                    if (onInsert) onInsert(em);
                     popup->close();
                 });
                 grid->addWidget(eBtn, i / 8, i % 8);
@@ -128,7 +129,6 @@ inline QPushButton* createEmojiPickerButton(QLineEdit* targetInput, QWidget* par
         root->addWidget(stack);
         popup->adjustSize();
 
-        // 优先在按钮上方弹出；若顶部空间不足则向下弹出，并限制在屏幕范围内
         const QPoint btnGlobal = btn->mapToGlobal(QPoint(0, 0));
         QPoint pos(btnGlobal.x(), btnGlobal.y() - popup->height() - 6);
         if (QScreen* scr = QGuiApplication::screenAt(btnGlobal)) {
@@ -148,6 +148,32 @@ inline QPushButton* createEmojiPickerButton(QLineEdit* targetInput, QWidget* par
     });
 
     return btn;
+}
+
+inline QPushButton* createEmojiPickerButton(QLineEdit* targetInput, QWidget* parent,
+                                            int heightPx = 34) {
+    QPointer<QLineEdit> safeInput(targetInput);
+    return createEmojiPickerButtonCallback(
+        [safeInput](const QString& em) {
+            if (safeInput && safeInput->isEnabled()) {
+                safeInput->insert(em);
+                safeInput->setFocus();
+            }
+        },
+        parent, heightPx);
+}
+
+inline QPushButton* createEmojiPickerButton(QPlainTextEdit* targetInput, QWidget* parent,
+                                            int heightPx = 34) {
+    QPointer<QPlainTextEdit> safeInput(targetInput);
+    return createEmojiPickerButtonCallback(
+        [safeInput](const QString& em) {
+            if (safeInput && safeInput->isEnabled()) {
+                safeInput->insertPlainText(em);
+                safeInput->setFocus();
+            }
+        },
+        parent, heightPx);
 }
 
 }  // namespace travel::ui

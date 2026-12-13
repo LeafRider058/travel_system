@@ -35,6 +35,7 @@ public:
     void showSettingsPage();
     // 直达旅友广场与互通页（--page=8）
     void showCommunityPage();
+    void showCommunityMessagesPage();
     // 直达管理员专属控制中心（仅管理员可用，--page=7）
     void showAdminPage();
     // 当前身份中枢（由成员 B 创建）：供需要读取「谁登录了」的外部入口使用
