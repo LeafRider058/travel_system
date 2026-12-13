@@ -185,6 +185,8 @@ if(TS_BUILD_GUI)
             src/ui/map_landuse_extractor.h
             src/ui/diary_main_window.cpp
             include/ui/diary_main_window.h
+            src/ui/diary_art_widgets.cpp
+            src/ui/diary_art_widgets.h
             src/ui/member_b_main_window.cpp
             src/ui/member_b_main_window.h
             src/ui/user_session.cpp

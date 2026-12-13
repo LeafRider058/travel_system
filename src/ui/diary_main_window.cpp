@@ -38,8 +38,9 @@
 #include "aigc/llm_client.h"
 #include "app_theme.h"
 #include "core/compression.h"
+#include "diary_art_widgets.h"
 #include "emoji_picker.h"
-#include <QScrollBar>  // 点赞后恢复滚动位置（detailBrowser_->verticalScrollBar()）
+#include <QScrollBar>  // 点赞与刷新后保持阅读滚动位置
 #include "motion.h"
 #include "services/user_service.h"
 #include "user_session.h"
@@ -113,37 +114,6 @@ QPixmap makeCircularAvatarPixmap(const QString& authorName, const QString& custo
     return out;
 }
 
-QString makeAvatarDataUri(const QString& authorName, const QString& customPath, int sizePx) {
-    static QHash<QString, QString> cache;
-    const qint64 mtime = (!customPath.isEmpty() && QFileInfo::exists(customPath))
-                             ? QFileInfo(customPath).lastModified().toMSecsSinceEpoch()
-                             : 0;
-    const QString key = QStringLiteral("%1|%2|%3|%4").arg(authorName, customPath).arg(mtime).arg(sizePx);
-    auto it = cache.constFind(key);
-    if (it != cache.constEnd()) return it.value();
-
-    const QPixmap pix = makeCircularAvatarPixmap(authorName, customPath, sizePx);
-    QByteArray bytes;
-    QBuffer buf(&bytes);
-    buf.open(QIODevice::WriteOnly);
-    pix.save(&buf, "PNG");
-    const QString uri = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
-    if (cache.size() > 512) cache.clear();
-    cache.insert(key, uri);
-    return uri;
-}
-
-QString commentPill(const QString& href, const QString& label, bool active,
-                    const char* activeBg, const char* activeFg) {
-    const char* bg = active ? activeBg : "#f1f5f9";
-    const char* fg = active ? activeFg : "#475569";
-    return QStringLiteral(
-               "<a href='%1' style='text-decoration:none;'>"
-               "<span style='background:%2;color:%3;padding:2px 9px;border-radius:9px;"
-               "font-size:12px;font-weight:600;'>%4</span></a>")
-        .arg(href, QString::fromLatin1(bg), QString::fromLatin1(fg), label);
-}
-
 }  // namespace
 
 QString DiaryMainWindow::currentVoterName() const {
@@ -156,145 +126,275 @@ QString DiaryMainWindow::currentVoterName() const {
     return QString();
 }
 
-QString DiaryMainWindow::buildCommentsHtml(const DiaryEntry& entry) const {
-    if (entry.comments.empty()) return QString();
+QWidget* DiaryMainWindow::buildCommentsSection(const DiaryEntry& entry) {
+    commentButtons_.clear();
+
+    auto* section = new QWidget();
+    section->setStyleSheet(QStringLiteral("background:transparent;"));
+    auto* root = new QVBoxLayout(section);
+    root->setContentsMargins(0, 6, 0, 4);
+    root->setSpacing(10);
+
+    const auto threads = buildCommentThreads(entry.comments);
+    const int topCount = static_cast<int>(threads.size());
+    const int replyCount = static_cast<int>(entry.comments.size()) - topCount;
+    const DiaryMoodPalette mood = diaryMoodFor(entry);
+
+    // 评论区艺术标题栏
+    auto* headerRow = new QHBoxLayout();
+    headerRow->setSpacing(8);
+
+    auto* hdrIcon = new QLabel(section);
+    hdrIcon->setPixmap(makeVectorCommentPixmap(16, mood.accent));
+    hdrIcon->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
+    headerRow->addWidget(hdrIcon);
+
+    auto* hdrTitle = new QLabel(QStringLiteral("真实游客评价与避坑手记"), section);
+    ThemeManager::instance().setSheet(
+        hdrTitle, QStringLiteral("QLabel { font-size:15px; font-weight:800; color:#0f172a; }"));
+    headerRow->addWidget(hdrTitle);
+
+    auto* cntPill = new QLabel(QStringLiteral("%1 条主评 · %2 条回复").arg(topCount).arg(replyCount), section);
+    ThemeManager::instance().setSheet(
+        cntPill,
+        QStringLiteral("QLabel { background:#f1f5f9; color:#475569; padding:2px 10px;"
+                       "border-radius:10px; font-size:11.5px; font-weight:700; }"));
+    headerRow->addWidget(cntPill);
+    headerRow->addStretch(1);
+
+    auto* hintLbl = new QLabel(QStringLiteral("轻点赞同 / 点踩 / 回复参与互动"), section);
+    ThemeManager::instance().setSheet(
+        hintLbl, QStringLiteral("QLabel { font-size:11.5px; color:#94a3b8; }"));
+    headerRow->addWidget(hintLbl);
+    root->addLayout(headerRow);
+
+    if (entry.comments.empty()) {
+        auto* emptyCard = new QFrame(section);
+        ThemeManager::instance().setSheet(
+            emptyCard,
+            QStringLiteral("QFrame { background:#f8fafc; border:1px dashed #cbd5e1; border-radius:13px; }"));
+        auto* elay = new QVBoxLayout(emptyCard);
+        elay->setContentsMargins(18, 22, 18, 22);
+        auto* etxt = new QLabel(QStringLiteral("暂无游客点评，成为第一位写下真实感受的旅友吧 ✦"), emptyCard);
+        etxt->setAlignment(Qt::AlignCenter);
+        ThemeManager::instance().setSheet(
+            etxt, QStringLiteral("QLabel { color:#64748b; font-size:13px; background:transparent; }"));
+        elay->addWidget(etxt);
+        root->addWidget(emptyCard);
+        return section;
+    }
 
     const QString voter = currentVoterName();
     const std::string voterStd = voter.toStdString();
-    const auto threads = buildCommentThreads(entry.comments);
-    const int topCount = static_cast<int>(threads.size());
 
-    QString html = QString(
-                       "<p style='margin-top:18px;margin-bottom:4px;font-size:14px;font-weight:bold;"
-                       "color:#0f172a;'>💬 真实游客评价与避坑点评（%1 条主评 · %2 条回复）</p>"
-                       "<p style='margin-top:0;margin-bottom:10px;font-size:11.5px;color:#64748b;'>"
-                       "点 👍 / 👎 表态，点「回复」可以追问细节</p>")
-                       .arg(topCount)
-                       .arg(static_cast<int>(entry.comments.size()) - topCount);
-
-    auto renderComment = [&](const DiaryComment& c, bool isReply) {
+    auto buildCard = [&](const DiaryComment& c, bool isReply) -> QFrame* {
         const QString authorQt = QString::fromStdString(c.author);
         const QString customAvatar =
             (session_ != nullptr && c.authorUid > 0) ? session_->avatarPathFor(c.authorUid) : QString();
-        const int avSize = isReply ? 18 : 22;
-        const QString avImg = QStringLiteral(
-                                  "<img src='%1' width='%2' height='%2' style='vertical-align:middle;'/>&nbsp;")
-                                  .arg(makeAvatarDataUri(authorQt, customAvatar, avSize))
-                                  .arg(avSize);
-        const QString ipBadge = formatIpBadge(c.ipLocation).toHtmlEscaped();
-
+        const int avSize = isReply ? 22 : 28;
+        const QString ipBadge = formatIpBadge(c.ipLocation);
         const QString contentQt = QString::fromStdString(c.content);
         const bool isHidden = (contentQt == QStringLiteral("[该评论因违规已被管理员屏蔽]"));
+
+        auto* card = new QFrame(section);
         if (isHidden) {
-            return QString(
-                       "<table width='100%%' cellspacing='0' cellpadding='%1' bgcolor='#fef2f2'"
-                       " style='border:1px dashed #fca5a5;margin-bottom:7px;'>"
-                       "<tr><td>"
-                       "%2<span style='font-weight:bold;color:#64748b;'>%3</span> "
-                       "<span style='font-size:11px;color:#94a3b8;'>· %4 · %5</span><br/>"
-                       "<span style='font-size:12.5px;color:#b91c1c;font-style:italic;'>"
-                       "🚫 该评论因违规已被管理员屏蔽</span>"
-                       "</td></tr></table>")
-                .arg(isReply ? "7" : "9")
-                .arg(avImg)
-                .arg(authorQt.toHtmlEscaped())
-                .arg(QString::fromStdString(c.date).toHtmlEscaped())
-                .arg(ipBadge);
+            ThemeManager::instance().setSheet(
+                card,
+                QStringLiteral("QFrame { background:#fef2f2; border:1px dashed #fca5a5; border-radius:12px; }"));
+        } else if (isReply) {
+            ThemeManager::instance().setSheet(
+                card,
+                QStringLiteral("QFrame { background:#f8fafc; border:1px solid #e6ebf2; border-radius:12px; }"));
+        } else {
+            ThemeManager::instance().setSheet(
+                card,
+                QStringLiteral("QFrame { background:#ffffff; border:1px solid #e6ebf2; border-radius:13px; }"));
         }
 
+        auto* lay = new QVBoxLayout(card);
+        lay->setContentsMargins(isReply ? 13 : 16, isReply ? 10 : 13, isReply ? 13 : 16, isReply ? 10 : 12);
+        lay->setSpacing(8);
+
+        // 评论顶行：头像 + 作者 + 星级徽章 + 来源/日期/IP
+        auto* topRow = new QHBoxLayout();
+        topRow->setSpacing(8);
+
+        auto* avLbl = new QLabel(card);
+        avLbl->setFixedSize(avSize, avSize);
+        avLbl->setPixmap(makeCircularAvatarPixmap(authorQt, customAvatar, avSize));
+        avLbl->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
+        topRow->addWidget(avLbl);
+
+        auto* authorLbl = new QLabel(authorQt, card);
+        ThemeManager::instance().setSheet(
+            authorLbl,
+            QStringLiteral("QLabel { font-size:%1px; font-weight:800; color:#1e293b; background:transparent; }")
+                .arg(isReply ? 12.5 : 13.0));
+        topRow->addWidget(authorLbl);
+
+        if (!isReply && !isHidden && c.rating > 0.05) {
+            auto* starChip = new QFrame(card);
+            ThemeManager::instance().setSheet(
+                starChip,
+                QStringLiteral("QFrame { background:#fffbeb; border:1px solid #fde68a; border-radius:9px; }"));
+            auto* slay = new QHBoxLayout(starChip);
+            slay->setContentsMargins(6, 1, 7, 1);
+            slay->setSpacing(3);
+            auto* sic = new QLabel(starChip);
+            sic->setPixmap(makeVectorStarPixmap(11, QColor(0xd9, 0x77, 0x06)));
+            sic->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
+            slay->addWidget(sic);
+            auto* stx = new QLabel(QString::number(c.rating, 'f', 1), starChip);
+            ThemeManager::instance().setSheet(
+                stx,
+                QStringLiteral("QLabel { color:#b45309; font-size:11px; font-weight:800; background:transparent; }"));
+            slay->addWidget(stx);
+            topRow->addWidget(starChip);
+        }
+
+        const QString metaTxt = QStringLiteral("%1 · %2 · %3")
+                                    .arg(QString::fromStdString(c.source), QString::fromStdString(c.date), ipBadge);
+        auto* metaLbl = new ElidedLabel(metaTxt, card);
+        ThemeManager::instance().setSheet(
+            metaLbl, QStringLiteral("QLabel { font-size:11px; color:#94a3b8; background:transparent; }"));
+        topRow->addWidget(metaLbl, 1);
+        lay->addLayout(topRow);
+
+        // 评论正文
+        if (isHidden) {
+            auto* hiddenLbl = new QLabel(QStringLiteral("该评论因违规已被管理员屏蔽"), card);
+            ThemeManager::instance().setSheet(
+                hiddenLbl,
+                QStringLiteral("QLabel { font-size:12.5px; color:#b91c1c; font-style:italic; background:transparent; }"));
+            lay->addWidget(hiddenLbl);
+            return card;
+        }
+
+        auto* bodyLbl = new QLabel(contentQt, card);
+        bodyLbl->setWordWrap(true);
+        bodyLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        ThemeManager::instance().setSheet(
+            bodyLbl,
+            QStringLiteral("QLabel { font-size:%1px; color:#334155; background:transparent; }")
+                .arg(isReply ? 12.5 : 13.0));
+        lay->addWidget(bodyLbl);
+
+        // 精绘矢量互动操作栏：点赞 / 点踩 / 回复
         const int mine = commentReactionOf(c, voterStd);
-        const QString ratingHtml = isReply
-                                       ? QString()
-                                       : QStringLiteral(
-                                             "<span style='color:#d97706;font-weight:bold;'>★ %1</span> ")
-                                             .arg(QString::number(c.rating, 'f', 1));
-        QString block = QString(
-                            "<table width='100%%' cellspacing='0' cellpadding='%1' bgcolor='%2'"
-                            " style='border:1px solid #e2e8f0;margin-bottom:7px;'>"
-                            "<tr><td>"
-                            "%10<span style='font-weight:bold;color:#1e3a8a;'>%3</span> %4"
-                            "<span style='font-size:11px;color:#64748b;'>· %5 · %6 · %11</span><br/>"
-                            "<span style='font-size:%7px;color:#334155;line-height:1.6;'>%8</span><br/>"
-                            "%9")
-                            .arg(isReply ? "7" : "9")
-                            .arg(isReply ? "#f8fafc" : "#ffffff")
-                            .arg(authorQt.toHtmlEscaped())
-                            .arg(ratingHtml)
-                            .arg(QString::fromStdString(c.source).toHtmlEscaped())
-                            .arg(QString::fromStdString(c.date).toHtmlEscaped())
-                            .arg(isReply ? "12.5" : "13")
-                            .arg(QString::fromStdString(c.content).toHtmlEscaped())
-                            .arg(QStringLiteral("<span style='font-size:0;'> </span>"))
-                            .arg(avImg)
-                            .arg(ipBadge);
+        auto* actRow = new QHBoxLayout();
+        actRow->setContentsMargins(0, 2, 0, 0);
+        actRow->setSpacing(8);
 
-        // 操作行：赞 / 踩 / 回复（href 由 comment_action.h 生成，别在这里手写格式）
-        QString actions = commentPill(commentHref(CommentAction::Like, c.id),
-                                      QStringLiteral("👍 %1").arg(c.likes), mine == 1,
-                                      "#dbeafe", "#1d4ed8");
-        actions += QStringLiteral("&nbsp;");
-        actions += commentPill(commentHref(CommentAction::Dislike, c.id),
-                               QStringLiteral("👎 %1").arg(c.dislikes), mine == -1,
-                               "#fee2e2", "#b91c1c");
-        actions += QStringLiteral("&nbsp;");
-        // 回复回复时，挂到同一个主评下面（只做一层楼，不再无限缩进），
-        // 由 setReplyTarget 把目标改回主评 id 并带上 @被回复人。
-        actions += commentPill(commentHref(CommentAction::Reply, c.id),
-                               QStringLiteral("回复"), false, "#e0f2fe", "#0369a1");
+        auto* likeBtn = new ReactionPillButton(ReactionPillButton::Kind::Like, card);
+        likeBtn->setCount(c.likes);
+        likeBtn->setActive(mine == 1, false);
+        likeBtn->setToolTip(QStringLiteral("赞同这条真实评价"));
 
-        block += QStringLiteral("<table cellspacing='0' cellpadding='0'><tr><td>%1</td></tr></table>")
-                     .arg(actions);
-        block += QStringLiteral("</td></tr></table>");
-        return block;
+        auto* dislikeBtn = new ReactionPillButton(ReactionPillButton::Kind::Dislike, card);
+        dislikeBtn->setCount(c.dislikes);
+        dislikeBtn->setActive(mine == -1, false);
+        dislikeBtn->setToolTip(QStringLiteral("踩一下（反馈不实用或有误）"));
+
+        auto* replyBtn = new ReactionPillButton(ReactionPillButton::Kind::Reply, card);
+        replyBtn->setActive(activeReplyBtnId_ == c.id, false);
+        replyBtn->setToolTip(QStringLiteral("追问或回复 @%1").arg(authorQt));
+
+        const int cid = c.id;
+        connect(likeBtn, &QAbstractButton::clicked, this, [this, cid]() {
+            onCommentAnchorClicked(QUrl(commentHref(CommentAction::Like, cid)));
+        });
+        connect(dislikeBtn, &QAbstractButton::clicked, this, [this, cid]() {
+            onCommentAnchorClicked(QUrl(commentHref(CommentAction::Dislike, cid)));
+        });
+        connect(replyBtn, &QAbstractButton::clicked, this, [this, cid]() {
+            onCommentAnchorClicked(QUrl(commentHref(CommentAction::Reply, cid)));
+        });
+
+        commentButtons_.insert(cid, CommentActionWidgets{likeBtn, dislikeBtn, replyBtn});
+
+        actRow->addWidget(likeBtn);
+        actRow->addWidget(dislikeBtn);
+        actRow->addWidget(replyBtn);
+        actRow->addStretch(1);
+        lay->addLayout(actRow);
+
+        return card;
     };
 
     for (const auto& t : threads) {
-        html += renderComment(t.root, false);
+        root->addWidget(buildCard(t.root, false));
         if (t.replies.empty()) continue;
-        // 楼中楼：左侧留一道竖线，视觉上挂在主评下面，不用再缩进太多
-        QString replies;
+
+        // 楼中楼回复串：左侧柔和纵线引导
+        auto* threadWrap = new QWidget(section);
+        threadWrap->setStyleSheet(QStringLiteral("background:transparent;"));
+        auto* twLay = new QHBoxLayout(threadWrap);
+        twLay->setContentsMargins(20, 0, 0, 2);
+        twLay->setSpacing(10);
+
+        auto* rail = new QFrame(threadWrap);
+        rail->setFixedWidth(2);
+        ThemeManager::instance().setSheet(
+            rail, QStringLiteral("QFrame { background:#cbd5e1; border-radius:1px; border:none; }"));
+        twLay->addWidget(rail);
+
+        auto* repCol = new QVBoxLayout();
+        repCol->setContentsMargins(0, 0, 0, 0);
+        repCol->setSpacing(7);
         for (const auto& r : t.replies) {
-            replies += renderComment(r, true);
+            repCol->addWidget(buildCard(r, true));
         }
-        html += QStringLiteral(
-                    "<table width='100%' cellspacing='0' cellpadding='0'><tr>"
-                    "<td width='26'></td>"
-                    "<td style='border-left:2px solid #cbd5e1;padding-left:8px;'>%1</td>"
-                    "</tr></table>")
-                    .arg(replies);
+        twLay->addLayout(repCol, 1);
+        root->addWidget(threadWrap);
     }
-    return html;
+
+    return section;
+}
+
+void DiaryMainWindow::updateReplyButtonHighlights() {
+    for (auto it = commentButtons_.begin(); it != commentButtons_.end(); ++it) {
+        if (it.value().replyBtn != nullptr) {
+            it.value().replyBtn->setActive(it.key() == activeReplyBtnId_, false);
+        }
+    }
 }
 
 void DiaryMainWindow::refreshDetailKeepingScroll() {
     if (selectedDiaryId_ < 0) return;
     const DiaryEntry* latest = diaryService_.getById(selectedDiaryId_);
     if (latest == nullptr) return;
-    if (detailBrowser_ == nullptr) {
-        showDiaryDetail(*latest);
+    if (detailScrollArea_ == nullptr || detailScrollArea_->verticalScrollBar() == nullptr) {
+        showDiaryDetail(*latest, false);
         return;
     }
-    // setHtml 会把文档重置到顶部；点赞后视线被拽回开头是不能接受的，
-    // 所以记住滚动值，等文档重新排版完再恢复。
-    const int scroll = detailBrowser_->verticalScrollBar()->value();
-    showDiaryDetail(*latest);
+    const int scroll = detailScrollArea_->verticalScrollBar()->value();
+    showDiaryDetail(*latest, false);
     QTimer::singleShot(0, this, [this, scroll]() {
-        if (detailBrowser_ != nullptr) detailBrowser_->verticalScrollBar()->setValue(scroll);
+        if (detailScrollArea_ != nullptr && detailScrollArea_->verticalScrollBar() != nullptr) {
+            detailScrollArea_->verticalScrollBar()->setValue(scroll);
+        }
     });
 }
 
 void DiaryMainWindow::setReplyTarget(int commentId, const QString& authorName) {
     replyTargetId_ = commentId;
     replyTargetAuthor_ = authorName;
+    if (commentId == 0) {
+        activeReplyBtnId_ = 0;
+    }
+    updateReplyButtonHighlights();
     updateReplyBar();
 }
 
 void DiaryMainWindow::updateReplyBar() {
     if (replyBar_ == nullptr || replyLabel_ == nullptr) return;
     const bool replying = replyTargetId_ != 0;
-    replyBar_->setVisible(replying);
+    motion::setExpanded(replyBar_, replying);
+    if (starRatingBar_ != nullptr) {
+        starRatingBar_->setVisible(!replying);
+    }
     if (replying) {
-        replyLabel_->setText(QStringLiteral("正在回复 @%1").arg(replyTargetAuthor_));
+        replyLabel_->setText(QStringLiteral("✦ 正在回复 @%1").arg(replyTargetAuthor_));
         if (commentInput_ != nullptr) {
             commentInput_->setPlaceholderText(
                 QStringLiteral("回复 @%1：补充你的追问或实测反馈…").arg(replyTargetAuthor_));
@@ -302,7 +402,7 @@ void DiaryMainWindow::updateReplyBar() {
         }
     } else if (commentInput_ != nullptr) {
         commentInput_->setPlaceholderText(
-            QStringLiteral("写下你的真实游览评价或避坑建议（可选）..."));
+            QStringLiteral("写下你的真实游览评价或避坑建议（支持表情）..."));
     }
 }
 
@@ -344,6 +444,11 @@ void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
                 }
             }
         }
+        activeReplyBtnId_ = commentId;
+        if (auto it = commentButtons_.find(commentId);
+            it != commentButtons_.end() && it.value().replyBtn != nullptr) {
+            it.value().replyBtn->triggerBurst();
+        }
         setReplyTarget(rootId, who);
         return;
     }
@@ -352,12 +457,13 @@ void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
 
     const QString voter = currentVoterName();
     if (voter.isEmpty()) {
-        QMessageBox::information(this, "需要身份", "请先在顶部选择或登录一个账号再点赞。");
+        motion::showToast(this, QStringLiteral("请先在顶部选择或登录账号后再表态"), motion::ToastTone::Info);
         return;
     }
+    int finalLikes = target->likes;
+    int finalDislikes = target->dislikes;
+    int finalMine = 0;
     if (remoteReady_) {
-        // 服务器模式下投票是共享数据，必须落到服务端；
-        // 先确保会话有效，失败就提示，绝不本地改完假装成功。
         QString name = voter;
         if (!ensureServerSession(&name)) {
             QMessageBox::information(this, "需要登录", "点赞需要先登录服务器账号。");
@@ -369,10 +475,12 @@ void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
         if (store == nullptr ||
             !store->reactComment(selectedDiaryId_, commentId, kind, &likes, &dislikes, &mine,
                                  &err)) {
-            QMessageBox::warning(this, "点赞失败", err.isEmpty() ? "服务器未响应" : err);
+            QMessageBox::warning(this, "操作失败", err.isEmpty() ? "服务器未响应" : err);
             return;
         }
-        // 把服务端权威计数写回本地对象，界面直接照着渲染
+        finalLikes = likes;
+        finalDislikes = dislikes;
+        finalMine = mine;
         if (DiaryEntry* mutableEntry = const_cast<DiaryEntry*>(diaryService_.getById(selectedDiaryId_))) {
             for (auto& c : mutableEntry->comments) {
                 if (c.id != commentId) continue;
@@ -390,8 +498,32 @@ void DiaryMainWindow::onCommentAnchorClicked(const QUrl& url) {
             return;
         }
         saveRepository();
+        if (const DiaryEntry* latest = diaryService_.getById(selectedDiaryId_)) {
+            for (const auto& c : latest->comments) {
+                if (c.id != commentId) continue;
+                finalLikes = c.likes;
+                finalDislikes = c.dislikes;
+                finalMine = commentReactionOf(c, voter.toStdString());
+                break;
+            }
+        }
     }
-    refreshDetailKeepingScroll();
+
+    // 原地更新赞/踩胶囊按钮并播放粒子/波纹交互动效（不重排文档、零闪烁、不跳滚动条）
+    if (auto it = commentButtons_.find(commentId); it != commentButtons_.end()) {
+        if (it.value().likeBtn != nullptr) {
+            it.value().likeBtn->setCount(finalLikes);
+            it.value().likeBtn->setActive(finalMine == 1, kind == 1);
+            if (kind == 1 && finalMine != 1) it.value().likeBtn->triggerBurst();
+        }
+        if (it.value().dislikeBtn != nullptr) {
+            it.value().dislikeBtn->setCount(finalDislikes);
+            it.value().dislikeBtn->setActive(finalMine == -1, kind == -1);
+            if (kind == -1 && finalMine != -1) it.value().dislikeBtn->triggerBurst();
+        }
+    } else {
+        refreshDetailKeepingScroll();
+    }
 }
 
 namespace {
@@ -409,23 +541,21 @@ std::vector<std::string> splitTags(const QString& raw) {
     return tags;
 }
 
-QString makeCleanExcerpt(const std::string& content, int maxChars = 48) {
-    QString s = QString::fromStdString(content);
-    s.remove(QStringLiteral("**"));
-    s.replace('\n', ' ');
-    s = s.simplified();
-    if (s.size() > maxChars) {
-        return s.left(maxChars) + QStringLiteral("…");
-    }
-    return s;
-}
-
 QString formatArticleBodyHtml(const std::string& rawContent) {
-    QString html = QString::fromStdString(rawContent).toHtmlEscaped();
+    QString raw = QString::fromStdString(rawContent);
+    raw.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     static const QRegularExpression kBoldRe(QStringLiteral("\\*\\*(.+?)\\*\\*"));
-    html.replace(kBoldRe, QStringLiteral("<b style='color:#0f172a;'>\\1</b>"));
-    html.replace(QStringLiteral("\n"), QStringLiteral("<br/>"));
-    return html;
+    const QStringList paras = raw.split(QRegularExpression(QStringLiteral("\n{2,}")), Qt::SkipEmptyParts);
+    QStringList out;
+    out.reserve(paras.size());
+    for (int i = 0; i < paras.size(); ++i) {
+        QString p = paras[i].trimmed().toHtmlEscaped();
+        p.replace(kBoldRe, QStringLiteral("<b style='color:#0f172a;'>\\1</b>"));
+        p.replace(QStringLiteral("\n"), QStringLiteral("<br/>"));
+        const int mb = (i + 1 < paras.size()) ? 7 : 0;
+        out.append(QStringLiteral("<p style='margin:0 0 %1px 0; line-height:1.68;'>%2</p>").arg(mb).arg(p));
+    }
+    return out.join(QString());
 }
 
 bool matchesDiaryCategory(const DiaryEntry& e, const QString& cat) {
@@ -465,115 +595,6 @@ bool matchesDiaryCategory(const DiaryEntry& e, const QString& cat) {
         return hasAny({"北京邮电大学", "清华大学", "北京大学", "武汉大学", "厦门大学", "复旦", "校园", "高校"});
     }
     return true;
-}
-
-QFrame* buildDiaryFeedCard(const DiaryEntry& e, bool selected, const QString& customAvatar = QString()) {
-    auto* card = new QFrame();
-    card->setObjectName(QStringLiteral("DiaryCard"));
-    card->setProperty("selected", selected);
-    card->setCursor(Qt::PointingHandCursor);
-    card->setStyleSheet(QStringLiteral(R"(
-        QFrame#DiaryCard {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 11px;
-        }
-        QFrame#DiaryCard:hover {
-            background: #f8fbff;
-            border: 1px solid #93c5fd;
-        }
-        QFrame#DiaryCard[selected="true"] {
-            background: #eff6ff;
-            border: 1.5px solid #2563eb;
-            border-left: 4px solid #2563eb;
-        }
-    )"));
-
-    auto* vbox = new QVBoxLayout(card);
-    vbox->setContentsMargins(13, 10, 13, 10);
-    vbox->setSpacing(6);
-
-    // Row 1: 目的地徽章 + 评分 & 热度
-    auto* topRow = new QHBoxLayout();
-    topRow->setSpacing(6);
-
-    auto* destBadge = new QLabel(QStringLiteral("📍 ") + QString::fromStdString(e.destination), card);
-    destBadge->setStyleSheet(QStringLiteral(
-        "background:#dbeafe; color:#1d4ed8; padding:2px 8px; border-radius:8px;"
-        "font-size:11px; font-weight:700; border:none;"));
-    topRow->addWidget(destBadge);
-
-    if (!e.tags.empty()) {
-        auto* tagLbl = new QLabel(QStringLiteral("#") + QString::fromStdString(e.tags.front()), card);
-        tagLbl->setStyleSheet(QStringLiteral(
-            "background:#f1f5f9; color:#475569; padding:2px 7px; border-radius:8px;"
-            "font-size:10.5px; font-weight:600; border:none;"));
-        topRow->addWidget(tagLbl);
-    }
-
-    topRow->addStretch(1);
-
-    auto* ratingLbl = new QLabel(QStringLiteral("★ %1").arg(e.averageRating(), 0, 'f', 2), card);
-    ratingLbl->setStyleSheet(QStringLiteral(
-        "color:#d97706; font-size:12px; font-weight:800; background:transparent; border:none;"));
-    topRow->addWidget(ratingLbl);
-
-    auto* viewsLbl = new QLabel(QStringLiteral("🔥 %1").arg(e.views), card);
-    viewsLbl->setObjectName(QStringLiteral("CardViewsLbl"));
-    viewsLbl->setStyleSheet(QStringLiteral(
-        "color:#64748b; font-size:11.5px; font-weight:600; background:transparent; border:none;"));
-    topRow->addWidget(viewsLbl);
-    vbox->addLayout(topRow);
-
-    // Row 2: 完整标题（自动换行，充足行高绝不裁切）
-    const QString titleStr = QString::fromStdString(e.title);
-    auto* titleLbl = new QLabel(titleStr, card);
-    titleLbl->setWordWrap(true);
-    titleLbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-    titleLbl->setStyleSheet(QStringLiteral(
-        "color:#0f172a; font-size:13.5px; font-weight:800; background:transparent; border:none;"));
-    vbox->addWidget(titleLbl);
-
-    // Row 3: 单行清爽摘要（精选字数绝不右截断）
-    auto* excerptLbl = new QLabel(makeCleanExcerpt(e.content, 30), card);
-    excerptLbl->setStyleSheet(QStringLiteral(
-        "color:#64748b; font-size:11.5px; background:transparent; border:none;"));
-    vbox->addWidget(excerptLbl);
-
-    // Row 4: 作者头像 + 作者名 + IP属地 + 实评数 + 无损压缩徽标
-    auto* metaRow = new QHBoxLayout();
-    metaRow->setSpacing(6);
-    const QString authorQt = QString::fromStdString(e.authorName);
-    auto* avatarLbl = new QLabel(card);
-    avatarLbl->setFixedSize(20, 20);
-    avatarLbl->setPixmap(makeCircularAvatarPixmap(authorQt, customAvatar, 20));
-    avatarLbl->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
-    metaRow->addWidget(avatarLbl);
-
-    auto* authorLbl = new QLabel(QStringLiteral("%1  ·  %2  ·  💬 %3")
-                                     .arg(authorQt, formatIpBadge(e.ipLocation))
-                                     .arg(e.comments.size()),
-                                 card);
-    authorLbl->setStyleSheet(QStringLiteral(
-        "color:#64748b; font-size:11px; font-weight:600; background:transparent; border:none;"));
-    metaRow->addWidget(authorLbl);
-    metaRow->addStretch(1);
-
-    const double ratio = e.compressionRatio();
-    const QString compTxt = (ratio < 0.99)
-                                ? QStringLiteral("%1 · 省%2%")
-                                      .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)))
-                                      .arg(static_cast<int>((1.0 - ratio) * 100.0 + 0.5))
-                                : QStringLiteral("%1 无损")
-                                      .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)));
-    auto* compLbl = new QLabel(compTxt, card);
-    compLbl->setStyleSheet(QStringLiteral(
-        "color:#6d28d9; background:#f5f3ff; padding:1px 8px; border-radius:7px;"
-        "font-size:10.5px; font-weight:600; border:none;"));
-    metaRow->addWidget(compLbl);
-    vbox->addLayout(metaRow);
-
-    return card;
 }
 
 }  // namespace
@@ -796,8 +817,8 @@ void DiaryMainWindow::reloadDiaries() {
         remoteReady_ = true;
     }
     const int keepId = selectedDiaryId_;
-    const int keepScroll = (detailBrowser_ != nullptr && detailBrowser_->verticalScrollBar() != nullptr)
-                               ? detailBrowser_->verticalScrollBar()->value()
+    const int keepScroll = (detailScrollArea_ != nullptr && detailScrollArea_->verticalScrollBar() != nullptr)
+                               ? detailScrollArea_->verticalScrollBar()->value()
                                : 0;
     if (remoteReady_) {
         loadDiariesFromServer();
@@ -817,10 +838,9 @@ void DiaryMainWindow::reloadDiaries() {
                 const QSignalBlocker b(diaryFeedList_);
                 diaryFeedList_->setCurrentRow(i);
                 for (int r = 0; r < diaryFeedList_->count(); ++r) {
-                    if (QWidget* w = diaryFeedList_->itemWidget(diaryFeedList_->item(r))) {
-                        w->setProperty("selected", r == i);
-                        w->style()->unpolish(w);
-                        w->style()->polish(w);
+                    if (auto* card = qobject_cast<DiaryFeedCardWidget*>(
+                            diaryFeedList_->itemWidget(diaryFeedList_->item(r)))) {
+                        card->setSelected(r == i);
                     }
                 }
                 selectedDiaryId_ = keepId;
@@ -828,10 +848,10 @@ void DiaryMainWindow::reloadDiaries() {
             }
         }
         if (const DiaryEntry* latest = diaryService_.getById(keepId)) {
-            showDiaryDetail(*latest);
+            showDiaryDetail(*latest, false);
             QTimer::singleShot(0, this, [this, keepScroll]() {
-                if (detailBrowser_ != nullptr && detailBrowser_->verticalScrollBar() != nullptr) {
-                    detailBrowser_->verticalScrollBar()->setValue(keepScroll);
+                if (detailScrollArea_ != nullptr && detailScrollArea_->verticalScrollBar() != nullptr) {
+                    detailScrollArea_->verticalScrollBar()->setValue(keepScroll);
                 }
             });
         }
@@ -942,8 +962,10 @@ void DiaryMainWindow::setupUi() {
 
     // 顶部多用户状态栏（简洁紧凑）
     auto* topBar = new QHBoxLayout();
-    auto* titleLabel = new QLabel("真实游记社区 · 无损压缩 · AIGC 旅游微电影");
-    titleLabel->setStyleSheet("font-size: 17px; font-weight: 800; color: #0f172a;");
+    topBar->setSpacing(8);
+    auto* titleLabel = new QLabel("✦ 旅记画刊 · 真实游记与 AIGC 旅游微电影");
+    ThemeManager::instance().setSheet(
+        titleLabel, QStringLiteral("QLabel { font-size:17px; font-weight:800; color:#0f172a; }"));
     topBar->addWidget(titleLabel);
     topBar->addStretch();
 
@@ -1165,66 +1187,87 @@ QWidget* DiaryMainWindow::createCommunityTab() {
     auto* rightPanel = new QWidget();
     auto* rightLayout = new QVBoxLayout(rightPanel);
     rightLayout->setContentsMargins(6, 0, 0, 0);
-    rightLayout->setSpacing(8);
+    rightLayout->setSpacing(10);
 
-    detailBrowser_ = new QTextBrowser();
-    detailBrowser_->setPlaceholderText("点击左侧任意旅游攻略卡片查看完整路线、避坑建议与真实游客评价...");
-    detailBrowser_->setStyleSheet(QStringLiteral(
-        "QTextBrowser { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:6px; }"));
-    // 评论区里的 👍/👎/回复 是带 href 的锚点。默认点锚点会当成外链处理
-    // （要么弹浏览器，要么什么都不做），必须关掉 openLinks 自己接管。
-    detailBrowser_->setOpenLinks(false);
-    detailBrowser_->setOpenExternalLinks(false);
-    connect(detailBrowser_, &QTextBrowser::anchorClicked, this,
-            &DiaryMainWindow::onCommentAnchorClicked);
-    rightLayout->addWidget(detailBrowser_, 1);
-
-    // 回复模式提示条：平常完全隐藏，点「回复」才出现
-    replyBar_ = new QWidget();
-    auto* replyRow = new QHBoxLayout(replyBar_);
-    replyRow->setContentsMargins(10, 4, 10, 4);
-    replyRow->setSpacing(8);
-    replyLabel_ = new QLabel();
+    // 杂志式艺术阅读画布容器（圆角书页壳 + 平滑原生滚动区）
+    auto* detailShell = new QFrame();
+    detailShell->setObjectName(QStringLiteral("DiaryDetailShell"));
     ThemeManager::instance().setSheet(
-        replyLabel_, QStringLiteral("QLabel { color:#1d4ed8; font-size:12px; font-weight:600; }"));
+        detailShell,
+        QStringLiteral("QFrame#DiaryDetailShell { background:#ffffff; border:1px solid #e4e9f2;"
+                       "border-radius:16px; }"));
+    auto* shellLay = new QVBoxLayout(detailShell);
+    shellLay->setContentsMargins(2, 2, 2, 2);
+    shellLay->setSpacing(0);
+
+    detailScrollArea_ = new QScrollArea(detailShell);
+    detailScrollArea_->setWidgetResizable(true);
+    detailScrollArea_->setFrameShape(QFrame::NoFrame);
+    detailScrollArea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    detailScrollArea_->setStyleSheet(QStringLiteral(
+        "QScrollArea { background:transparent; border:none; }"
+        "QScrollArea > QWidget > QWidget { background:transparent; }"));
+    shellLay->addWidget(detailScrollArea_, 1);
+    rightLayout->addWidget(detailShell, 1);
+
+    // 底部一体化互动点评卡片（含平滑展开的回复条、五星评分互动条、发表与 AI 微电影按钮）
+    auto* composerCard = new QFrame();
+    composerCard->setObjectName(QStringLiteral("DiaryComposerCard"));
+    ThemeManager::instance().setSheet(
+        composerCard,
+        QStringLiteral("QFrame#DiaryComposerCard { background:#ffffff; border:1px solid #e4e9f2;"
+                       "border-radius:14px; }"));
+    auto* composerVBox = new QVBoxLayout(composerCard);
+    composerVBox->setContentsMargins(12, 9, 12, 9);
+    composerVBox->setSpacing(7);
+
+    // 回复模式提示条：平常完全隐藏，点「回复」平滑展开
+    replyBar_ = new QFrame(composerCard);
+    ThemeManager::instance().setSheet(
+        replyBar_,
+        QStringLiteral("QFrame { background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; }"));
+    auto* replyRow = new QHBoxLayout(replyBar_);
+    replyRow->setContentsMargins(10, 4, 8, 4);
+    replyRow->setSpacing(8);
+    replyLabel_ = new QLabel(replyBar_);
+    ThemeManager::instance().setSheet(
+        replyLabel_, QStringLiteral("QLabel { color:#0369a1; font-size:12px; font-weight:700; background:transparent; }"));
     replyRow->addWidget(replyLabel_);
     replyRow->addStretch(1);
-    replyCancelBtn_ = new QPushButton(QStringLiteral("取消回复"));
+    replyCancelBtn_ = new QPushButton(QStringLiteral("取消回复"), replyBar_);
     replyCancelBtn_->setCursor(Qt::PointingHandCursor);
-    // 走主题登记：这些 hex 会在深色模式下被换算，直接 setStyleSheet 不会
     ThemeManager::instance().setSheet(
         replyCancelBtn_,
-        QStringLiteral("QPushButton { background:#f1f5f9; color:#475569; border:1px solid #e2e8f0;"
-                       "border-radius:8px; padding:2px 10px; font-size:12px; }"
-                       "QPushButton:hover { background:#e2e8f0; }"));
+        QStringLiteral("QPushButton { background:#ffffff; color:#475569; border:1px solid #cbd5e1;"
+                       "border-radius:8px; padding:2px 10px; font-size:11.5px; font-weight:600; }"
+                       "QPushButton:hover { background:#e2e8f0; color:#0f172a; }"));
     connect(replyCancelBtn_, &QPushButton::clicked, this, &DiaryMainWindow::onCancelReply);
     replyRow->addWidget(replyCancelBtn_);
     replyBar_->setVisible(false);
-    rightLayout->addWidget(replyBar_);
+    composerVBox->addWidget(replyBar_);
 
     auto* rateBar = new QHBoxLayout();
-    rateBar->setSpacing(7);
-    commentInput_ = new QLineEdit();
+    rateBar->setSpacing(8);
+    commentInput_ = new QLineEdit(composerCard);
     commentInput_->setPlaceholderText("写下你的真实游览评价或避坑建议（支持表情）...");
     commentInput_->setMinimumHeight(34);
     auto* commentEmojiBtn = createEmojiPickerButton(commentInput_, this, 34);
     rateBar->addWidget(commentEmojiBtn);
     rateBar->addWidget(commentInput_, 1);
-    rateBar->addWidget(new QLabel("评分:"));
-    rateSpin_ = new QDoubleSpinBox();
-    rateSpin_->setRange(1.0, 5.0);
-    rateSpin_->setSingleStep(0.5);
-    rateSpin_->setValue(5.0);
-    rateSpin_->setMinimumHeight(34);
-    rateBar->addWidget(rateSpin_);
-    auto* rateBtn = new QPushButton("发表评价");
+
+    starRatingBar_ = new StarRatingBar(composerCard);
+    starRatingBar_->setRating(5.0);
+    starRatingBar_->setToolTip(QStringLiteral("滑动或点击星级（支持 0.5 分精确评分）"));
+    rateBar->addWidget(starRatingBar_);
+
+    auto* rateBtn = new QPushButton("发表评价", composerCard);
     rateBtn->setMinimumHeight(34);
     rateBtn->setCursor(Qt::PointingHandCursor);
     connect(rateBtn, &QPushButton::clicked, this, &DiaryMainWindow::onSubmitRating);
     connect(commentInput_, &QLineEdit::returnPressed, this, &DiaryMainWindow::onSubmitRating);
     rateBar->addWidget(rateBtn);
 
-    auto* toCinemaBtn = new QPushButton("🎬 拍成 AI 电影");
+    auto* toCinemaBtn = new QPushButton("🎬 拍成 AI 电影", composerCard);
     toCinemaBtn->setProperty("role", "purple");
     toCinemaBtn->setMinimumHeight(34);
     toCinemaBtn->setCursor(Qt::PointingHandCursor);
@@ -1240,11 +1283,13 @@ QWidget* DiaryMainWindow::createCommunityTab() {
         onGenerateAigc();
     });
     rateBar->addWidget(toCinemaBtn);
-    rightLayout->addLayout(rateBar);
+    composerVBox->addLayout(rateBar);
+    rightLayout->addWidget(composerCard);
 
     splitter->addWidget(rightPanel);
     splitter->setStretchFactor(0, 4);
-    splitter->setStretchFactor(1, 5);
+    splitter->setStretchFactor(1, 7);
+    splitter->setSizes({320, 860});
     layout->addWidget(splitter, 1);
 
     return page;
@@ -1253,34 +1298,59 @@ QWidget* DiaryMainWindow::createCommunityTab() {
 QWidget* DiaryMainWindow::createWriteTab() {
     auto* page = new QWidget();
     auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(10);
 
-    auto* formBox = new QGroupBox("撰写旅游日记（支持文字、图片、视频路径记录与无损压缩存储）");
-    auto* form = new QFormLayout(formBox);
+    auto* studioCard = new QFrame(page);
+    studioCard->setObjectName(QStringLiteral("WriteStudioCard"));
+    ThemeManager::instance().setSheet(
+        studioCard,
+        QStringLiteral("QFrame#WriteStudioCard { background:#ffffff; border:1px solid #e4e9f2;"
+                       "border-radius:16px; }"));
+    auto* cardVBox = new QVBoxLayout(studioCard);
+    cardVBox->setContentsMargins(20, 16, 20, 18);
+    cardVBox->setSpacing(12);
+
+    auto* studioTitle = new QLabel(QStringLiteral("✦ 游记创作手账 · 图文视频记录与无损压缩归档"), studioCard);
+    ThemeManager::instance().setSheet(
+        studioTitle, QStringLiteral("QLabel { font-size:15px; font-weight:800; color:#0f172a; background:transparent; }"));
+    cardVBox->addWidget(studioTitle);
+
+    auto* form = new QFormLayout();
+    form->setSpacing(9);
 
     writeTitleInput_ = new QLineEdit();
     writeTitleInput_->setPlaceholderText("例如：北邮沙河校区春日骑行日记");
+    writeTitleInput_->setMinimumHeight(34);
     form->addRow("日记标题:", writeTitleInput_);
 
     writeDestInput_ = new QLineEdit();
     writeDestInput_->setPlaceholderText("例如：北京邮电大学");
+    writeDestInput_->setMinimumHeight(34);
     form->addRow("旅游目的地:", writeDestInput_);
 
     writeTagsInput_ = new QLineEdit();
     writeTagsInput_->setPlaceholderText("多个标签用逗号分隔，例如：校园,骑行,摄影");
+    writeTagsInput_->setMinimumHeight(34);
     form->addRow("兴趣标签:", writeTagsInput_);
 
     compressAlgoCombo_ = new QComboBox();
     compressAlgoCombo_->addItems({"Huffman 无损压缩", "LZ77 滑动窗口无损压缩"});
+    compressAlgoCombo_->setMinimumHeight(34);
     form->addRow("持久化压缩算法:", compressAlgoCombo_);
 
     writeContentEdit_ = new QTextEdit();
     writeContentEdit_->setPlaceholderText("写下你的游览路线、风景感受、美食推荐...");
-    writeContentEdit_->setMinimumHeight(180);
+    writeContentEdit_->setMinimumHeight(190);
     form->addRow("日记正文:", writeContentEdit_);
 
     auto* mediaRow = new QHBoxLayout();
     auto* addImgBtn = new QPushButton("添加照片");
+    addImgBtn->setProperty("role", "secondary");
+    addImgBtn->setCursor(Qt::PointingHandCursor);
     auto* addVidBtn = new QPushButton("添加视频");
+    addVidBtn->setProperty("role", "secondary");
+    addVidBtn->setCursor(Qt::PointingHandCursor);
     connect(addImgBtn, &QPushButton::clicked, this, &DiaryMainWindow::onAddImage);
     connect(addVidBtn, &QPushButton::clicked, this, &DiaryMainWindow::onAddVideo);
     mediaRow->addWidget(addImgBtn);
@@ -1289,25 +1359,35 @@ QWidget* DiaryMainWindow::createWriteTab() {
     form->addRow("多媒体附件:", mediaRow);
 
     mediaList_ = new QListWidget();
-    mediaList_->setMaximumHeight(90);
+    mediaList_->setMaximumHeight(86);
     form->addRow("已添加媒体:", mediaList_);
-
-    layout->addWidget(formBox);
+    cardVBox->addLayout(form);
 
     auto* actionRow = new QHBoxLayout();
+    actionRow->setSpacing(10);
     auto* previewBtn = new QPushButton("对比 Huffman vs LZ77 压缩效果");
-    auto* publishBtn = new QPushButton("发布并无损压缩保存");
+    previewBtn->setProperty("role", "secondary");
+    previewBtn->setMinimumHeight(36);
+    previewBtn->setCursor(Qt::PointingHandCursor);
+    auto* publishBtn = new QPushButton("✦ 发布并无损压缩保存");
+    publishBtn->setMinimumHeight(36);
+    publishBtn->setCursor(Qt::PointingHandCursor);
     connect(previewBtn, &QPushButton::clicked, this, &DiaryMainWindow::onPreviewCompression);
     connect(publishBtn, &QPushButton::clicked, this, &DiaryMainWindow::onPublishDiary);
     actionRow->addWidget(previewBtn);
     actionRow->addWidget(publishBtn);
     actionRow->addStretch();
-    layout->addLayout(actionRow);
+    cardVBox->addLayout(actionRow);
 
     compressionPreviewLabel_ = new QLabel("提示：点击“对比压缩效果”可实时查看两种自研无损压缩算法的字节数、压缩率与无损校验结果。");
     compressionPreviewLabel_->setWordWrap(true);
-    compressionPreviewLabel_->setStyleSheet("background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; padding:10px; color:#0f172a;");
-    layout->addWidget(compressionPreviewLabel_);
+    ThemeManager::instance().setSheet(
+        compressionPreviewLabel_,
+        QStringLiteral("QLabel { background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px;"
+                       "padding:10px 12px; color:#334155; font-size:12.5px; }"));
+    cardVBox->addWidget(compressionPreviewLabel_);
+
+    layout->addWidget(studioCard);
     layout->addStretch();
 
     return page;
@@ -1597,14 +1677,22 @@ void DiaryMainWindow::updateCategoryPillStyles() {
     for (QPushButton* pill : categoryPills_) {
         const bool active = (pill->property("catKey").toString() == activeCategory_);
         if (active) {
-            pill->setStyleSheet(QStringLiteral(
-                "QPushButton#CategoryPill { background:#2563eb; color:#ffffff; border:none;"
-                "border-radius:14px; padding:0px 13px; font-size:12px; font-weight:700; }"));
+            ThemeManager::instance().setSheet(
+                pill,
+                QStringLiteral(
+                    "QPushButton#CategoryPill { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+                    "stop:0 #1d4ed8, stop:1 #2563eb); color:#ffffff; border:none;"
+                    "min-height:28px; max-height:28px; border-radius:14px;"
+                    "padding:0px 15px; font-size:12px; font-weight:700; }"));
         } else {
-            pill->setStyleSheet(QStringLiteral(
-                "QPushButton#CategoryPill { background:#ffffff; color:#334155; border:1px solid #cbd5e1;"
-                "border-radius:14px; padding:0px 13px; font-size:12px; font-weight:600; }"
-                "QPushButton#CategoryPill:hover { background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; }"));
+            ThemeManager::instance().setSheet(
+                pill,
+                QStringLiteral(
+                    "QPushButton#CategoryPill { background:#ffffff; color:#334155;"
+                    "border:1px solid #d8e0ec; min-height:28px; max-height:28px;"
+                    "border-radius:14px; padding:0px 14px; font-size:12px; font-weight:600; }"
+                    "QPushButton#CategoryPill:hover { background:#eff6ff; color:#1d4ed8;"
+                    "border:1px solid #93c5fd; }"));
         }
     }
 }
@@ -1619,8 +1707,10 @@ void DiaryMainWindow::populateDiaryFeed(const std::vector<DiaryEntry>& entries) 
         auto* item = new QListWidgetItem();
         const QString customAvatar =
             (session_ != nullptr && e.authorUid > 0) ? session_->avatarPathFor(e.authorUid) : QString();
-        QFrame* card = buildDiaryFeedCard(e, i == 0, customAvatar);
-        const int cardH = (QString::fromStdString(e.title).size() > 16) ? 136 : 114;
+        auto* card = new DiaryFeedCardWidget(e, i == 0,
+                                             makeCircularAvatarPixmap(QString::fromStdString(e.authorName),
+                                                                      customAvatar, 20));
+        const int cardH = (QString::fromStdString(e.title).size() > 16) ? 132 : 112;
         item->setSizeHint(QSize(0, cardH));
         diaryFeedList_->addItem(item);
         diaryFeedList_->setItemWidget(item, card);
@@ -1630,99 +1720,175 @@ void DiaryMainWindow::populateDiaryFeed(const std::vector<DiaryEntry>& entries) 
     if (!entries.empty()) {
         diaryFeedList_->setCurrentRow(0);
         selectedDiaryId_ = entries[0].id;
-        showDiaryDetail(entries[0]);
+        showDiaryDetail(entries[0], false);
     } else {
         selectedDiaryId_ = -1;
-        setDetailHtml(
-            QStringLiteral("<div style='padding:28px;color:#64748b;font-size:14px;text-align:center;'>"
-                           "未找到匹配的游记攻略，试试点击「重置」或切换上方分类标签。</div>"));
+        showEmptyDetail(QStringLiteral("未找到匹配的游记攻略，试试点击「重置」或切换上方分类标签。"));
     }
 }
 
-void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e) {
-    QString tagsHtml;
-    for (const auto& t : e.tags) {
-        tagsHtml += QString("<span style='background:#e0f2fe;color:#0369a1;padding:3px 9px;border-radius:10px;font-size:12px;font-weight:600;'>#%1</span>&nbsp;")
-                        .arg(QString::fromStdString(t).toHtmlEscaped());
-    }
-    QString mediaHtml;
-    if (!e.imagePaths.empty() || !e.videoPaths.empty()) {
-        mediaHtml = "<div style='background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-top:12px;'>"
-                    "<b style='color:#0f172a;'>多媒体附件</b><br/>";
-        for (const auto& img : e.imagePaths) {
-            mediaHtml += QString("<span style='color:#334155;'>📷 %1</span><br/>")
-                             .arg(QString::fromStdString(img).toHtmlEscaped());
-        }
-        for (const auto& vid : e.videoPaths) {
-            mediaHtml += QString("<span style='color:#334155;'>🎬 %1</span><br/>")
-                             .arg(QString::fromStdString(vid).toHtmlEscaped());
-        }
-        mediaHtml += "</div>";
-    }
+void DiaryMainWindow::showEmptyDetail(const QString& message) {
+    if (detailScrollArea_ == nullptr) return;
+    commentButtons_.clear();
+    auto* wrap = new QWidget();
+    wrap->setStyleSheet(QStringLiteral("background:transparent;"));
+    auto* lay = new QVBoxLayout(wrap);
+    lay->setContentsMargins(28, 48, 28, 48);
+    auto* lbl = new QLabel(message, wrap);
+    lbl->setAlignment(Qt::AlignCenter);
+    lbl->setWordWrap(true);
+    ThemeManager::instance().setSheet(
+        lbl, QStringLiteral("QLabel { color:#64748b; font-size:14px; background:transparent; }"));
+    lay->addWidget(lbl);
+    lay->addStretch(1);
+    detailContent_ = wrap;
+    detailScrollArea_->setWidget(wrap);
+}
 
-    const QString commentsHtml = buildCommentsHtml(e);
+void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e, bool animate) {
+    if (detailScrollArea_ == nullptr) return;
+    const DiaryMoodPalette mood = diaryMoodFor(e);
 
+    auto* container = new QWidget();
+    container->setStyleSheet(QStringLiteral("background:transparent;"));
+    auto* vbox = new QVBoxLayout(container);
+    vbox->setContentsMargins(16, 10, 16, 14);
+    vbox->setSpacing(8);
+
+    // 1. 主题色艺术杂志横幅
     const QString authorQt = QString::fromStdString(e.authorName);
     const QString customAvatar =
         (session_ != nullptr && e.authorUid > 0) ? session_->avatarPathFor(e.authorUid) : QString();
-    const QString authorAvatarImg = QStringLiteral(
-                                        "<img src='%1' width='22' height='22' style='vertical-align:middle;'/>&nbsp;")
-                                        .arg(makeAvatarDataUri(authorQt, customAvatar, 22));
     const QString ipBadge = formatIpBadge(e.ipLocation);
-
     const QString sourceBadge = e.sourceInfo.empty()
                                     ? QStringLiteral("本站游客原创分享")
                                     : QString::fromStdString(e.sourceInfo);
-    const int pct = std::min(100, std::max(4, static_cast<int>(e.compressionRatio() * 100.0)));
-    QString html = QString(
-        "<table width='100%' cellspacing='0' cellpadding='14' bgcolor='#1e3a8a'>"
-        "<tr><td>"
-        "<span style='font-size:12px;color:#bfdbfe;'>%17<b style='color:#ffffff;'>%3</b> &nbsp;·&nbsp; 📍 %2 &nbsp;·&nbsp; %18 &nbsp;·&nbsp; 📰 %15</span><br/>"
-        "<span style='font-size:17px;font-weight:bold;color:#ffffff;'>%1</span><br/>"
-        "<span style='font-size:12px;color:#e0f2fe;'>🔥 热度 <b>%4</b> &nbsp;&nbsp;|&nbsp;&nbsp; ⭐ 评分 <b>%5</b>（%6 人评）</span>"
-        "</td></tr></table>"
-        "<p style='margin-top:10px;margin-bottom:10px;'>%7</p>"
-        "<table width='100%' cellspacing='0' cellpadding='14' bgcolor='#f8fafc'>"
-        "<tr><td style='line-height:1.85;font-size:13.5px;color:#1e293b;'>%8</td></tr></table>"
-        "%9"
-        "%16"
-        "<p style='margin-top:12px;font-size:12px;color:#475569;'>"
-        "<b>📦 自研无损压缩存档：%10</b>（%11 B → %12 B，压缩比 %13%）</p>"
-        "<table width='100%' cellspacing='0' cellpadding='0' bgcolor='#e2e8f0'>"
-        "<tr><td width='%14%' bgcolor='#2563eb' height='7'></td><td height='7'></td></tr>"
-        "</table>"
-    )
-        .arg(QString::fromStdString(e.title).toHtmlEscaped())
-        .arg(QString::fromStdString(e.destination).toHtmlEscaped())
-        .arg(authorQt.toHtmlEscaped())
-        .arg(e.views)
-        .arg(QString::number(e.averageRating(), 'f', 2))
-        .arg(e.ratingCount)
-        .arg(tagsHtml)
-        .arg(formatArticleBodyHtml(e.content))
-        .arg(mediaHtml)
-        .arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo)))
-        .arg(e.originalContentBytes)
-        .arg(e.compressedContentBytes)
-        .arg(QString::number(e.compressionRatio() * 100.0, 'f', 1))
-        .arg(pct)
-        .arg(sourceBadge.toHtmlEscaped())
-        .arg(commentsHtml)
-        .arg(authorAvatarImg)
-        .arg(ipBadge.toHtmlEscaped());
+    auto* hero = new DiaryHeroBanner(e, makeCircularAvatarPixmap(authorQt, customAvatar, 26),
+                                     ipBadge, sourceBadge, container);
+    vbox->addWidget(hero);
 
-    setDetailHtml(html);
-}
+    // 2. 主题标签胶囊行
+    if (!e.tags.empty()) {
+        auto* tagRow = new QHBoxLayout();
+        tagRow->setContentsMargins(2, 0, 2, 0);
+        tagRow->setSpacing(7);
+        for (const auto& t : e.tags) {
+            auto* tagChip = new QLabel(QStringLiteral("# ") + QString::fromStdString(t), container);
+            ThemeManager::instance().setSheet(
+                tagChip,
+                QStringLiteral("QLabel { background:%1; color:%2; padding:3px 11px; border-radius:11px;"
+                               "font-size:12px; font-weight:700; }")
+                    .arg(mood.tagBg.name(), mood.tagFg.name()));
+            tagRow->addWidget(tagChip);
+        }
+        tagRow->addStretch(1);
+        vbox->addLayout(tagRow);
+    }
 
-void DiaryMainWindow::setDetailHtml(const QString& html) {
-    // 富文本内联样式不受 QSS 换算器覆盖，渲染前显式过一遍
-    currentDetailHtml_ = html;
-    detailBrowser_->setHtml(ThemeManager::rewriteColors(html, ThemeManager::instance().isDark()));
+    // 3. 清雅宣纸正文卡片（浅色清润近白、深色通透石板蓝灰）
+    auto* paper = new QFrame(container);
+    paper->setObjectName(QStringLiteral("DiaryArticlePaper"));
+    ThemeManager::instance().setSheet(
+        paper,
+        QStringLiteral("QFrame#DiaryArticlePaper { background:#fcfcfd; border:1px solid #e6ebf2;"
+                       "border-radius:14px; }"));
+    auto* paperLay = new QVBoxLayout(paper);
+    paperLay->setContentsMargins(16, 10, 16, 10);
+    paperLay->setSpacing(6);
+
+    // 顶部细雅主题装饰短线（杂志卷首气息）
+    auto* accentRule = new QFrame(paper);
+    accentRule->setFixedSize(44, 3);
+    accentRule->setStyleSheet(
+        QStringLiteral("background:%1; border-radius:1.5px; border:none;").arg(mood.accent.name()));
+    paperLay->addWidget(accentRule);
+
+    auto* bodyLbl = new QLabel(paper);
+    bodyLbl->setWordWrap(true);
+    bodyLbl->setTextFormat(Qt::RichText);
+    bodyLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    const QString bodyHtml =
+        QStringLiteral("<div style='font-size:13px; color:#1e293b;'>%1</div>")
+            .arg(formatArticleBodyHtml(e.content));
+    bodyLbl->setText(ThemeManager::rewriteColors(bodyHtml, ThemeManager::instance().isDark()));
+    bodyLbl->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
+    paperLay->addWidget(bodyLbl);
+    vbox->addWidget(paper);
+
+    // 4. 多媒体附件卡片（有附件时展示）
+    if (!e.imagePaths.empty() || !e.videoPaths.empty()) {
+        auto* mediaCard = new QFrame(container);
+        ThemeManager::instance().setSheet(
+            mediaCard,
+            QStringLiteral("QFrame { background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; }"));
+        auto* mLay = new QVBoxLayout(mediaCard);
+        mLay->setContentsMargins(14, 11, 14, 11);
+        mLay->setSpacing(5);
+        auto* mTitle = new QLabel(QStringLiteral("多媒体附件"), mediaCard);
+        ThemeManager::instance().setSheet(
+            mTitle, QStringLiteral("QLabel { font-size:12.5px; font-weight:800; color:#0f172a; background:transparent; }"));
+        mLay->addWidget(mTitle);
+        for (const auto& img : e.imagePaths) {
+            auto* l = new QLabel(QStringLiteral("📷 %1").arg(QString::fromStdString(img)), mediaCard);
+            ThemeManager::instance().setSheet(
+                l, QStringLiteral("QLabel { font-size:12px; color:#334155; background:transparent; }"));
+            mLay->addWidget(l);
+        }
+        for (const auto& vid : e.videoPaths) {
+            auto* l = new QLabel(QStringLiteral("🎬 %1").arg(QString::fromStdString(vid)), mediaCard);
+            ThemeManager::instance().setSheet(
+                l, QStringLiteral("QLabel { font-size:12px; color:#334155; background:transparent; }"));
+            mLay->addWidget(l);
+        }
+        vbox->addWidget(mediaCard);
+    }
+
+    // 5. 互动评价与楼中楼回复区
+    vbox->addWidget(buildCommentsSection(e));
+
+    // 6. 自研无损压缩存档徽章卡片
+    auto* compCard = new QFrame(container);
+    ThemeManager::instance().setSheet(
+        compCard,
+        QStringLiteral("QFrame { background:#f8fafc; border:1px solid #e6ebf2; border-radius:12px; }"));
+    auto* compLay = new QVBoxLayout(compCard);
+    compLay->setContentsMargins(14, 10, 14, 11);
+    compLay->setSpacing(7);
+
+    auto* compRow = new QHBoxLayout();
+    compRow->setSpacing(8);
+    auto* compTitle = new QLabel(
+        QStringLiteral("自研无损压缩存档 · %1").arg(QString::fromStdString(compressionAlgoName(e.compressionAlgo))),
+        compCard);
+    ThemeManager::instance().setSheet(
+        compTitle, QStringLiteral("QLabel { font-size:12px; font-weight:700; color:#334155; background:transparent; }"));
+    compRow->addWidget(compTitle);
+    compRow->addStretch(1);
+    auto* compStat = new QLabel(
+        QStringLiteral("%1 B → %2 B（压缩比 %3%）")
+            .arg(e.originalContentBytes)
+            .arg(e.compressedContentBytes)
+            .arg(QString::number(e.compressionRatio() * 100.0, 'f', 1)),
+        compCard);
+    ThemeManager::instance().setSheet(
+        compStat, QStringLiteral("QLabel { font-size:11.5px; font-weight:600; color:#64748b; background:transparent; }"));
+    compRow->addWidget(compStat);
+    compLay->addLayout(compRow);
+
+    compLay->addWidget(new EditorialProgressBar(e.compressionRatio(), mood.accent, compCard));
+    vbox->addWidget(compCard);
+    vbox->addStretch(1);
+
+    detailContent_ = container;
+    detailScrollArea_->setWidget(container);
+    if (animate) {
+        motion::fadeIn(container);
+    }
 }
 
 void DiaryMainWindow::applyTheme() {
-    if (currentDetailHtml_.isEmpty()) return;
-    setDetailHtml(currentDetailHtml_);
+    refreshDetailKeepingScroll();
+    updateCategoryPillStyles();
 }
 
 void DiaryMainWindow::onRefreshRecommend() {
@@ -1841,12 +2007,11 @@ void DiaryMainWindow::onFullTextSearch() {
 void DiaryMainWindow::onDiaryRowChanged(int row) {
     if (row < 0 || row >= static_cast<int>(currentDisplayed_.size())) return;
 
-    // 刷新所有卡片的选中高亮态
+    // 刷新所有艺术卡片的选中高亮态
     for (int i = 0; i < diaryFeedList_->count(); ++i) {
-        if (QWidget* w = diaryFeedList_->itemWidget(diaryFeedList_->item(i))) {
-            w->setProperty("selected", i == row);
-            w->style()->unpolish(w);
-            w->style()->polish(w);
+        if (auto* card = qobject_cast<DiaryFeedCardWidget*>(
+                diaryFeedList_->itemWidget(diaryFeedList_->item(i)))) {
+            card->setSelected(i == row);
         }
     }
 
@@ -1855,12 +2020,15 @@ void DiaryMainWindow::onDiaryRowChanged(int row) {
     if (const DiaryEntry* updated = diaryService_.getById(id)) {
         selectedDiaryId_ = id;
         currentDisplayed_[static_cast<size_t>(row)] = *updated;
-        if (QWidget* card = diaryFeedList_->itemWidget(diaryFeedList_->item(row))) {
-            if (auto* vLbl = card->findChild<QLabel*>(QStringLiteral("CardViewsLbl"))) {
-                vLbl->setText(QStringLiteral("🔥 %1").arg(updated->views));
-            }
+        if (auto* card = qobject_cast<DiaryFeedCardWidget*>(
+                diaryFeedList_->itemWidget(diaryFeedList_->item(row)))) {
+            card->updateViews(updated->views);
         }
-        showDiaryDetail(*updated);
+        setReplyTarget(0, QString());
+        showDiaryDetail(*updated, true);
+        if (detailScrollArea_ != nullptr && detailScrollArea_->verticalScrollBar() != nullptr) {
+            detailScrollArea_->verticalScrollBar()->setValue(0);
+        }
         saveRepository();
         // 浏览计数同步到服务器（只发计数增量，不重传整篇正文）
         if (remoteReady_) {
@@ -1878,7 +2046,7 @@ void DiaryMainWindow::onSubmitRating() {
         motion::showToast(this, QStringLiteral("请先在左侧选择一篇旅游游记"), motion::ToastTone::Info);
         return;
     }
-    const double score = rateSpin_->value();
+    const double score = (starRatingBar_ != nullptr) ? starRatingBar_->rating() : 5.0;
     const QString commentText = commentInput_ ? commentInput_->text().trimmed() : QString();
     // 处于回复模式时，这条内容是回复而不是新点评：不参与评分
     const int replyTo = replyTargetId_;
@@ -1966,11 +2134,15 @@ void DiaryMainWindow::onSubmitRating() {
                 }
             }
             if (const DiaryEntry* latest = diaryService_.getById(keepId)) {
-                showDiaryDetail(*latest);
-                if (!commentText.isEmpty() && detailBrowser_ != nullptr) {
-                    if (QScrollBar* sb = detailBrowser_->verticalScrollBar()) {
-                        sb->setValue(sb->maximum());
-                    }
+                showDiaryDetail(*latest, false);
+                if (!commentText.isEmpty() && detailScrollArea_ != nullptr) {
+                    QTimer::singleShot(0, this, [this]() {
+                        if (detailScrollArea_ != nullptr) {
+                            if (QScrollBar* sb = detailScrollArea_->verticalScrollBar()) {
+                                sb->setValue(sb->maximum());
+                            }
+                        }
+                    });
                 }
             }
             if (isReply) {

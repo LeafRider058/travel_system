@@ -3,12 +3,14 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFrame>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabWidget>
@@ -32,6 +34,8 @@
 
 namespace travel::ui {
 
+class ReactionPillButton;
+class StarRatingBar;
 class UserSession;
 
 class DiaryMainWindow : public QMainWindow {
@@ -77,8 +81,13 @@ private slots:
     void applyTheme();
 
 private:
+    struct CommentActionWidgets {
+        ReactionPillButton* likeBtn = nullptr;
+        ReactionPillButton* dislikeBtn = nullptr;
+        ReactionPillButton* replyBtn = nullptr;
+    };
+
     void setupUi();
-    void setDetailHtml(const QString& html);
     QWidget* createCommunityTab();
     QWidget* createWriteTab();
     QWidget* createAigcTab();
@@ -86,11 +95,13 @@ private:
 
     void populateDiaryFeed(const std::vector<DiaryEntry>& entries);
     void updateCategoryPillStyles();
-    void showDiaryDetail(const DiaryEntry& entry);
-    // 评论区 HTML：顶层点评 + 楼中楼回复 + 赞踩按钮，单独抽出来便于找到样式
-    QString buildCommentsHtml(const DiaryEntry& entry) const;
+    void showDiaryDetail(const DiaryEntry& entry, bool animate = false);
+    void showEmptyDetail(const QString& message);
+    // 评论区原生互动组件树：顶层点评 + 楼中楼回复 + 矢量精绘赞/踩/回复动效按钮
+    QWidget* buildCommentsSection(const DiaryEntry& entry);
+    void updateReplyButtonHighlights();
     QString currentVoterName() const;   // 当前以谁的身份点赞/回复
-    void refreshDetailKeepingScroll();  // 投票后原地重绘，滚动位置不跳
+    void refreshDetailKeepingScroll();  // 投票或同步后原地重绘，滚动位置不跳
     void setReplyTarget(int commentId, const QString& authorName);
     void updateReplyBar();
     void refreshAigcDiarySelector();
@@ -141,9 +152,12 @@ private:
     QComboBox* fullTextAlgoCombo_ = nullptr;
     QLabel* searchStatsLabel_ = nullptr;
     QListWidget* diaryFeedList_ = nullptr;
-    QTextBrowser* detailBrowser_ = nullptr;
+    QScrollArea* detailScrollArea_ = nullptr;
+    QWidget* detailContent_ = nullptr;
     QLineEdit* commentInput_ = nullptr;
-    QDoubleSpinBox* rateSpin_ = nullptr;
+    StarRatingBar* starRatingBar_ = nullptr;
+    QHash<int, CommentActionWidgets> commentButtons_;
+    int activeReplyBtnId_ = 0;
     // 回复模式提示条：正在回复谁、可取消。隐藏时完全不占高度。
     QWidget* replyBar_ = nullptr;
     QLabel* replyLabel_ = nullptr;
