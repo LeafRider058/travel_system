@@ -33,6 +33,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <tlhelp32.h>
 #endif
 
 namespace travel::aigc {
@@ -129,6 +130,75 @@ void waitQuietlyMs(int ms) {
     loop.exec();
 }
 
+QString findWorkBuddyConfigPath(const QString& projectRoot = QString()) {
+    QStringList candidates;
+    const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString envCfg = env.value(QStringLiteral("WORKBUDDY_BRIDGE_CONFIG")).trimmed();
+    if (!envCfg.isEmpty()) candidates.append(envCfg);
+
+    candidates.append(QDir::current().absoluteFilePath(QStringLiteral("config/workbuddy.json")));
+    if (!projectRoot.isEmpty()) {
+        candidates.append(QDir(projectRoot).absoluteFilePath(QStringLiteral("config/workbuddy.json")));
+    }
+    if (QCoreApplication::instance() != nullptr) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        candidates << QDir(appDir).absoluteFilePath(QStringLiteral("config/workbuddy.json"))
+                   << QDir(appDir).absoluteFilePath(QStringLiteral("../config/workbuddy.json"))
+                   << QDir(appDir).absoluteFilePath(QStringLiteral("../../config/workbuddy.json"))
+                   << QDir(appDir).absoluteFilePath(QStringLiteral("../../../config/workbuddy.json"));
+    }
+    for (const QString& c : candidates) {
+        if (!c.isEmpty() && QFileInfo::exists(c)) {
+            return QFileInfo(c).canonicalFilePath();
+        }
+    }
+    return QString();
+}
+
+QString extractEmbeddedWorkBuddyScript() {
+    const QString resPath = QStringLiteral(":/workbuddy/workbuddy_bridge.mjs");
+    if (!QFile::exists(resPath)) return QString();
+
+    QFile resFile(resPath);
+    if (!resFile.open(QIODevice::ReadOnly)) return QString();
+    const QByteArray embeddedBytes = resFile.readAll();
+    resFile.close();
+    if (embeddedBytes.isEmpty()) return QString();
+
+    const QByteArray embeddedHash =
+        QCryptographicHash::hash(embeddedBytes, QCryptographicHash::Sha256);
+
+    QString targetDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (targetDir.isEmpty()) {
+        targetDir = QDir::tempPath() + QStringLiteral("/travel_system_workbuddy");
+    } else {
+        targetDir += QStringLiteral("/workbuddy");
+    }
+    if (!QDir().mkpath(targetDir)) {
+        targetDir = QDir::tempPath() + QStringLiteral("/travel_system_workbuddy");
+        QDir().mkpath(targetDir);
+    }
+
+    const QString outPath = targetDir + QStringLiteral("/workbuddy_bridge.mjs");
+    bool needsWrite = true;
+    if (QFileInfo::exists(outPath)) {
+        QFile existing(outPath);
+        if (existing.open(QIODevice::ReadOnly)) {
+            const QByteArray diskHash =
+                QCryptographicHash::hash(existing.readAll(), QCryptographicHash::Sha256);
+            existing.close();
+            if (diskHash == embeddedHash) needsWrite = false;
+        }
+    }
+    if (needsWrite) {
+        QFile out(outPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return QString();
+        if (out.write(embeddedBytes) != embeddedBytes.size()) return QString();
+        out.close();
+    }
+    return QFileInfo(outPath).canonicalFilePath();
+}
+
 QString findWorkBuddyScriptPath(QString* outProjectRoot = nullptr) {
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     const QString envScript = env.value(QStringLiteral("WORKBUDDY_BRIDGE_SCRIPT")).trimmed();
@@ -159,16 +229,68 @@ QString findWorkBuddyScriptPath(QString* outProjectRoot = nullptr) {
     for (const QString& r : roots) {
         const QString clean = QDir(r).canonicalPath();
         if (clean.isEmpty()) continue;
-        const QString candidate = clean + QStringLiteral("/tools/workbuddy_bridge.mjs");
-        if (QFileInfo::exists(candidate)) {
-            if (outProjectRoot) *outProjectRoot = clean;
-            return candidate;
+        for (const QString& rel : {QStringLiteral("/tools/workbuddy_bridge.mjs"),
+                                   QStringLiteral("/workbuddy_bridge.mjs")}) {
+            const QString candidate = clean + rel;
+            if (QFileInfo::exists(candidate)) {
+                if (outProjectRoot) *outProjectRoot = clean;
+                return QFileInfo(candidate).canonicalFilePath();
+            }
         }
+    }
+
+    // 兜底：从可执行文件内嵌 Qt 资源释放（无 tools/ 目录也能开箱即用）
+    const QString extracted = extractEmbeddedWorkBuddyScript();
+    if (!extracted.isEmpty()) {
+        if (outProjectRoot) {
+            const QString appDir = (QCoreApplication::instance() != nullptr)
+                                       ? QCoreApplication::applicationDirPath()
+                                       : QDir::currentPath();
+            *outProjectRoot = QFileInfo::exists(appDir + QStringLiteral("/config/workbuddy.json"))
+                                  ? appDir
+                                  : QFileInfo(extracted).absolutePath();
+        }
+        return extracted;
     }
     return QString();
 }
 
+bool isWorkBuddyEnvFlagTrue(const char* name) {
+    const char* raw = std::getenv(name);
+    if (!raw || raw[0] == '\0') return false;
+    const QString v = QString::fromUtf8(raw).trimmed().toLower();
+    return v == QLatin1String("1") || v == QLatin1String("true") ||
+           v == QLatin1String("on") || v == QLatin1String("yes");
+}
+
+bool isNode18Plus(const QString& exe) {
+    if (exe.isEmpty() || !QFileInfo::exists(exe)) return false;
+    QProcess check;
+    check.setProgram(exe);
+    check.setArguments({QStringLiteral("--version")});
+#ifdef Q_OS_WIN
+    check.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
+    check.start();
+    if (!check.waitForFinished(2000)) {
+        check.kill();
+        return false;
+    }
+    if (check.exitStatus() != QProcess::NormalExit || check.exitCode() != 0) {
+        return false;
+    }
+    const QString out = QString::fromUtf8(check.readAllStandardOutput()).trimmed();
+    static const QRegularExpression kVerRe(QStringLiteral("^v?(\\d+)\\."));
+    const QRegularExpressionMatch m = kVerRe.match(out);
+    if (!m.hasMatch()) return false;
+    return m.captured(1).toInt() >= 18;
+}
+
 QString findNodeExecutable() {
+    if (isWorkBuddyEnvFlagTrue("WORKBUDDY_DISABLE_NODE")) return QString();
+
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     QStringList candidates;
 
@@ -200,11 +322,279 @@ QString findNodeExecutable() {
     }
 #endif
 
+    candidates.removeDuplicates();
     for (const QString& exe : candidates) {
-        if (!exe.isEmpty() && QFileInfo::exists(exe)) {
+        if (isNode18Plus(exe)) {
             return QFileInfo(exe).canonicalFilePath();
         }
     }
+    return QString();
+}
+
+#ifdef Q_OS_WIN
+QString resolveVersionedWindowsWorkBuddyExe(const QString& executable) {
+    const QFileInfo fi(executable);
+    const QString installDir = fi.absolutePath();
+    if (QFileInfo::exists(installDir + QStringLiteral("/resources/app.asar"))) {
+        return fi.canonicalFilePath();
+    }
+    const QString versionsDir = installDir + QStringLiteral("/versions");
+    static const QStringList kVerExeNames{
+        QStringLiteral("WorkBuddy-app.exe"),
+        QStringLiteral("WorkBuddyAI-app.exe"),
+        QStringLiteral("WorkBuddy.exe"),
+        QStringLiteral("WorkBuddyAI.exe"),
+    };
+
+    // 1. activation.record 第 4 行记录当前激活版本号
+    QFile rec(installDir + QStringLiteral("/activation.record"));
+    if (rec.open(QIODevice::ReadOnly)) {
+        const QStringList lines = QString::fromUtf8(rec.readAll()).split(QRegularExpression(QStringLiteral("\\r?\\n")));
+        rec.close();
+        if (lines.size() > 3) {
+            const QString ver = lines[3].trimmed();
+            static const QRegularExpression kVerRe(QStringLiteral("^\\d[\\w.\\-+]*$"));
+            if (kVerRe.match(ver).hasMatch()) {
+                for (const QString& name : kVerExeNames) {
+                    const QString cand = versionsDir + QLatin1Char('/') + ver + QLatin1Char('/') + name;
+                    if (QFileInfo::exists(cand)) return QFileInfo(cand).canonicalFilePath();
+                }
+            }
+        }
+    }
+
+    QDir vd(versionsDir);
+    if (!vd.exists()) return fi.exists() ? fi.canonicalFilePath() : executable;
+    const QStringList entries = vd.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+
+    // 2. .versioned-layout-complete.json 标记的完整版本
+    for (const QString& entry : entries) {
+        QFile layout(versionsDir + QLatin1Char('/') + entry + QStringLiteral("/.versioned-layout-complete.json"));
+        if (!layout.open(QIODevice::ReadOnly)) continue;
+        const QJsonObject obj = QJsonDocument::fromJson(layout.readAll()).object();
+        layout.close();
+        const QString ver = obj.value(QStringLiteral("version")).toString().trimmed();
+        const QString base = QFileInfo(obj.value(QStringLiteral("executable")).toString().trimmed()).fileName();
+        if (ver.isEmpty() || base.isEmpty()) continue;
+        if (!kVerExeNames.contains(base, Qt::CaseInsensitive)) continue;
+        const QString cand = versionsDir + QLatin1Char('/') + ver + QLatin1Char('/') + base;
+        if (QFileInfo::exists(cand)) return QFileInfo(cand).canonicalFilePath();
+    }
+
+    // 3. 回退到最新带 resources/app.asar 的版本目录
+    QStringList sorted = entries;
+    std::sort(sorted.begin(), sorted.end(), [](const QString& a, const QString& b) {
+        return a.compare(b, Qt::CaseInsensitive) > 0;
+    });
+    for (const QString& entry : sorted) {
+        if (entry.startsWith(QLatin1Char('.'))) continue;
+        const QString vDir = versionsDir + QLatin1Char('/') + entry;
+        if (!QFileInfo::exists(vDir + QStringLiteral("/resources/app.asar"))) continue;
+        for (const QString& name : kVerExeNames) {
+            const QString cand = vDir + QLatin1Char('/') + name;
+            if (QFileInfo::exists(cand)) return QFileInfo(cand).canonicalFilePath();
+        }
+    }
+    return fi.exists() ? fi.canonicalFilePath() : executable;
+}
+
+QString findRunningWorkBuddyExecutable() {
+    static const QStringList kProcNames{
+        QStringLiteral("workbuddy-app.exe"),
+        QStringLiteral("workbuddyai-app.exe"),
+        QStringLiteral("workbuddy.exe"),
+        QStringLiteral("workbuddyai.exe"),
+    };
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return QString();
+
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    QString found;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            const QString name = QString::fromWCharArray(pe.szExeFile).toLower();
+            if (!kProcNames.contains(name)) continue;
+            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!proc) continue;
+            wchar_t pathBuf[MAX_PATH * 2]{};
+            DWORD pathLen = static_cast<DWORD>(sizeof(pathBuf) / sizeof(pathBuf[0]));
+            if (QueryFullProcessImageNameW(proc, 0, pathBuf, &pathLen) && pathLen > 0) {
+                const QString exePath = QString::fromWCharArray(pathBuf, static_cast<int>(pathLen));
+                if (QFileInfo::exists(exePath)) {
+                    found = resolveVersionedWindowsWorkBuddyExe(exePath);
+                    CloseHandle(proc);
+                    break;
+                }
+            }
+            CloseHandle(proc);
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+QString queryRegSzValue(HKEY key, const wchar_t* valueName) {
+    DWORD type = 0;
+    DWORD size = 0;
+    if (RegQueryValueExW(key, valueName, nullptr, &type, nullptr, &size) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ) || size < sizeof(wchar_t)) {
+        return QString();
+    }
+    std::wstring buf(size / sizeof(wchar_t) + 1, L'\0');
+    if (RegQueryValueExW(key, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(buf.data()), &size) != ERROR_SUCCESS) {
+        return QString();
+    }
+    return QString::fromWCharArray(buf.c_str()).trimmed();
+}
+
+QString findWorkBuddyFromRegistry() {
+    struct HiveEntry {
+        HKEY root;
+        const wchar_t* path;
+    };
+    static const HiveEntry kHives[] = {
+        {HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+    };
+    static const QStringList kAppNames{
+        QStringLiteral("WorkBuddy.exe"),
+        QStringLiteral("WorkBuddyAI.exe"),
+    };
+    static const QStringList kVerExeNames{
+        QStringLiteral("workbuddy-app.exe"),
+        QStringLiteral("workbuddyai-app.exe"),
+        QStringLiteral("workbuddy.exe"),
+        QStringLiteral("workbuddyai.exe"),
+    };
+
+    for (const auto& h : kHives) {
+        HKEY rootKey = nullptr;
+        if (RegOpenKeyExW(h.root, h.path, 0, KEY_READ, &rootKey) != ERROR_SUCCESS) continue;
+        DWORD index = 0;
+        wchar_t subName[256]{};
+        DWORD subLen = 256;
+        while (RegEnumKeyExW(rootKey, index++, subName, &subLen, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+            const QString keyName = QString::fromWCharArray(subName, static_cast<int>(subLen));
+            subLen = 256;
+            HKEY subKey = nullptr;
+            if (RegOpenKeyExW(rootKey, subName, 0, KEY_READ, &subKey) != ERROR_SUCCESS) continue;
+            const QString displayName = queryRegSzValue(subKey, L"DisplayName");
+            if (keyName.contains(QStringLiteral("WorkBuddy"), Qt::CaseInsensitive) ||
+                displayName.contains(QStringLiteral("WorkBuddy"), Qt::CaseInsensitive)) {
+                QString displayIcon = queryRegSzValue(subKey, L"DisplayIcon");
+                if (!displayIcon.isEmpty()) {
+                    if (displayIcon.startsWith(QLatin1Char('"'))) {
+                        const int endQ = displayIcon.indexOf(QLatin1Char('"'), 1);
+                        if (endQ > 1) displayIcon = displayIcon.mid(1, endQ - 1);
+                    }
+                    const int comma = displayIcon.lastIndexOf(QLatin1Char(','));
+                    if (comma > 0) displayIcon = displayIcon.left(comma).trimmed();
+                    const QFileInfo iconInfo(displayIcon);
+                    if (iconInfo.exists() && kVerExeNames.contains(iconInfo.fileName().toLower())) {
+                        RegCloseKey(subKey);
+                        RegCloseKey(rootKey);
+                        return resolveVersionedWindowsWorkBuddyExe(displayIcon);
+                    }
+                }
+                QString installLoc = queryRegSzValue(subKey, L"InstallLocation");
+                installLoc.remove(QLatin1Char('"'));
+                installLoc = installLoc.trimmed();
+                if (!installLoc.isEmpty()) {
+                    for (const QString& appName : kAppNames) {
+                        const QString cand = installLoc + QLatin1Char('\\') + appName;
+                        if (QFileInfo::exists(cand)) {
+                            RegCloseKey(subKey);
+                            RegCloseKey(rootKey);
+                            return resolveVersionedWindowsWorkBuddyExe(cand);
+                        }
+                    }
+                }
+            }
+            RegCloseKey(subKey);
+        }
+        RegCloseKey(rootKey);
+    }
+    return QString();
+}
+#endif
+
+QString findWorkBuddyElectronExecutable() {
+    const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString overrideExe = env.value(QStringLiteral("WORKBUDDY_APP_EXECUTABLE")).trimmed();
+    if (!overrideExe.isEmpty() && QFileInfo::exists(overrideExe)) {
+#ifdef Q_OS_WIN
+        return resolveVersionedWindowsWorkBuddyExe(overrideExe);
+#else
+        return QFileInfo(overrideExe).canonicalFilePath();
+#endif
+    }
+
+#ifdef Q_OS_WIN
+    const QString running = findRunningWorkBuddyExecutable();
+    if (!running.isEmpty()) return running;
+
+    const QStringList bases = {
+        env.value(QStringLiteral("LOCALAPPDATA")).trimmed(),
+        env.value(QStringLiteral("ProgramFiles")).trimmed(),
+        env.value(QStringLiteral("ProgramFiles(x86)")).trimmed(),
+    };
+    static const QStringList kSubs{
+        QStringLiteral("/Programs/WorkBuddy/"),
+        QStringLiteral("/WorkBuddy/"),
+        QStringLiteral("/Programs/WorkBuddyAI/"),
+        QStringLiteral("/WorkBuddyAI/"),
+    };
+    static const QStringList kApps{
+        QStringLiteral("WorkBuddy.exe"),
+        QStringLiteral("WorkBuddyAI.exe"),
+    };
+    for (const QString& base : bases) {
+        if (base.isEmpty()) continue;
+        for (const QString& sub : kSubs) {
+            for (const QString& app : kApps) {
+                const QString cand = base + sub + app;
+                if (QFileInfo::exists(cand)) {
+                    return resolveVersionedWindowsWorkBuddyExe(cand);
+                }
+            }
+        }
+    }
+    const QString fromReg = findWorkBuddyFromRegistry();
+    if (!fromReg.isEmpty()) return fromReg;
+#elif defined(Q_OS_MAC)
+    const QStringList roots{
+        QStringLiteral("/Applications"),
+        QDir::homePath() + QStringLiteral("/Applications"),
+    };
+    for (const QString& root : roots) {
+        for (const QString& bundle : {QStringLiteral("WorkBuddy.app"), QStringLiteral("WorkBuddy AI.app")}) {
+            const QString plistPath = root + QLatin1Char('/') + bundle + QStringLiteral("/Contents/Info.plist");
+            QFile pf(plistPath);
+            if (!pf.open(QIODevice::ReadOnly)) continue;
+            const QString plist = QString::fromUtf8(pf.readAll());
+            pf.close();
+            static const QRegularExpression kExecRe(
+                QStringLiteral("<key>\\s*CFBundleExecutable\\s*</key>\\s*<string>([^<]+)</string>"));
+            const QRegularExpressionMatch m = kExecRe.match(plist);
+            if (m.hasMatch()) {
+                const QString bin = root + QLatin1Char('/') + bundle + QStringLiteral("/Contents/MacOS/") + m.captured(1).trimmed();
+                if (QFileInfo::exists(bin)) return QFileInfo(bin).canonicalFilePath();
+            }
+        }
+    }
+#else
+    const QStringList cands{
+        QStringLiteral("/opt/WorkBuddy/workbuddy"),
+        QStringLiteral("/opt/WorkBuddy/WorkBuddy"),
+        QStringLiteral("/usr/bin/workbuddy"),
+        QDir::homePath() + QStringLiteral("/.local/share/WorkBuddy/workbuddy"),
+    };
+    for (const QString& c : cands) {
+        if (QFileInfo::exists(c)) return QFileInfo(c).canonicalFilePath();
+    }
+#endif
     return QString();
 }
 
@@ -224,11 +614,13 @@ bool probeWorkBuddyHealthz(const QString& host, int port, int timeoutMs) {
     return hr.httpStatus > 0;
 }
 
-bool spawnWorkBuddyBridgeDetached(const QString& nodeExe,
+bool spawnWorkBuddyBridgeDetached(const QString& runtimeExe,
                                   const QString& scriptPath,
                                   const QString& workDir,
                                   const QString& host,
                                   int port,
+                                  bool electronAsNode,
+                                  const QString& configPath,
                                   QString* errOut) {
 #ifdef Q_OS_WIN
     auto quoteArg = [](const QString& a) -> QString {
@@ -236,15 +628,42 @@ bool spawnWorkBuddyBridgeDetached(const QString& nodeExe,
         s.replace(QLatin1Char('"'), QStringLiteral("\\\""));
         return QStringLiteral("\"") + s + QStringLiteral("\"");
     };
-    const QString cmdLine = QStringLiteral("%1 %2 --host %3 --port %4")
-                                .arg(quoteArg(QDir::toNativeSeparators(nodeExe)),
-                                     quoteArg(QDir::toNativeSeparators(scriptPath)),
-                                     host)
-                                .arg(port);
+    QString cmdLine = QStringLiteral("%1 %2 --host %3 --port %4")
+                          .arg(quoteArg(QDir::toNativeSeparators(runtimeExe)),
+                               quoteArg(QDir::toNativeSeparators(scriptPath)),
+                               host)
+                          .arg(port);
+    if (!configPath.isEmpty()) {
+        cmdLine += QStringLiteral(" --config %1").arg(quoteArg(QDir::toNativeSeparators(configPath)));
+    }
     std::wstring cmdBuf = cmdLine.toStdWString();
     cmdBuf.push_back(L'\0');
-    const std::wstring appPath = QDir::toNativeSeparators(nodeExe).toStdWString();
+    const std::wstring appPath = QDir::toNativeSeparators(runtimeExe).toStdWString();
     const std::wstring cwdPath = QDir::toNativeSeparators(workDir).toStdWString();
+
+    std::vector<wchar_t> envBlock;
+    LPVOID envPtr = nullptr;
+    DWORD creationFlags = CREATE_NO_WINDOW | DETACHED_PROCESS;
+    if (electronAsNode) {
+        const QProcessEnvironment sysEnv = QProcessEnvironment::systemEnvironment();
+        QStringList entries;
+        for (const QString& key : sysEnv.keys()) {
+            if (key.compare(QStringLiteral("ELECTRON_RUN_AS_NODE"), Qt::CaseInsensitive) == 0) continue;
+            entries.append(key + QLatin1Char('=') + sysEnv.value(key));
+        }
+        entries.append(QStringLiteral("ELECTRON_RUN_AS_NODE=1"));
+        std::sort(entries.begin(), entries.end(), [](const QString& a, const QString& b) {
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+        for (const QString& entry : entries) {
+            const std::wstring w = entry.toStdWString();
+            envBlock.insert(envBlock.end(), w.begin(), w.end());
+            envBlock.push_back(L'\0');
+        }
+        envBlock.push_back(L'\0');
+        envPtr = envBlock.data();
+        creationFlags |= CREATE_UNICODE_ENVIRONMENT;
+    }
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -258,8 +677,8 @@ bool spawnWorkBuddyBridgeDetached(const QString& nodeExe,
         nullptr,
         nullptr,
         FALSE,
-        CREATE_NO_WINDOW | DETACHED_PROCESS,
-        nullptr,
+        creationFlags,
+        envPtr,
         cwdPath.empty() ? nullptr : cwdPath.c_str(),
         &si,
         &pi);
@@ -279,10 +698,22 @@ bool spawnWorkBuddyBridgeDetached(const QString& nodeExe,
         QStringLiteral("--host"), host,
         QStringLiteral("--port"), QString::number(port),
     };
+    if (!configPath.isEmpty()) {
+        args << QStringLiteral("--config") << configPath;
+    }
+    QProcess proc;
+    proc.setProgram(runtimeExe);
+    proc.setArguments(args);
+    proc.setWorkingDirectory(workDir);
+    if (electronAsNode) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("ELECTRON_RUN_AS_NODE"), QStringLiteral("1"));
+        proc.setProcessEnvironment(env);
+    }
     qint64 pid = 0;
-    if (!QProcess::startDetached(nodeExe, args, workDir, &pid)) {
+    if (!proc.startDetached(&pid)) {
         if (errOut) {
-            *errOut = QStringLiteral("后台启动本机 WorkBuddy 接入层失败（%1 %2）").arg(nodeExe, scriptPath);
+            *errOut = QStringLiteral("后台启动本机 WorkBuddy 接入层失败（%1 %2）").arg(runtimeExe, scriptPath);
         }
         return false;
     }
@@ -505,7 +936,7 @@ bool LlmClient::ensureWorkBuddyBridgeRunning(const QString& baseUrl,
     const int port = (url.port(-1) > 0) ? url.port(-1) : 18765;
 
     // 1. 已在运行直接复用
-    if (probeWorkBuddyHealthz(host, port, 600)) {
+    if (probeWorkBuddyHealthz(host, port, 1200)) {
         return true;
     }
 
@@ -517,45 +948,73 @@ bool LlmClient::ensureWorkBuddyBridgeRunning(const QString& baseUrl,
         return false;
     }
 
-    // 2. 自动定位项目内 tools/workbuddy_bridge.mjs 与本机 Node.js
+    // 2. 自动定位或释放内嵌的 workbuddy_bridge.mjs（无 tools/ 目录也可运行）
     QString projectRoot;
     const QString scriptPath = findWorkBuddyScriptPath(&projectRoot);
     if (scriptPath.isEmpty()) {
         if (outError) {
-            *outError = QStringLiteral("未找到本机 WorkBuddy 接入层脚本 tools/workbuddy_bridge.mjs，请在项目目录运行或设置 WORKBUDDY_BRIDGE_SCRIPT");
+            *outError = QStringLiteral("未找到本机 WorkBuddy 接入层脚本 workbuddy_bridge.mjs，且内嵌资源释放失败；请检查目录写入权限或设置 WORKBUDDY_BRIDGE_SCRIPT");
         }
         return false;
     }
+    const QString configPath = findWorkBuddyConfigPath(projectRoot);
+
+    // 3. 构造运行时候选：支持 Node.js 18+ 与 WorkBuddy 自带 Electron 运行时（ELECTRON_RUN_AS_NODE=1）
+    //    即使下载用户未安装 Node.js，只要本机安装了 WorkBuddy 桌面端即可零依赖一键启动。
+    struct RuntimeCandidate {
+        QString exe;
+        bool electronAsNode = false;
+    };
+    std::vector<RuntimeCandidate> runtimes;
     const QString nodeExe = findNodeExecutable();
-    if (nodeExe.isEmpty()) {
+    const QString wbElectron = findWorkBuddyElectronExecutable();
+    const bool preferElectron = isWorkBuddyEnvFlagTrue("WORKBUDDY_PREFER_ELECTRON");
+    if (preferElectron) {
+        if (!wbElectron.isEmpty()) runtimes.push_back({wbElectron, true});
+        if (!nodeExe.isEmpty()) runtimes.push_back({nodeExe, false});
+    } else {
+        if (!nodeExe.isEmpty()) runtimes.push_back({nodeExe, false});
+        if (!wbElectron.isEmpty()) runtimes.push_back({wbElectron, true});
+    }
+
+    if (runtimes.empty()) {
         if (outError) {
-            *outError = QStringLiteral("未检测到 Node.js 环境，无法自动启动本机 WorkBuddy 接入层；请安装 Node.js 18+ 或设置 WORKBUDDY_NODE_EXE");
+            *outError = QStringLiteral("未检测到本机安装的 WorkBuddy 桌面客户端（也未检测到 Node.js 18+）。请先在本机安装并登录 WorkBuddy 客户端，或在顶部切换其他模型 / 填写自定义接口地址。");
         }
         return false;
     }
 
-    // 3. 静默后台启动接入层（Windows 无黑框）
-    QString spawnErr;
+    // 4. 依次尝试静默后台启动并轮询 /healthz 等待就绪（通常 < 1s）
     const QString workDir = projectRoot.isEmpty() ? QFileInfo(scriptPath).absolutePath() : projectRoot;
-    if (!spawnWorkBuddyBridgeDetached(nodeExe, scriptPath, workDir, host, port, &spawnErr)) {
-        if (outError) *outError = spawnErr;
-        return false;
-    }
-
-    // 4. 轮询 /healthz 等待就绪（通常 < 500ms）
-    QElapsedTimer timer;
-    timer.start();
-    while (timer.elapsed() < 5000) {
-        waitQuietlyMs(120);
-        if (probeWorkBuddyHealthz(host, port, 500)) {
-            return true;
+    QString lastSpawnErr;
+    for (size_t i = 0; i < runtimes.size(); ++i) {
+        const auto& rt = runtimes[i];
+        const bool hasFallback = (i + 1 < runtimes.size());
+        QString spawnErr;
+        if (!spawnWorkBuddyBridgeDetached(rt.exe, scriptPath, workDir, host, port,
+                                          rt.electronAsNode, configPath, &spawnErr)) {
+            lastSpawnErr = spawnErr;
+            continue;
         }
+        const int waitBudgetMs = hasFallback ? 6000 : 10000;
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < waitBudgetMs) {
+            waitQuietlyMs(150);
+            if (probeWorkBuddyHealthz(host, port, 1200)) {
+                return true;
+            }
+        }
+        lastSpawnErr = QStringLiteral("已自动启动本机 WorkBuddy 接入层，但 %1 在 %2 秒内未就绪；请检查端口 %3 是否被占用")
+                           .arg(effective)
+                           .arg(waitBudgetMs / 1000.0, 0, 'f', 1)
+                           .arg(port);
     }
 
     if (outError) {
-        *outError = QStringLiteral("已自动启动本机 WorkBuddy 接入层，但 %1 在 5 秒内未就绪；请检查端口 %2 是否被占用或手动运行 node tools/workbuddy_bridge.mjs 查看日志")
-                        .arg(effective)
-                        .arg(port);
+        *outError = lastSpawnErr.isEmpty()
+                        ? QStringLiteral("无法启动本机 WorkBuddy 接入层（%1），请确认已安装并登录 WorkBuddy 客户端").arg(effective)
+                        : lastSpawnErr;
     }
     return false;
 }

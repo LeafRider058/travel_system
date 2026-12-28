@@ -464,6 +464,14 @@ export GEMINI_API_KEY="..." GEMINI_BASE_URL="..."      # 或 Anthropic / DeepSee
 它优先于环境变量。未配置 Key 时 AI 对话会在界面内提示「缺少密钥」并引导打开密钥面板，
 日记 AIGC 自动降级为**离线分镜模板**，界面与测试仍可完整运行。
 
+**WorkBuddy 本机免 Key 一键接入（零依赖，开箱即用）：**
+
+任何下载并运行本程序的开发者或用户，只要本机已安装并登录 WorkBuddy 桌面端，即可直接在 **AI 聊天** 或 **AIGC 动画** 的下拉菜单中选择「本机 WorkBuddy 接入层」，程序会自动完成拉起反代与模型列表拉取：
+
+- **无需 API Key、无需手动开终端、无需单独安装 Node.js**：接入层脚本 `workbuddy_bridge.mjs` 已通过 Qt 资源内嵌进可执行文件（并随构建部署至 `build/bin/tools/`）；未检测到 Node.js 18+ 时，会自动复用 WorkBuddy 桌面端自带的 Electron 运行时（`ELECTRON_RUN_AS_NODE=1`）静默无黑框启动。
+- **跨机器自动发现**：Windows 支持从运行中进程、标准安装路径与卸载注册表自动定位任意盘符下的 WorkBuddy 客户端；macOS / Linux 同步覆盖标准安装目录，并支持通过 `config/workbuddy.json`（参考 `config/workbuddy.example.json`）或环境变量 `WORKBUDDY_APP_EXECUTABLE` / `WORKBUDDY_AUTH_FILE` / `WORKBUDDY_NODE_EXE` / `WORKBUDDY_BRIDGE_PORT` 覆盖。
+- **严格本机安全边界**：反代仅绑定回环地址 `127.0.0.1`（拒绝非回环监听），对 WorkBuddy 安装目录与用户凭据文件严格只读，绝不硬编码或提交任何令牌。
+
 > 演示口令统一为 `demo1234`，CSV 中只保存「FNV-1a 1024 轮 + 每用户独立盐」的摘要，**不存明文**。
 
 ### 8.8 响应性：流式对话与启动计时

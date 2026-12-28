@@ -1278,8 +1278,8 @@ AiChatWidget::ChatBubbleRecord AiChatWidget::makeErrorRecord(
               .arg(reply.usedModel, reply.errorMessage)
         : (cfg.provider == ChatProvider::WorkBuddyLocal
                ? QStringLiteral("%1\n\n**本机 WorkBuddy 接入层排查清单：**\n"
-                                "- ① 程序已支持自动后台启动 `tools/workbuddy_bridge.mjs`，若自动启动失败请确认本机已安装 Node.js 18+ 且端口 `18765` 未被占用；\n"
-                                "- ② 确认本机 WorkBuddy 桌面客户端已登录且凭证未过期；\n"
+                                "- ① 程序已内嵌反代脚本并支持**自动无黑框启动**（优先使用 Node.js 18+，未安装 Node.js 时自动复用 WorkBuddy 自带运行时），若仍启动失败请确认端口 `18765` 未被占用；\n"
+                                "- ② 确认本机已安装并登录 WorkBuddy 桌面客户端且凭证未过期；\n"
                                 "- ③ 点击顶部「测试 / 拉取模型」一键刷新可用模型列表。")
                      .arg(reply.errorMessage)
                : (isAuth401 && cfg.provider == ChatProvider::ZhipuGlm

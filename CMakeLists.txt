@@ -234,6 +234,7 @@ if(TS_BUILD_GUI)
             src/aigc/llm_stream.cpp
             include/aigc/llm_client.h
             include/aigc/llm_stream.h
+            resources/workbuddy.qrc
             ${_TS_WIN_RES}
         )
 
@@ -254,6 +255,9 @@ if(TS_BUILD_GUI)
             target_link_libraries(travel_system PRIVATE Qt6::Multimedia Qt6::MultimediaWidgets)
             target_compile_definitions(travel_system PRIVATE HAVE_QT_MULTIMEDIA=1)
             message(STATUS "Qt6 Multimedia found: in-app AI MP4 video playback enabled")
+        endif()
+        if(WIN32)
+            target_link_libraries(travel_system PRIVATE advapi32)
         endif()
 
         # 主题引擎自检：换算语义正确 + 来回切换不漂移
@@ -280,6 +284,19 @@ if(TS_BUILD_GUI)
         set_target_properties(travel_system PROPERTIES
             WIN32_EXECUTABLE ON
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+        # 部署 WorkBuddy 接入层脚本与示例配置到 build/bin/（可执行文件亦通过 workbuddy.qrc 内嵌副本兜底）
+        add_custom_command(TARGET travel_system POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:travel_system>/tools"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tools/workbuddy_bridge.mjs"
+                    "$<TARGET_FILE_DIR:travel_system>/tools/workbuddy_bridge.mjs"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:travel_system>/config"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/config/workbuddy.example.json"
+                    "$<TARGET_FILE_DIR:travel_system>/config/workbuddy.example.json"
+            COMMENT "deploy WorkBuddy bridge script & example config -> build/bin/"
+            VERBATIM)
 
         # ------------------------------------------------------------------
         # 让 build/bin/ 自包含：构建后把 Qt 运行库、插件与 MinGW 运行时
@@ -349,6 +366,9 @@ if(TS_BUILD_GUI)
             Qt6::Gui
             Qt6::Network
         )
+        if(WIN32)
+            target_link_libraries(test_llm_api PRIVATE advapi32)
+        endif()
         set_target_properties(test_llm_api PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
         add_test(NAME llm_protocol_tests COMMAND test_llm_api)
@@ -387,6 +407,9 @@ if(TS_BUILD_GUI)
             Qt6::Gui
             Qt6::Network
         )
+        if(WIN32)
+            target_link_libraries(stream_probe PRIVATE advapi32)
+        endif()
 
         # 富文本「伪按钮」手动验收工具：验证锚点点击真的会发出 anchorClicked。
         # 不进 ctest——需要 GUI 平台插件，且它测的是交互而不是数据逻辑。
@@ -411,6 +434,7 @@ if(TS_BUILD_GUI)
             include/aigc/aigc_animator.h
             include/aigc/llm_client.h
             include/aigc/llm_stream.h
+            resources/workbuddy.qrc
         )
         target_include_directories(workbuddy_probe PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -420,6 +444,9 @@ if(TS_BUILD_GUI)
             Qt6::Gui
             Qt6::Network
         )
+        if(WIN32)
+            target_link_libraries(workbuddy_probe PRIVATE advapi32)
+        endif()
         set_target_properties(workbuddy_probe PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 

@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/workbuddy">
+        <file alias="workbuddy_bridge.mjs">../tools/workbuddy_bridge.mjs</file>
+    </qresource>
+</RCC>

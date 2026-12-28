@@ -386,6 +386,12 @@ function findWorkBuddyExecutable(explicitPath = "", env = process.env) {
         return undefined;
     }
 
+    // 若当前脚本本身即运行在 WorkBuddy 自带 Electron 运行时（ELECTRON_RUN_AS_NODE=1）下，优先复用当前可执行文件
+    const selfBase = (process.platform === "win32" ? win32.basename(process.execPath) : process.execPath.split("/").pop() || "").toLowerCase();
+    if (selfBase.includes("workbuddy") && existsSync(process.execPath)) {
+        return process.execPath;
+    }
+
     const candidates = [];
     if (process.platform === "win32") {
         const bases = [nonEmpty(env.LOCALAPPDATA), nonEmpty(env.ProgramFiles), nonEmpty(env["ProgramFiles(x86)"])].filter(Boolean);
@@ -417,11 +423,36 @@ function findWorkBuddyExecutable(explicitPath = "", env = process.env) {
                 } catch {}
             }
         }
+    } else {
+        for (const cand of [
+            "/opt/WorkBuddy/workbuddy",
+            "/opt/WorkBuddy/WorkBuddy",
+            "/usr/bin/workbuddy",
+            join(homedir(), ".local", "share", "WorkBuddy", "workbuddy"),
+        ]) {
+            if (existsSync(cand)) return cand;
+        }
     }
     return undefined;
 }
 
+function tryFetchAtRestKeyInProcess() {
+    try {
+        if (typeof process._linkedBinding === "function") {
+            const binding = process._linkedBinding("electron_browser_workbuddy_storage");
+            if (binding && typeof binding.loggerGet === "function") {
+                const payload = String(binding.loggerGet() || "").trim();
+                if (payload) return payload;
+            }
+        }
+    } catch {}
+    return undefined;
+}
+
 function fetchAtRestKeyPayload(executable) {
+    const direct = tryFetchAtRestKeyInProcess();
+    if (direct) return Promise.resolve(direct);
+
     return new Promise((resolvePromise, rejectPromise) => {
         execFile(
             executable,
@@ -542,6 +573,11 @@ class LocalCredentialResolver {
 
     async getAtRestKey(forceRefresh = false) {
         if (!forceRefresh && this.cachedKey) return this.cachedKey;
+        const directPayload = tryFetchAtRestKeyInProcess();
+        if (directPayload) {
+            this.cachedKey = deriveAtRestKey(directPayload);
+            return this.cachedKey;
+        }
         const exe = this.cachedExecutable || findWorkBuddyExecutable(this.cfg.appExecutable);
         if (!exe) {
             throw new Error(
