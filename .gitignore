@@ -132,6 +132,7 @@ venv/
 .env.*.local
 config/secrets.json
 config/local.json
+config/workbuddy.json
 *api_key*
 *secret*
 

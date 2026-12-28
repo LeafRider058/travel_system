@@ -275,7 +275,7 @@ void AiChatWidget::setupUi() {
     compOuterLay->addWidget(composerBox);
 
     auto* footHint = new QLabel(
-        QStringLiteral("支持 17 家主流大模型原生/兼容协议 · 回复中提及全国热门景点时自动附带「一键定位高德实景地图」胶囊"),
+        QStringLiteral("支持 18 家主流大模型及本机 WorkBuddy 接入层 · 回复中提及全国热门景点时自动附带「一键定位高德实景地图」胶囊"),
         composerOuter);
     footHint->setAlignment(Qt::AlignCenter);
     footHint->setStyleSheet(QStringLiteral("color:#94a3b8; font-size:11.5px;"));
@@ -287,6 +287,12 @@ void AiChatWidget::setupUi() {
     // 信号连接
     connect(providerCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &AiChatWidget::onProviderChanged);
+    connect(providerCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        const auto prov = static_cast<ChatProvider>(providerCombo_->currentData().toInt());
+        if (prov == ChatProvider::WorkBuddyLocal && testConnBtn_->isEnabled()) {
+            QTimer::singleShot(0, this, &AiChatWidget::onTestConnection);
+        }
+    });
     connect(modelCombo_, &QComboBox::currentTextChanged, this, [this](const QString&) {
         updateSideStatusCard();
     });
@@ -448,7 +454,7 @@ QWidget* AiChatWidget::createWelcomeStage() {
     // 每行都控制在内容区宽度以内：宁可多一行，也不让长句被窗口裁掉半截
     const WelcomeLine kLines[] = {
         {"兼容 Gemini、Claude、GPT、DeepSeek、通义千问、豆包、Kimi", 13, ink::kMuted, 2},
-        {"智谱、混元、文心、Ollama 等 17 家主流大模型", 13, ink::kMuted, 6},
+        {"智谱、混元、文心、Ollama、本机 WorkBuddy 等 18 个引擎", 13, ink::kMuted, 6},
         {"提及热门景点时自动附带「一键定位高德实景地图」胶囊", 12, ink::kFaint, 10},
     };
     for (const auto& line : kLines) {
@@ -620,6 +626,8 @@ void AiChatWidget::onProviderChanged(int) {
     modelCombo_->setCurrentText(aigc::LlmClient::defaultModel(prov));
     if (prov == ChatProvider::OllamaLocal) {
         apiKeyInput_->setPlaceholderText(QStringLiteral("本地 Ollama 无需 API Key，直接点击「测试 / 拉取模型」或发消息"));
+    } else if (prov == ChatProvider::WorkBuddyLocal) {
+        apiKeyInput_->setPlaceholderText(QStringLiteral("本机 WorkBuddy 接入层免填 Key（自动在后台启动反代，无需手动开终端）"));
     } else if (prov == ChatProvider::GoogleGemini) {
         apiKeyInput_->setPlaceholderText(QStringLiteral("填入 Google Gemini API Key（AIza...），免费层推荐 gemini-3.5-flash-lite"));
     } else if (prov == ChatProvider::AnthropicClaude) {
@@ -657,7 +665,16 @@ void AiChatWidget::onTestConnection() {
     }
     testConnBtn_->setEnabled(false);
     connStatusLabel_->setStyleSheet(QStringLiteral("color:#2563eb; font-weight:600; font-size:12px;"));
-    connStatusLabel_->setText(QStringLiteral("正在连接 %1 并拉取可用模型...").arg(baseUrlInput_->text().trimmed()));
+    if (cfg.provider == ChatProvider::WorkBuddyLocal) {
+        connStatusLabel_->setText(
+            QStringLiteral("正在自动启动/连接本机 WorkBuddy 接入层（%1）并拉取模型...").arg(baseUrlInput_->text().trimmed()));
+        topStatusPill_->setText(QStringLiteral("◌ 正在启动 WorkBuddy..."));
+        topStatusPill_->setStyleSheet(QStringLiteral(
+            "background:#dbeafe; color:#1d4ed8; padding:4px 11px; border-radius:11px;"
+            "font-size:11.5px; font-weight:700;"));
+    } else {
+        connStatusLabel_->setText(QStringLiteral("正在连接 %1 并拉取可用模型...").arg(baseUrlInput_->text().trimmed()));
+    }
     QCoreApplication::processEvents();
 
     const auto res = aigc::LlmClient::testConnectionAndListModels(cfg);
@@ -674,16 +691,21 @@ void AiChatWidget::onTestConnection() {
                 modelCombo_->setCurrentText(prev);
             }
         }
-        topStatusPill_->setText(QStringLiteral("● 在线 · %1 ms").arg(res.elapsedMs));
+        updateSideStatusCard();
+        if (cfg.provider == ChatProvider::WorkBuddyLocal) {
+            topStatusPill_->setText(QStringLiteral("● WorkBuddy · %1 模型").arg(res.models.size()));
+        } else {
+            topStatusPill_->setText(QStringLiteral("● 在线 · %1 ms").arg(res.elapsedMs));
+        }
         topStatusPill_->setStyleSheet(QStringLiteral(
             "background:#d1fae5; color:#047857; padding:4px 11px; border-radius:11px;"
             "font-size:11.5px; font-weight:700;"));
-        updateSideStatusCard();
     } else {
         motion::setExpanded(settingsDrawer_, true);
         drawerToggleBtn_->setText(QStringLiteral("收起密钥面板"));
         connStatusLabel_->setStyleSheet(QStringLiteral("color:#dc2626; font-weight:700; font-size:12px;"));
         connStatusLabel_->setText(QStringLiteral("✖ 连接失败：%1").arg(res.message));
+        updateSideStatusCard();
     }
 }
 
@@ -1254,14 +1276,20 @@ AiChatWidget::ChatBubbleRecord AiChatWidget::makeErrorRecord(
                          "原始返回：%2\n\n"
                          "**建议：** 点击下方绿色按钮一键切换至免费额度友好的 `gemini-3.5-flash-lite` 后重试。")
               .arg(reply.usedModel, reply.errorMessage)
-        : (isAuth401 && cfg.provider == ChatProvider::ZhipuGlm
-               ? QStringLiteral("%1\n\n**智谱 HTTP 401 排查清单：**\n"
-                                "- ① 请确认使用 **智谱开放平台标准「通用 API Key」**（若购买的是「编程套餐 Coding Plan」专属 Key，需在接口地址填 `https://open.bigmodel.cn/api/coding/paas/v4`）；\n"
-                                "- ② 请确认账号已完成实名认证且该 Key 未在控制台删除/停用；\n"
-                                "- ③ 粘贴 Key 时无需手动加 `Bearer `，程序已自动清洗空格与签发鉴权。")
+        : (cfg.provider == ChatProvider::WorkBuddyLocal
+               ? QStringLiteral("%1\n\n**本机 WorkBuddy 接入层排查清单：**\n"
+                                "- ① 程序已支持自动后台启动 `tools/workbuddy_bridge.mjs`，若自动启动失败请确认本机已安装 Node.js 18+ 且端口 `18765` 未被占用；\n"
+                                "- ② 确认本机 WorkBuddy 桌面客户端已登录且凭证未过期；\n"
+                                "- ③ 点击顶部「测试 / 拉取模型」一键刷新可用模型列表。")
                      .arg(reply.errorMessage)
-               : QStringLiteral("%1\n\n建议点右上角 **「⚙ 接口与密钥」** 检查 API Key、模型名或代理 Base URL。")
-                     .arg(reply.errorMessage));
+               : (isAuth401 && cfg.provider == ChatProvider::ZhipuGlm
+                      ? QStringLiteral("%1\n\n**智谱 HTTP 401 排查清单：**\n"
+                                       "- ① 请确认使用 **智谱开放平台标准「通用 API Key」**（若购买的是「编程套餐 Coding Plan」专属 Key，需在接口地址填 `https://open.bigmodel.cn/api/coding/paas/v4`）；\n"
+                                       "- ② 请确认账号已完成实名认证且该 Key 未在控制台删除/停用；\n"
+                                       "- ③ 粘贴 Key 时无需手动加 `Bearer `，程序已自动清洗空格与签发鉴权。")
+                            .arg(reply.errorMessage)
+                      : QStringLiteral("%1\n\n建议点右上角 **「⚙ 接口与密钥」** 检查 API Key、模型名或代理 Base URL。")
+                            .arg(reply.errorMessage)));
     return errRec;
 }
 

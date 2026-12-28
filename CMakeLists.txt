@@ -402,6 +402,27 @@ if(TS_BUILD_GUI)
         set_target_properties(stream_probe PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+        # 本机 WorkBuddy 反向代理端到端验证探针（需先启动 tools/workbuddy_bridge.mjs）
+        add_executable(workbuddy_probe
+            tests/workbuddy_probe.cpp
+            src/aigc/aigc_animator.cpp
+            src/aigc/llm_client.cpp
+            src/aigc/llm_stream.cpp
+            include/aigc/aigc_animator.h
+            include/aigc/llm_client.h
+            include/aigc/llm_stream.h
+        )
+        target_include_directories(workbuddy_probe PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+        )
+        target_link_libraries(workbuddy_probe PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Network
+        )
+        set_target_properties(workbuddy_probe PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
         # 服务器存储端到端自检：用与 GUI 完全相同的 RemoteStore 代码路径
         # 对一个运行中的服务器做「注册 -> 画像 -> 日记」往返验证。
         # 不连数据库、不依赖 GUI，可在 CI 或部署后直接执行。

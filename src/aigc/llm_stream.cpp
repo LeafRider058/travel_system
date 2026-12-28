@@ -95,6 +95,17 @@ bool LlmStreamSession::start(const ChatEndpointConfig& cfg,
         return true;
     }
 
+    if (cfg_.provider == ChatProvider::WorkBuddyLocal) {
+        const QString wbBase = cfg_.apiBaseUrl.empty()
+                                   ? LlmClient::defaultBaseUrl(ChatProvider::WorkBuddyLocal)
+                                   : QString::fromStdString(cfg_.apiBaseUrl).trimmed();
+        QString bridgeErr;
+        if (!LlmClient::ensureWorkBuddyBridgeRunning(wbBase, &bridgeErr)) {
+            startupError_ = bridgeErr;
+            return false;
+        }
+    }
+
     clock_.start();
     beginAttempt();
     return true;
@@ -230,14 +241,22 @@ void LlmStreamSession::onFinished() {
 
     // ---- 失败：先判断值不值得重试 ----
     const QString detail = apiErrorText(rawTail_);
-    const QString reason = detail.isEmpty()
-                               ? (status > 0 ? QStringLiteral("HTTP %1").arg(status)
-                                             : reply_->errorString())
-                               : QStringLiteral("HTTP %1 · %2").arg(status).arg(detail);
+    QString reason = detail.isEmpty()
+                         ? (status > 0 ? QStringLiteral("HTTP %1").arg(status)
+                                       : reply_->errorString())
+                         : QStringLiteral("HTTP %1 · %2").arg(status).arg(detail);
+
+    // 本机 WorkBuddy 接入层未启动或不可用时快速返回可读提示，不盲目重试 3 次白等
+    const bool workBuddyFastFail =
+        (cfg_.provider == ChatProvider::WorkBuddyLocal && (status == 0 || status == 503));
+    if (workBuddyFastFail && status == 0) {
+        reason = QStringLiteral("无法连接本机 WorkBuddy 接入层，请确认接入层已启动且端口正常（%1）")
+                     .arg(reply_->errorString());
+    }
 
     // 已经吐出过内容就不能重试了：重试会让用户看到重复的半截回复。
-    const bool canRetry = accumulated_.isEmpty() && LlmClient::isRetryableStatus(status) &&
-                          attempt_ < kMaxAttempts;
+    const bool canRetry = !workBuddyFastFail && accumulated_.isEmpty() &&
+                          LlmClient::isRetryableStatus(status) && attempt_ < kMaxAttempts;
 
     teardownReply();
 

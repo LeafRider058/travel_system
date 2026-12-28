@@ -1,0 +1,16 @@
+{
+  "host": "127.0.0.1",
+  "port": 18765,
+  "proxyToken": "<OPTIONAL_LOCAL_BRIDGE_TOKEN>",
+  "region": "auto",
+  "authFile": "",
+  "appExecutable": "",
+  "requireRunning": false,
+  "chatModel": "",
+  "aigcModel": "",
+  "chatTimeoutMs": 60000,
+  "jsonTimeoutMs": 30000,
+  "imageTimeoutMs": 180000,
+  "videoTimeoutMs": 600000,
+  "privateData": false
+}

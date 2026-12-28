@@ -1426,7 +1426,7 @@ QWidget* DiaryMainWindow::createAigcTab() {
     row2->setSpacing(8);
     row2->addWidget(new QLabel("动画引擎:"));
     aigcProviderCombo_ = new QComboBox();
-    for (int p = 0; p <= static_cast<int>(AigcProvider::OpenAICompatible); ++p) {
+    for (int p = 0; p <= static_cast<int>(AigcProvider::WorkBuddyLocal); ++p) {
         const auto prov = static_cast<AigcProvider>(p);
         aigcProviderCombo_->addItem(aigc::LlmClient::aigcProviderDisplayName(prov), p);
     }
@@ -1490,6 +1490,12 @@ QWidget* DiaryMainWindow::createAigcTab() {
                 const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
                 refreshModelsForProvider(prov);
             });
+    connect(aigcProviderCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
+        if (prov == AigcProvider::WorkBuddyLocal && aigcPullModelsBtn_ && aigcPullModelsBtn_->isEnabled()) {
+            QTimer::singleShot(0, aigcPullModelsBtn_, &QPushButton::click);
+        }
+    });
 
     auto runSmartDetect = [this, refreshModelsForProvider]() {
         AigcProvider detected = AigcProvider::PollinationsFreeAI;
@@ -1515,7 +1521,11 @@ QWidget* DiaryMainWindow::createAigcTab() {
         const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
         aigcPullModelsBtn_->setEnabled(false);
         aigcProviderLabel_->setStyleSheet("color:#2563eb; font-weight:600;");
-        aigcProviderLabel_->setText("正在测试视觉接口连通性并拉取可用大模型列表...");
+        if (prov == AigcProvider::WorkBuddyLocal) {
+            aigcProviderLabel_->setText("正在自动启动/连接本机 WorkBuddy 接入层并拉取模型列表...");
+        } else {
+            aigcProviderLabel_->setText("正在测试视觉接口连通性并拉取可用大模型列表...");
+        }
         QCoreApplication::processEvents();
 
         const auto res = aigc::LlmClient::listAigcModels(prov, aigcBaseUrlInput_->text(), aigcApiKeyInput_->text());
@@ -1529,6 +1539,13 @@ QWidget* DiaryMainWindow::createAigcTab() {
         if (res.ok) {
             aigcProviderLabel_->setStyleSheet("color:#059669; font-weight:700;");
             aigcProviderLabel_->setText("✔ " + res.message);
+            if (prov == AigcProvider::WorkBuddyLocal && aigcDetectBadge_) {
+                aigcDetectBadge_->setText(
+                    QStringLiteral("✦ WorkBuddy 已连通 · %1 模型").arg(res.models.size()));
+                aigcDetectBadge_->setStyleSheet(
+                    "background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:4px 11px;"
+                    "border-radius:11px; font-size:11.5px; font-weight:700;");
+            }
         } else {
             aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:600;");
             aigcProviderLabel_->setText("提示：" + res.message);
@@ -2334,7 +2351,7 @@ void DiaryMainWindow::refreshAigcDiarySelector() {
 void DiaryMainWindow::syncAigcConfigFromSaved() {
     if (!aigcProviderCombo_ || !aigcModelCombo_ || !aigcApiKeyInput_ || !aigcBaseUrlInput_) return;
     const auto saved = aigc::AigcAnimator::loadDefaultConfig();
-    if (saved.apiKey.empty()) {
+    if (saved.apiKey.empty() && saved.provider != AigcProvider::WorkBuddyLocal) {
         return;
     }
     const QSignalBlocker b1(aigcProviderCombo_);
@@ -2353,10 +2370,13 @@ void DiaryMainWindow::syncAigcConfigFromSaved() {
     aigcModelCombo_->clear();
     const QStringList presets = aigc::LlmClient::presetAigcModels(targetProv);
     aigcModelCombo_->addItems(presets);
-    // 仅当保存的模型名属于当前视觉引擎的预设系列时才恢复，防止把对话/Gemini 模型名误塞给智谱视频接口！
+    // 仅当保存的模型名属于当前视觉引擎的预设系列时才恢复（WorkBuddy 本机接入层动态支持全部拉取到的模型，直接保留）
     if (!saved.modelName.empty()) {
         const QString m = QString::fromStdString(saved.modelName).trimmed();
-        if (presets.contains(m)) {
+        if (targetProv == AigcProvider::WorkBuddyLocal) {
+            if (aigcModelCombo_->findText(m) < 0) aigcModelCombo_->insertItem(0, m);
+            aigcModelCombo_->setCurrentText(m);
+        } else if (presets.contains(m)) {
             aigcModelCombo_->setCurrentText(m);
         }
     }
@@ -2381,7 +2401,8 @@ void DiaryMainWindow::syncAigcConfigFromSaved() {
 
 void DiaryMainWindow::runAigcDemo() {
     if (mainTabs_) mainTabs_->setCurrentIndex(2);
-    if (aigcApiKeyInput_ && aigcApiKeyInput_->text().trimmed().isEmpty()) {
+    const auto curProv = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
+    if (curProv != AigcProvider::WorkBuddyLocal && aigcApiKeyInput_ && aigcApiKeyInput_->text().trimmed().isEmpty()) {
         const int idx = aigcProviderCombo_->findData(static_cast<int>(AigcProvider::PollinationsFreeAI));
         if (idx >= 0) aigcProviderCombo_->setCurrentIndex(idx);
     }
@@ -2413,7 +2434,9 @@ void DiaryMainWindow::onGenerateAigc() {
         cfg.apiKey = aigc::LlmClient::sanitizeApiKey(aigcApiKeyInput_->text()).toStdString();
     }
 
-    if (cfg.provider != AigcProvider::PollinationsFreeAI && cfg.apiKey.empty()) {
+    if (cfg.provider != AigcProvider::PollinationsFreeAI &&
+        cfg.provider != AigcProvider::WorkBuddyLocal &&
+        cfg.apiKey.empty()) {
         aigcProviderLabel_->setText("提示：当前所选大模型未填 API Key，已自动回退到免 Key 30fps 2.5D 实景电影模式...");
         aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:600;");
         cfg.provider = AigcProvider::PollinationsFreeAI;

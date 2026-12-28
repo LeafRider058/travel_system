@@ -33,6 +33,14 @@ struct ChatReply {
     int retryCount = 0;
 };
 
+struct WorkBuddyBridgeSettings {
+    QString baseUrl = QStringLiteral("http://127.0.0.1:18765/v1");
+    QString proxyToken;
+    QString chatModel;
+    QString aigcModel;
+    int timeoutMs = 60000;
+};
+
 struct ModelListResult {
     bool ok = false;
     QStringList models;
@@ -53,6 +61,10 @@ public:
     // 密钥清洗（去除首尾空白、误粘贴的 Bearer 前缀、引号及零宽不可见字符）与官方地址判定
     static QString sanitizeApiKey(const QString& raw);
     static bool isOfficialDefaultBaseUrl(const QString& url);
+    static WorkBuddyBridgeSettings loadWorkBuddyBridgeSettings();
+    static bool ensureWorkBuddyBridgeRunning(const QString& baseUrl = QString(),
+                                             QString* outError = nullptr,
+                                             bool autoStart = true);
     static QString buildZhipuJwtToken(const QString& apiKey);
 
     // 智能识别 API Key / Base URL 对应的对话与 AIGC 视觉引擎

@@ -175,7 +175,8 @@ enum class AigcProvider : uint8_t {
     DashScopeWanx = 7,        // 阿里云百炼 通义万相 Wanx 生图 API
     VolcengineSeedream = 8,   // 字节火山方舟 豆包 Seedream 生图 API
     SiliconFlowFlux = 9,      // 硅基流动 FLUX.1-schnell 生图 API
-    OpenAICompatible = 10     // OpenAI DALL-E 3 / gpt-image-1 / 兼容中转 API
+    OpenAICompatible = 10,    // OpenAI DALL-E 3 / gpt-image-1 / 兼容中转 API
+    WorkBuddyLocal = 11       // 本机 WorkBuddy 反向代理接入层（支持文生图 / 文生视频 / AI 分镜创作）
 };
 
 enum class ChatProvider : uint8_t {
@@ -195,7 +196,8 @@ enum class ChatProvider : uint8_t {
     XaiGrok = 13,          // xAI Grok
     OpenRouter = 14,       // OpenRouter 全球主流模型聚合
     OllamaLocal = 15,      // 本地大模型 Ollama（免 Key 离线）
-    OpenAICompatible = 16  // 自定义 OpenAI 兼容 / OneAPI / NewAPI 中转站
+    OpenAICompatible = 16, // 自定义 OpenAI 兼容 / OneAPI / NewAPI 中转站
+    WorkBuddyLocal = 17    // 本机 WorkBuddy 反向代理接入层（通过本地 OpenAI 兼容接口调用）
 };
 
 struct ChatMessage {

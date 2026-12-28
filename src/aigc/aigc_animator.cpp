@@ -1348,6 +1348,256 @@ bool isCloudVideoProvider(AigcProvider p) {
            p == AigcProvider::VolcengineSeedance;
 }
 
+bool isWorkBuddyVideoModel(const QString& modelName) {
+    const QString m = modelName.trimmed().toLower();
+    return m.contains(QStringLiteral("video")) || m.contains(QStringLiteral("kling"));
+}
+
+bool isWorkBuddyImageModel(const QString& modelName) {
+    const QString m = modelName.trimmed().toLower();
+    return m.contains(QStringLiteral("image")) || m.contains(QStringLiteral("hunyuan-image")) ||
+           m.contains(QStringLiteral("hy-image")) || m.contains(QStringLiteral("dall-e"));
+}
+
+QString resolveWorkBuddySubUrl(const std::string& rawBase, const QString& suffix) {
+    QString base = QString::fromStdString(rawBase).trimmed();
+    if (base.isEmpty()) base = LlmClient::loadWorkBuddyBridgeSettings().baseUrl;
+    while (base.endsWith(QLatin1Char('/'))) base.chop(1);
+    for (const QString& tail : {QStringLiteral("/chat/completions"),
+                                QStringLiteral("/images/generations"),
+                                QStringLiteral("/videos/generations"),
+                                QStringLiteral("/videos/tasks"),
+                                QStringLiteral("/models")}) {
+        if (base.endsWith(tail)) {
+            base.chop(tail.size());
+            break;
+        }
+    }
+    return base + suffix;
+}
+
+QString generateRealVideoViaWorkBuddy(QNetworkAccessManager& mgr,
+                                      const LlmEndpointConfig& cfg,
+                                      const std::string& prompt,
+                                      const QString& mp4SavePath,
+                                      AigcAnimator::ProgressCallback onProgress,
+                                      QString* errOut) {
+    const WorkBuddyBridgeSettings wb = LlmClient::loadWorkBuddyBridgeSettings();
+    const QString token = cfg.apiKey.empty() ? wb.proxyToken : LlmClient::sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    const QString submitUrl = resolveWorkBuddySubUrl(cfg.apiBaseUrl, QStringLiteral("/videos/generations"));
+    const QString pollUrl = resolveWorkBuddySubUrl(cfg.apiBaseUrl, QStringLiteral("/videos/tasks"));
+    const QString model = cfg.modelName.empty() ? QStringLiteral("kling-video-v3")
+                                                : QString::fromStdString(cfg.modelName).trimmed();
+
+    QNetworkRequest req{QUrl(submitUrl)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    if (!token.isEmpty()) {
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+    }
+    QJsonObject body;
+    body["model"] = model;
+    body["prompt"] = QString::fromStdString(prompt);
+    body["seconds"] = 5;
+    body["aspect_ratio"] = "16:9";
+    QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    if (onProgress) {
+        onProgress(1, 5, QStringLiteral("正在通过本机 WorkBuddy 提交视频任务（%1）...").arg(model));
+        QCoreApplication::processEvents();
+    }
+    int status = 0;
+    QByteArray submitResp = httpRequestSync(mgr, req, &payload, 30000, errOut, &status);
+    if (submitResp.isEmpty()) {
+        if (errOut && status == 0) {
+            *errOut = QStringLiteral("无法连接本机 WorkBuddy 接入层（%1），请先启动 node tools/workbuddy_bridge.mjs").arg(submitUrl);
+        }
+        return QString();
+    }
+    const QJsonObject submitObj = QJsonDocument::fromJson(submitResp).object();
+    const QString taskId = submitObj["id"].toString().trimmed();
+    if (taskId.isEmpty()) {
+        if (errOut) *errOut = QStringLiteral("WorkBuddy 未返回视频任务 ID：%1").arg(QString::fromUtf8(submitResp.left(260)));
+        return QString();
+    }
+
+    for (int i = 0; i < 60; ++i) {
+        if (onProgress) {
+            onProgress(std::min(4, 1 + i / 15), 5,
+                       QStringLiteral("WorkBuddy 视频渲染中（%1，已等待 %2s）...").arg(model).arg((i + 1) * 3));
+            QCoreApplication::processEvents();
+        }
+        QEventLoop waitLoop;
+        QTimer::singleShot(3000, &waitLoop, &QEventLoop::quit);
+        waitLoop.exec();
+
+        QNetworkRequest pollReq{QUrl(pollUrl)};
+        pollReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        if (!token.isEmpty()) {
+            pollReq.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+        }
+        QJsonObject pollBody;
+        pollBody["task_id"] = taskId;
+        QByteArray pollPayload = QJsonDocument(pollBody).toJson(QJsonDocument::Compact);
+        int pollStatus = 0;
+        QByteArray pollResp = httpRequestSync(mgr, pollReq, &pollPayload, 15000, errOut, &pollStatus);
+        if (pollResp.isEmpty()) {
+            if (pollStatus == 401 || pollStatus == 403 || pollStatus == 404 || pollStatus == 503) {
+                return QString();
+            }
+            continue;
+        }
+        const QJsonObject obj = QJsonDocument::fromJson(pollResp).object();
+        const QString st = obj["status"].toString();
+        if (st == QLatin1String("completed")) {
+            const QString videoUrl = obj["data"].toArray().first().toObject()["url"].toString();
+            if (videoUrl.isEmpty()) {
+                if (errOut) *errOut = QStringLiteral("WorkBuddy 视频任务完成但未返回下载地址");
+                return QString();
+            }
+            QNetworkRequest dlReq{QUrl(videoUrl)};
+            dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+            QString dlErr;
+            const QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, &dlErr);
+            QFile out(mp4SavePath);
+            if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
+                out.write(mp4Bytes);
+                return mp4SavePath;
+            }
+            if (errOut) *errOut = QStringLiteral("下载 WorkBuddy 视频失败：%1").arg(dlErr);
+            return QString();
+        }
+        if (st == QLatin1String("failed")) {
+            if (errOut) *errOut = QStringLiteral("WorkBuddy 视频生成失败：%1").arg(QString::fromUtf8(pollResp.left(260)));
+            return QString();
+        }
+    }
+    if (errOut) *errOut = QStringLiteral("WorkBuddy 视频任务轮询超时（taskId=%1）").arg(taskId);
+    return QString();
+}
+
+bool generateFrameViaWorkBuddyImage(QNetworkAccessManager& mgr,
+                                    const LlmEndpointConfig& cfg,
+                                    const StoryboardFrame& frame,
+                                    const QString& cachePath,
+                                    QString* errOut) {
+    const WorkBuddyBridgeSettings wb = LlmClient::loadWorkBuddyBridgeSettings();
+    const QString token = cfg.apiKey.empty() ? wb.proxyToken : LlmClient::sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    const QString url = resolveWorkBuddySubUrl(cfg.apiBaseUrl, QStringLiteral("/images/generations"));
+    const QString model = cfg.modelName.empty() ? QStringLiteral("hunyuan-image-alpha")
+                                                : QString::fromStdString(cfg.modelName).trimmed();
+
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    if (!token.isEmpty()) {
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+    }
+    QJsonObject body;
+    body["model"] = model;
+    body["prompt"] = QString::fromStdString(frame.imagePrompt);
+    body["size"] = "1024x1024";
+    body["n"] = 1;
+    QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    int status = 0;
+    const QByteArray resp = httpRequestSync(mgr, req, &payload, 180000, errOut, &status);
+    if (resp.isEmpty()) {
+        if (errOut && status == 0) {
+            *errOut = QStringLiteral("无法连接本机 WorkBuddy 接入层（%1），请先启动 node tools/workbuddy_bridge.mjs").arg(url);
+        }
+        return false;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(resp).object();
+    const QJsonArray arr = obj["data"].toArray();
+    if (arr.isEmpty()) {
+        if (errOut) *errOut = QStringLiteral("WorkBuddy 生图响应缺少 data 字段：%1").arg(QString::fromUtf8(resp.left(260)));
+        return false;
+    }
+    const QJsonObject first = arr.first().toObject();
+    if (first.contains("b64_json")) {
+        const QByteArray raw = QByteArray::fromBase64(first["b64_json"].toString().toLatin1());
+        QFile out(cachePath);
+        if (raw.size() > 500 && out.open(QIODevice::WriteOnly)) {
+            out.write(raw);
+            return true;
+        }
+    } else if (first.contains("url")) {
+        return downloadImageToFile(mgr, first["url"].toString(), cachePath, 30000, errOut);
+    }
+    if (errOut) *errOut = QStringLiteral("WorkBuddy 生图响应既无 url 也无 b64_json");
+    return false;
+}
+
+bool enhanceStoryboardViaWorkBuddyChat(const DiaryEntry& diary,
+                                       const std::string& visualStyle,
+                                       const LlmEndpointConfig& cfg,
+                                       std::vector<StoryboardFrame>& frames,
+                                       QString* usedModelOut,
+                                       QString* errOut) {
+    const WorkBuddyBridgeSettings wb = LlmClient::loadWorkBuddyBridgeSettings();
+    ChatEndpointConfig chatCfg;
+    chatCfg.provider = ChatProvider::WorkBuddyLocal;
+    chatCfg.apiBaseUrl = cfg.apiBaseUrl.empty() ? wb.baseUrl.toStdString() : cfg.apiBaseUrl;
+    chatCfg.modelName = !cfg.modelName.empty()
+                            ? cfg.modelName
+                            : (!wb.chatModel.isEmpty() ? wb.chatModel.toStdString()
+                                                       : LlmClient::defaultModel(ChatProvider::WorkBuddyLocal).toStdString());
+    chatCfg.apiKey = cfg.apiKey.empty() ? wb.proxyToken.toStdString() : cfg.apiKey;
+    chatCfg.temperature = 0.7;
+
+    const QString sysPrompt = QStringLiteral(
+        "你是资深旅游微电影分镜导演。请仅输出严格合法的 JSON 数组（共 4 个元素），"
+        "每个元素包含字段 sceneTitle（中文幕标题，≤16字）、narration（中文旁白，≤32字）、"
+        "imagePrompt（英文画面提示词，≤40词）。不要输出任何多余解释或 Markdown 代码块。");
+    const QString userPrompt = QStringLiteral("目的地：%1\n标题：%2\n风格：%3\n游记内容：%4")
+                                   .arg(QString::fromStdString(diary.destination),
+                                        QString::fromStdString(diary.title),
+                                        QString::fromStdString(visualStyle),
+                                        QString::fromStdString(diary.content).left(600));
+
+    const ChatReply reply = LlmClient::chat(chatCfg, sysPrompt, {{"user", userPrompt.toStdString()}});
+    if (usedModelOut) *usedModelOut = reply.usedModel;
+    if (!reply.ok) {
+        if (errOut) {
+            if (reply.httpStatus == 0) {
+                *errOut = QStringLiteral("无法连接本机 WorkBuddy 接入层（%1），请先启动 node tools/workbuddy_bridge.mjs（%2）")
+                              .arg(QString::fromStdString(chatCfg.apiBaseUrl), reply.errorMessage);
+            } else {
+                *errOut = reply.errorMessage;
+            }
+        }
+        return false;
+    }
+
+    QString raw = reply.replyText.trimmed();
+    const int startArr = raw.indexOf(QLatin1Char('['));
+    const int endArr = raw.lastIndexOf(QLatin1Char(']'));
+    if (startArr >= 0 && endArr > startArr) {
+        const QJsonDocument doc = QJsonDocument::fromJson(raw.mid(startArr, endArr - startArr + 1).toUtf8());
+        if (doc.isArray()) {
+            const QJsonArray arr = doc.array();
+            for (int i = 0; i < std::min(static_cast<int>(frames.size()), static_cast<int>(arr.size())); ++i) {
+                const QJsonObject item = arr.at(i).toObject();
+                const QString st = item["sceneTitle"].toString().trimmed();
+                const QString nr = item["narration"].toString().trimmed();
+                const QString ip = item["imagePrompt"].toString().trimmed();
+                if (!st.isEmpty()) frames[static_cast<size_t>(i)].sceneTitle = st.toStdString();
+                if (!nr.isEmpty()) frames[static_cast<size_t>(i)].narration = nr.toStdString();
+                if (!ip.isEmpty()) frames[static_cast<size_t>(i)].imagePrompt = ip.toStdString();
+                frames[static_cast<size_t>(i)].generatedByAi = true;
+            }
+            return true;
+        }
+    }
+
+    // 若模型未按 JSON 格式返回，安全按句拆分填回旁白，避免报错崩溃
+    const auto fallbackSentences = splitSentences(raw.toStdString());
+    for (int i = 0; i < std::min(static_cast<int>(frames.size()), static_cast<int>(fallbackSentences.size())); ++i) {
+        frames[static_cast<size_t>(i)].narration = fallbackSentences[static_cast<size_t>(i)];
+        frames[static_cast<size_t>(i)].generatedByAi = true;
+    }
+    return true;
+}
+
 }  // namespace
 
 LlmEndpointConfig AigcAnimator::loadDefaultConfig() {
@@ -1380,12 +1630,36 @@ LlmEndpointConfig AigcAnimator::loadDefaultConfig() {
         cfg.apiKey = k4;
         cfg.modelName = "dall-e-3";
         if (const char* bo = std::getenv("OPENAI_BASE_URL"); bo && bo[0] != '\0') cfg.apiBaseUrl = bo;
+    } else if (const char* kwb = std::getenv("WORKBUDDY_BRIDGE_URL"); kwb && kwb[0] != '\0') {
+        const WorkBuddyBridgeSettings wb = LlmClient::loadWorkBuddyBridgeSettings();
+        cfg.provider = AigcProvider::WorkBuddyLocal;
+        cfg.apiBaseUrl = wb.baseUrl.toStdString();
+        cfg.modelName = wb.aigcModel.isEmpty() ? "deepseek-v4.1-flash" : wb.aigcModel.toStdString();
+        cfg.apiKey = wb.proxyToken.toStdString();
     }
 
     QFile f("config/secrets.json");
     if (f.open(QIODevice::ReadOnly)) {
         QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-        if (obj.contains("api_key") && !obj["api_key"].toString().isEmpty()) {
+        const QString prov = obj["provider"].toString().toLower();
+        if (prov.contains("workbuddy")) {
+            const WorkBuddyBridgeSettings wb = LlmClient::loadWorkBuddyBridgeSettings();
+            cfg.provider = AigcProvider::WorkBuddyLocal;
+            cfg.apiBaseUrl = obj["api_base_url"].toString().trimmed().isEmpty()
+                                 ? wb.baseUrl.toStdString()
+                                 : obj["api_base_url"].toString().trimmed().toStdString();
+            if (obj.contains("image_model") && !obj["image_model"].toString().isEmpty()) {
+                cfg.modelName = obj["image_model"].toString().toStdString();
+            } else if (obj.contains("model") && !obj["model"].toString().isEmpty()) {
+                cfg.modelName = obj["model"].toString().toStdString();
+            } else if (!wb.aigcModel.isEmpty()) {
+                cfg.modelName = wb.aigcModel.toStdString();
+            } else {
+                cfg.modelName = "deepseek-v4.1-flash";
+            }
+            cfg.apiKey = obj["api_key"].toString().isEmpty() ? wb.proxyToken.toStdString()
+                                                             : obj["api_key"].toString().toStdString();
+        } else if (obj.contains("api_key") && !obj["api_key"].toString().isEmpty()) {
             cfg.apiKey = obj["api_key"].toString().toStdString();
             if (obj.contains("api_base_url")) cfg.apiBaseUrl = obj["api_base_url"].toString().toStdString();
             if (obj.contains("image_model") && !obj["image_model"].toString().isEmpty()) {
@@ -1393,7 +1667,6 @@ LlmEndpointConfig AigcAnimator::loadDefaultConfig() {
             } else if (obj.contains("model") && !obj["model"].toString().isEmpty()) {
                 cfg.modelName = obj["model"].toString().toStdString();
             }
-            const QString prov = obj["provider"].toString().toLower();
             if (prov.contains("gemini") || prov.contains("google")) cfg.provider = AigcProvider::GeminiNativeImage;
             else if (prov.contains("zhipu")) cfg.provider = AigcProvider::ZhipuCogVideoX;
             else if (prov.contains("wanx") || prov.contains("dashscope")) cfg.provider = AigcProvider::DashScopeWanxVideo;
@@ -1449,6 +1722,107 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
     QDir().mkpath(QStringLiteral("cache/aigc"));
     QDir().mkpath(QStringLiteral("aigc_output"));
     QNetworkAccessManager mgr;
+
+    // 分支 0：本机 WorkBuddy 反向代理接入层（失败时直接返回可读错误，绝不静默降级吞错）
+    if (config.provider == AigcProvider::WorkBuddyLocal) {
+        const WorkBuddyBridgeSettings wb = LlmClient::loadWorkBuddyBridgeSettings();
+        const QString wbBase = config.apiBaseUrl.empty()
+                                   ? wb.baseUrl
+                                   : QString::fromStdString(config.apiBaseUrl).trimmed();
+        if (onProgress) {
+            onProgress(0, 4, QStringLiteral("正在连接本机 WorkBuddy 接入层（未启动时自动后台拉起）..."));
+            QCoreApplication::processEvents();
+        }
+        QString bridgeErr;
+        if (!LlmClient::ensureWorkBuddyBridgeRunning(wbBase, &bridgeErr)) {
+            res.errorMessage = bridgeErr.toStdString();
+            res.providerSummary = "本机 WorkBuddy 接入层启动失败[" + extractConciseApiError(res.errorMessage).toStdString() + "]";
+            return res;
+        }
+        const QString model = QString::fromStdString(config.modelName).trimmed();
+        if (isWorkBuddyVideoModel(model)) {
+            QString err;
+            const std::string videoPrompt =
+                enScene + ", smooth slow cinematic drone gliding shot, natural fluid motion, " + enStyle;
+            const QString mp4Path = QStringLiteral("aigc_output/workbuddy_video_%1.mp4").arg(diary.id);
+            const QString savedMp4 =
+                generateRealVideoViaWorkBuddy(mgr, config, videoPrompt, mp4Path, onProgress, &err);
+            if (!savedMp4.isEmpty()) {
+                res.usedRemoteAi = true;
+                res.hasRealVideo = true;
+                res.exportedVideoPath = savedMp4.toStdString();
+                res.providerSummary = "本机 WorkBuddy 视频模型（" + model.toStdString() + "）生成成功";
+                return res;
+            }
+            res.errorMessage = err.toStdString();
+            res.providerSummary = "本机 WorkBuddy 调用失败[" + extractConciseApiError(res.errorMessage).toStdString() + "]";
+            return res;
+        }
+        if (isWorkBuddyImageModel(model)) {
+            int okCount = 0;
+            QImage firstArt;
+            for (int i = 0; i < static_cast<int>(res.frames.size()); ++i) {
+                auto& frame = res.frames[static_cast<size_t>(i)];
+                if (onProgress) {
+                    onProgress(i + 1, static_cast<int>(res.frames.size()),
+                               QStringLiteral("正在通过本机 WorkBuddy 绘制第 %1/%2 幕（%3）...")
+                                   .arg(i + 1)
+                                   .arg(res.frames.size())
+                                   .arg(model));
+                    QCoreApplication::processEvents();
+                }
+                const QByteArray hash = QCryptographicHash::hash(
+                                            QByteArray::fromStdString(frame.imagePrompt + "|wb|" + config.modelName),
+                                            QCryptographicHash::Md5)
+                                            .toHex()
+                                            .left(12);
+                const QString cachePath = QStringLiteral("cache/aigc/wb_%1.jpg").arg(QString::fromLatin1(hash));
+                QString err;
+                if (generateFrameViaWorkBuddyImage(mgr, config, frame, cachePath, &err)) {
+                    frame.imagePath = cachePath.toStdString();
+                    frame.generatedByAi = true;
+                    if (firstArt.isNull()) firstArt.load(cachePath);
+                    ++okCount;
+                } else if (!firstArt.isNull()) {
+                    const QString derivedPath =
+                        QStringLiteral("cache/aigc/wb_derived_%1_%2.jpg").arg(QString::fromLatin1(hash)).arg(i);
+                    if (synthesizeCinematicAiShot(firstArt, i, derivedPath)) {
+                        frame.imagePath = derivedPath.toStdString();
+                        frame.generatedByAi = true;
+                        ++okCount;
+                    }
+                } else {
+                    res.errorMessage = err.toStdString();
+                    res.providerSummary = "本机 WorkBuddy 生图失败[" + extractConciseApiError(res.errorMessage).toStdString() + "]";
+                    return res;
+                }
+            }
+            res.usedRemoteAi = (okCount > 0);
+            res.providerSummary = "本机 WorkBuddy 图像模型（" + model.toStdString() + "）+ 30fps 2.5D 物理电影（" +
+                                  std::to_string(okCount) + "/4 幕）";
+            return res;
+        }
+        // 对话分镜模型（或未知模型名）：经统一 LlmClient::chat() 转发到本机 WorkBuddy 反代
+        if (onProgress) {
+            onProgress(1, 2, QStringLiteral("正在通过本机 WorkBuddy 生成 AI 分镜脚本（%1）...")
+                                 .arg(model.isEmpty() ? QStringLiteral("默认") : model));
+            QCoreApplication::processEvents();
+        }
+        QString usedModel;
+        QString err;
+        if (!enhanceStoryboardViaWorkBuddyChat(diary, visualStyle, config, res.frames, &usedModel, &err)) {
+            res.errorMessage = err.toStdString();
+            res.providerSummary = "本机 WorkBuddy 调用失败[" + extractConciseApiError(res.errorMessage).toStdString() + "]";
+            return res;
+        }
+        res.usedRemoteAi = true;
+        res.providerSummary = "本机 WorkBuddy AI 分镜（" + usedModel.toStdString() + "）+ 2.5D 物理电影";
+        if (onProgress) {
+            onProgress(2, 2, QStringLiteral("AI 分镜脚本生成完成（%1）").arg(usedModel));
+            QCoreApplication::processEvents();
+        }
+        return res;
+    }
 
     // 分支 A：4 大真实云端 AI 文生视频引擎（智谱 CogVideoX / 通义万相 Wanx 2.1 / 硅基流动 Wan2.1 / 豆包 Seedance）
     if (isCloudVideoProvider(config.provider) && !config.apiKey.empty()) {

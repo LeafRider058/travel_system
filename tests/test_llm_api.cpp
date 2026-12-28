@@ -13,15 +13,16 @@ using namespace travel::aigc;
 
 static void testAllProviderPresetsAndUrls() {
     const auto providers = LlmClient::allChatProviders();
-    assert(providers.size() == 17);
+    assert(providers.size() == 18);
     for (ChatProvider p : providers) {
         assert(!LlmClient::defaultBaseUrl(p).isEmpty());
         assert(!LlmClient::defaultModel(p).isEmpty());
         assert(!LlmClient::presetModels(p).isEmpty());
         assert(!LlmClient::providerDisplayName(p).isEmpty());
     }
-    // 本地 Ollama 必须允许免 Key 直连，其余云厂商需要 Key
+    // 本地 Ollama 与本机 WorkBuddy 接入层允许免 Key 直连，其余云厂商需要 Key
     assert(!LlmClient::providerRequiresApiKey(ChatProvider::OllamaLocal));
+    assert(!LlmClient::providerRequiresApiKey(ChatProvider::WorkBuddyLocal));
     assert(LlmClient::providerRequiresApiKey(ChatProvider::GoogleGemini));
     assert(LlmClient::providerRequiresApiKey(ChatProvider::AnthropicClaude));
 
@@ -154,6 +155,10 @@ static void testSmartProviderDetection() {
            cp == ChatProvider::BaiduQianfan);
     assert(LlmClient::detectChatProvider("", "http://localhost:11434/v1", &cp, &why) &&
            cp == ChatProvider::OllamaLocal);
+    assert(LlmClient::detectChatProvider("", "http://127.0.0.1:18765/v1", &cp, &why) &&
+           cp == ChatProvider::WorkBuddyLocal);
+    assert(LlmClient::detectAigcProvider("", "http://127.0.0.1:18765/v1", &ap, &why) &&
+           ap == AigcProvider::WorkBuddyLocal);
     assert(LlmClient::detectChatProvider("sk-xxx", "https://ark.cn-beijing.volces.com/api/v3", &cp, &why) &&
            cp == ChatProvider::VolcengineDoubao);
 
@@ -292,6 +297,31 @@ static void testStreamDeltaAndCache() {
           "missing API key rejected before any network call");
     cfg.apiKey = "sk-test";
 
+    // WorkBuddyLocal 免 Key 请求构造 & 推理模型 delta.reasoning_content 兼容
+    ChatEndpointConfig wbCfg;
+    wbCfg.provider = ChatProvider::WorkBuddyLocal;
+    wbCfg.apiBaseUrl = "http://127.0.0.1:18765/v1";
+    wbCfg.modelName = "deepseek-v4.1-flash";
+    const auto wbReq = LlmClient::buildChatHttpRequest(wbCfg, "sys", hist, true);
+    check(wbReq.error.isEmpty() && wbReq.request.url().toString() == "http://127.0.0.1:18765/v1/chat/completions",
+          "WorkBuddyLocal allows empty apiKey and targets local bridge");
+
+    t.clear();
+    done = false;
+    check(LlmClient::parseStreamDelta(ChatProvider::WorkBuddyLocal,
+                                      R"({"choices":[{"delta":{"reasoning_content":"思考中"}}]})", &t, &done) &&
+              t == QStringLiteral("思考中"),
+          "WorkBuddyLocal stream delta extracts reasoning_content");
+
+    // WorkBuddy 接入层自动拉起边界校验（纯离线：非回环地址直接放行；autoStart=false 且端口未监听返回可读错误）
+    QString bridgeErr;
+    check(LlmClient::ensureWorkBuddyBridgeRunning(QStringLiteral("https://example.invalid/v1"), &bridgeErr, false),
+          "ensureWorkBuddyBridgeRunning skips non-loopback endpoints");
+    bridgeErr.clear();
+    check(!LlmClient::ensureWorkBuddyBridgeRunning(QStringLiteral("http://127.0.0.1:18799/v1"), &bridgeErr, false) &&
+              !bridgeErr.isEmpty(),
+          "ensureWorkBuddyBridgeRunning returns readable error when autoStart=false and port is closed");
+
     // ---- 回复缓存 ----
     LlmClient::clearReplyCache();
     ChatReply cached;
@@ -345,6 +375,6 @@ int main(int argc, char** argv) {
         std::cout << "STREAM/CACHE TESTS FAILED: " << gStreamFailures << "\n";
         return 1;
     }
-    std::cout << "ALL 17-PROVIDER LLM PROTOCOL UNIT TESTS PASSED!\n";
+    std::cout << "ALL 18-PROVIDER LLM PROTOCOL UNIT TESTS PASSED!\n";
     return 0;
 }

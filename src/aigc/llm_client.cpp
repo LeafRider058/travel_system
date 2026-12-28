@@ -1,11 +1,13 @@
 #include "aigc/llm_client.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -14,14 +16,24 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QHash>
+#include <QStandardPaths>
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
 #include <cstdlib>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace travel::aigc {
 
@@ -111,6 +123,173 @@ HttpResult runHttpSync(const QNetworkRequest& req, const QByteArray* postPayload
     return res;
 }
 
+void waitQuietlyMs(int ms) {
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+QString findWorkBuddyScriptPath(QString* outProjectRoot = nullptr) {
+    const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString envScript = env.value(QStringLiteral("WORKBUDDY_BRIDGE_SCRIPT")).trimmed();
+    if (!envScript.isEmpty() && QFileInfo::exists(envScript)) {
+        const QFileInfo fi(envScript);
+        if (outProjectRoot) {
+            QDir dir = fi.absoluteDir();
+            if (dir.dirName().compare(QStringLiteral("tools"), Qt::CaseInsensitive) == 0) {
+                dir.cdUp();
+            }
+            *outProjectRoot = dir.canonicalPath();
+        }
+        return fi.canonicalFilePath();
+    }
+
+    QStringList roots;
+    roots.append(QDir::currentPath());
+    if (QCoreApplication::instance() != nullptr) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        roots << appDir
+              << QDir(appDir).absoluteFilePath(QStringLiteral(".."))
+              << QDir(appDir).absoluteFilePath(QStringLiteral("../.."))
+              << QDir(appDir).absoluteFilePath(QStringLiteral("../../.."));
+    }
+    roots << QDir::current().absoluteFilePath(QStringLiteral(".."))
+          << QDir::current().absoluteFilePath(QStringLiteral("../.."));
+
+    for (const QString& r : roots) {
+        const QString clean = QDir(r).canonicalPath();
+        if (clean.isEmpty()) continue;
+        const QString candidate = clean + QStringLiteral("/tools/workbuddy_bridge.mjs");
+        if (QFileInfo::exists(candidate)) {
+            if (outProjectRoot) *outProjectRoot = clean;
+            return candidate;
+        }
+    }
+    return QString();
+}
+
+QString findNodeExecutable() {
+    const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    QStringList candidates;
+
+    const QString overrideNode = env.value(QStringLiteral("WORKBUDDY_NODE_EXE")).trimmed();
+    if (!overrideNode.isEmpty()) candidates.append(overrideNode);
+
+    const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("node"));
+    if (!fromPath.isEmpty()) candidates.append(fromPath);
+
+#ifdef Q_OS_WIN
+    const QString home = QDir::homePath();
+    const QString localAppData = env.value(QStringLiteral("LOCALAPPDATA")).trimmed();
+    const QString appData = env.value(QStringLiteral("APPDATA")).trimmed();
+    const QString programFiles = env.value(QStringLiteral("ProgramFiles")).trimmed();
+    const QString programFilesX86 = env.value(QStringLiteral("ProgramFiles(x86)")).trimmed();
+
+    if (!programFiles.isEmpty()) candidates << (programFiles + QStringLiteral("/nodejs/node.exe"));
+    if (!programFilesX86.isEmpty()) candidates << (programFilesX86 + QStringLiteral("/nodejs/node.exe"));
+    candidates << QStringLiteral("C:/Program Files/nodejs/node.exe")
+               << QStringLiteral("D:/nodejs/node.exe")
+               << (home + QStringLiteral("/.volta/bin/node.exe"))
+               << (home + QStringLiteral("/scoop/shims/node.exe"));
+    if (!localAppData.isEmpty()) {
+        candidates << (localAppData + QStringLiteral("/Programs/nodejs/node.exe"))
+                   << (localAppData + QStringLiteral("/Volta/bin/node.exe"));
+    }
+    if (!appData.isEmpty()) {
+        candidates << (appData + QStringLiteral("/nvm/current/node.exe"));
+    }
+#endif
+
+    for (const QString& exe : candidates) {
+        if (!exe.isEmpty() && QFileInfo::exists(exe)) {
+            return QFileInfo(exe).canonicalFilePath();
+        }
+    }
+    return QString();
+}
+
+bool isWorkBuddyAutoStartDisabledByEnv() {
+    const char* raw = std::getenv("WORKBUDDY_BRIDGE_AUTOSTART");
+    if (!raw || raw[0] == '\0') return false;
+    const QString v = QString::fromUtf8(raw).trimmed().toLower();
+    return v == QLatin1String("0") || v == QLatin1String("false") ||
+           v == QLatin1String("off") || v == QLatin1String("no");
+}
+
+bool probeWorkBuddyHealthz(const QString& host, int port, int timeoutMs) {
+    const QString healthUrl = QStringLiteral("http://%1:%2/healthz").arg(host).arg(port);
+    QNetworkRequest req{QUrl(healthUrl)};
+    const HttpResult hr = runHttpSync(req, nullptr, timeoutMs);
+    // HTTP 200 表示完全健康；HTTP 503 表示接入层已启动并正常返回本机 WorkBuddy 状态，无需重复拉起
+    return hr.httpStatus > 0;
+}
+
+bool spawnWorkBuddyBridgeDetached(const QString& nodeExe,
+                                  const QString& scriptPath,
+                                  const QString& workDir,
+                                  const QString& host,
+                                  int port,
+                                  QString* errOut) {
+#ifdef Q_OS_WIN
+    auto quoteArg = [](const QString& a) -> QString {
+        QString s = a;
+        s.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        return QStringLiteral("\"") + s + QStringLiteral("\"");
+    };
+    const QString cmdLine = QStringLiteral("%1 %2 --host %3 --port %4")
+                                .arg(quoteArg(QDir::toNativeSeparators(nodeExe)),
+                                     quoteArg(QDir::toNativeSeparators(scriptPath)),
+                                     host)
+                                .arg(port);
+    std::wstring cmdBuf = cmdLine.toStdWString();
+    cmdBuf.push_back(L'\0');
+    const std::wstring appPath = QDir::toNativeSeparators(nodeExe).toStdWString();
+    const std::wstring cwdPath = QDir::toNativeSeparators(workDir).toStdWString();
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+
+    const BOOL ok = CreateProcessW(
+        appPath.c_str(),
+        cmdBuf.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        CREATE_NO_WINDOW | DETACHED_PROCESS,
+        nullptr,
+        cwdPath.empty() ? nullptr : cwdPath.c_str(),
+        &si,
+        &pi);
+    if (!ok) {
+        if (errOut) {
+            *errOut = QStringLiteral("后台启动本机 WorkBuddy 接入层失败（Win32 错误码 %1）")
+                          .arg(static_cast<unsigned long>(GetLastError()));
+        }
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+#else
+    QStringList args{
+        scriptPath,
+        QStringLiteral("--host"), host,
+        QStringLiteral("--port"), QString::number(port),
+    };
+    qint64 pid = 0;
+    if (!QProcess::startDetached(nodeExe, args, workDir, &pid)) {
+        if (errOut) {
+            *errOut = QStringLiteral("后台启动本机 WorkBuddy 接入层失败（%1 %2）").arg(nodeExe, scriptPath);
+        }
+        return false;
+    }
+    return true;
+#endif
+}
+
 QString providerKeyName(ChatProvider p) {
     switch (p) {
         case ChatProvider::GoogleGemini: return QStringLiteral("gemini");
@@ -130,6 +309,7 @@ QString providerKeyName(ChatProvider p) {
         case ChatProvider::OpenRouter: return QStringLiteral("openrouter");
         case ChatProvider::OllamaLocal: return QStringLiteral("ollama");
         case ChatProvider::OpenAICompatible: return QStringLiteral("custom");
+        case ChatProvider::WorkBuddyLocal: return QStringLiteral("workbuddy");
     }
     return QStringLiteral("gemini");
 }
@@ -152,6 +332,7 @@ ChatProvider parseProviderKey(const QString& raw) {
     if (s.contains("grok") || s.contains("xai")) return ChatProvider::XaiGrok;
     if (s.contains("openrouter")) return ChatProvider::OpenRouter;
     if (s.contains("ollama")) return ChatProvider::OllamaLocal;
+    if (s.contains("workbuddy")) return ChatProvider::WorkBuddyLocal;
     return ChatProvider::OpenAICompatible;
 }
 
@@ -176,11 +357,12 @@ std::vector<ChatProvider> LlmClient::allChatProviders() {
         ChatProvider::OpenRouter,
         ChatProvider::OllamaLocal,
         ChatProvider::OpenAICompatible,
+        ChatProvider::WorkBuddyLocal,
     };
 }
 
 bool LlmClient::providerRequiresApiKey(ChatProvider provider) {
-    return provider != ChatProvider::OllamaLocal;
+    return provider != ChatProvider::OllamaLocal && provider != ChatProvider::WorkBuddyLocal;
 }
 
 QString LlmClient::sanitizeApiKey(const QString& raw) {
@@ -221,10 +403,159 @@ bool LlmClient::isOfficialDefaultBaseUrl(const QString& url) {
         "openrouter.ai",
         "127.0.0.1:11434",
         "localhost:11434",
+        "127.0.0.1:18765",
+        "localhost:18765",
         "image.pollinations.ai",
     };
     for (const char* host : kOfficialHosts) {
         if (u.contains(QString::fromLatin1(host))) return true;
+    }
+    const QUrl wbUrl(loadWorkBuddyBridgeSettings().baseUrl);
+    const QString wbHost = wbUrl.host().toLower();
+    if (!wbHost.isEmpty()) {
+        const QString wbHostPort = wbUrl.port() > 0 ? QStringLiteral("%1:%2").arg(wbHost).arg(wbUrl.port()) : wbHost;
+        if (u.contains(wbHostPort)) return true;
+    }
+    return false;
+}
+
+WorkBuddyBridgeSettings LlmClient::loadWorkBuddyBridgeSettings() {
+    WorkBuddyBridgeSettings out;
+    auto getEnvStr = [](const char* name) -> QString {
+        const char* v = std::getenv(name);
+        return (v && v[0] != '\0') ? QString::fromUtf8(v).trimmed() : QString();
+    };
+
+    QString host = QStringLiteral("127.0.0.1");
+    int port = 18765;
+
+    QString cfgPath = QStringLiteral("config/workbuddy.json");
+    if (!QFileInfo::exists(cfgPath)) {
+        QString projRoot;
+        if (!findWorkBuddyScriptPath(&projRoot).isEmpty() && !projRoot.isEmpty()) {
+            const QString rootCfg = projRoot + QStringLiteral("/config/workbuddy.json");
+            if (QFileInfo::exists(rootCfg)) cfgPath = rootCfg;
+        }
+    }
+    QFile f(cfgPath);
+    if (f.open(QIODevice::ReadOnly)) {
+        const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+        const QString fh = obj.value(QStringLiteral("host")).toString().trimmed();
+        if (!fh.isEmpty()) host = (fh == QStringLiteral("localhost")) ? QStringLiteral("127.0.0.1") : fh;
+        const int fp = obj.value(QStringLiteral("port")).toInt(0);
+        if (fp > 0 && fp <= 65535) port = fp;
+        const QString ft = obj.value(QStringLiteral("proxyToken")).toString().trimmed();
+        if (!ft.isEmpty() && !(ft.startsWith(QLatin1Char('<')) && ft.endsWith(QLatin1Char('>')))) {
+            out.proxyToken = ft;
+        }
+        out.chatModel = obj.value(QStringLiteral("chatModel")).toString().trimmed();
+        out.aigcModel = obj.value(QStringLiteral("aigcModel")).toString().trimmed();
+        const int tm = obj.value(QStringLiteral("chatTimeoutMs")).toInt(0);
+        if (tm >= 1000 && tm <= 600000) out.timeoutMs = tm;
+    }
+
+    const QString envHost = getEnvStr("WORKBUDDY_BRIDGE_HOST");
+    if (!envHost.isEmpty()) host = (envHost == QStringLiteral("localhost")) ? QStringLiteral("127.0.0.1") : envHost;
+    const QString envPort = getEnvStr("WORKBUDDY_BRIDGE_PORT");
+    if (!envPort.isEmpty()) {
+        bool ok = false;
+        const int ep = envPort.toInt(&ok);
+        if (ok && ep > 0 && ep <= 65535) port = ep;
+    }
+    const QString envUrl = getEnvStr("WORKBUDDY_BRIDGE_URL");
+    if (!envUrl.isEmpty()) {
+        out.baseUrl = trimTrailingSlash(envUrl);
+    } else {
+        out.baseUrl = QStringLiteral("http://%1:%2/v1").arg(host).arg(port);
+    }
+
+    const QString envToken = getEnvStr("WORKBUDDY_BRIDGE_TOKEN");
+    if (!envToken.isEmpty()) out.proxyToken = envToken;
+    const QString envChatModel = getEnvStr("WORKBUDDY_CHAT_MODEL");
+    if (!envChatModel.isEmpty()) out.chatModel = envChatModel;
+    const QString envAigcModel = getEnvStr("WORKBUDDY_AIGC_MODEL");
+    if (!envAigcModel.isEmpty()) out.aigcModel = envAigcModel;
+    const QString envTimeout = getEnvStr("WORKBUDDY_TIMEOUT_MS");
+    if (!envTimeout.isEmpty()) {
+        bool ok = false;
+        const int et = envTimeout.toInt(&ok);
+        if (ok && et >= 1000 && et <= 600000) out.timeoutMs = et;
+    }
+    return out;
+}
+
+bool LlmClient::ensureWorkBuddyBridgeRunning(const QString& baseUrl,
+                                             QString* outError,
+                                             bool autoStart) {
+    const QString effective = baseUrl.trimmed().isEmpty()
+                                  ? loadWorkBuddyBridgeSettings().baseUrl
+                                  : baseUrl.trimmed();
+    const QUrl url(effective);
+    QString host = url.host().trimmed().toLower();
+    if (host.isEmpty()) host = QStringLiteral("127.0.0.1");
+
+    // 仅对本机回环地址执行自动探测与拉起；若用户指向远端地址则直接放行
+    const bool isLoopback = (host == QLatin1String("127.0.0.1") ||
+                             host == QLatin1String("localhost") ||
+                             host == QLatin1String("::1"));
+    if (!isLoopback) {
+        return true;
+    }
+    if (host == QLatin1String("localhost")) host = QStringLiteral("127.0.0.1");
+    const int port = (url.port(-1) > 0) ? url.port(-1) : 18765;
+
+    // 1. 已在运行直接复用
+    if (probeWorkBuddyHealthz(host, port, 600)) {
+        return true;
+    }
+
+    if (!autoStart || isWorkBuddyAutoStartDisabledByEnv()) {
+        if (outError) {
+            *outError = QStringLiteral("无法连接本机 WorkBuddy 接入层（%1），请启动 node tools/workbuddy_bridge.mjs")
+                            .arg(effective);
+        }
+        return false;
+    }
+
+    // 2. 自动定位项目内 tools/workbuddy_bridge.mjs 与本机 Node.js
+    QString projectRoot;
+    const QString scriptPath = findWorkBuddyScriptPath(&projectRoot);
+    if (scriptPath.isEmpty()) {
+        if (outError) {
+            *outError = QStringLiteral("未找到本机 WorkBuddy 接入层脚本 tools/workbuddy_bridge.mjs，请在项目目录运行或设置 WORKBUDDY_BRIDGE_SCRIPT");
+        }
+        return false;
+    }
+    const QString nodeExe = findNodeExecutable();
+    if (nodeExe.isEmpty()) {
+        if (outError) {
+            *outError = QStringLiteral("未检测到 Node.js 环境，无法自动启动本机 WorkBuddy 接入层；请安装 Node.js 18+ 或设置 WORKBUDDY_NODE_EXE");
+        }
+        return false;
+    }
+
+    // 3. 静默后台启动接入层（Windows 无黑框）
+    QString spawnErr;
+    const QString workDir = projectRoot.isEmpty() ? QFileInfo(scriptPath).absolutePath() : projectRoot;
+    if (!spawnWorkBuddyBridgeDetached(nodeExe, scriptPath, workDir, host, port, &spawnErr)) {
+        if (outError) *outError = spawnErr;
+        return false;
+    }
+
+    // 4. 轮询 /healthz 等待就绪（通常 < 500ms）
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 5000) {
+        waitQuietlyMs(120);
+        if (probeWorkBuddyHealthz(host, port, 500)) {
+            return true;
+        }
+    }
+
+    if (outError) {
+        *outError = QStringLiteral("已自动启动本机 WorkBuddy 接入层，但 %1 在 5 秒内未就绪；请检查端口 %2 是否被占用或手动运行 node tools/workbuddy_bridge.mjs 查看日志")
+                        .arg(effective)
+                        .arg(port);
     }
     return false;
 }
@@ -342,6 +673,14 @@ bool LlmClient::detectChatProvider(const QString& apiKey,
         if (url.contains("localhost:11434") || url.contains("127.0.0.1:11434")) {
             return setRes(ChatProvider::OllamaLocal, QStringLiteral("根据本地端口 11434 识别为本地 Ollama（免 Key）"));
         }
+        const QUrl wbUrl(loadWorkBuddyBridgeSettings().baseUrl);
+        const QString wbHostPort = wbUrl.port() > 0
+                                       ? QStringLiteral("%1:%2").arg(wbUrl.host().toLower()).arg(wbUrl.port())
+                                       : wbUrl.host().toLower();
+        if (url.contains("workbuddy") || url.contains("127.0.0.1:18765") || url.contains("localhost:18765") ||
+            (!wbHostPort.isEmpty() && url.contains(wbHostPort))) {
+            return setRes(ChatProvider::WorkBuddyLocal, QStringLiteral("根据本机反代地址识别为本机 WorkBuddy 接入层"));
+        }
         if (url.contains("api.openai.com")) {
             return setRes(ChatProvider::OpenAI, QStringLiteral("根据接口地址识别为 OpenAI 官方 API"));
         }
@@ -411,6 +750,14 @@ bool LlmClient::detectAigcProvider(const QString& apiKey,
         }
         return setRes(AigcProvider::SiliconFlowFlux, QStringLiteral("智能识别：硅基流动 FLUX 生图接口"));
     }
+    const QUrl wbUrl(loadWorkBuddyBridgeSettings().baseUrl);
+    const QString wbHostPort = wbUrl.port() > 0
+                                   ? QStringLiteral("%1:%2").arg(wbUrl.host().toLower()).arg(wbUrl.port())
+                                   : wbUrl.host().toLower();
+    if (url.contains("workbuddy") || url.contains("127.0.0.1:18765") || url.contains("localhost:18765") ||
+        (!wbHostPort.isEmpty() && url.contains(wbHostPort))) {
+        return setRes(AigcProvider::WorkBuddyLocal, QStringLiteral("智能识别：本机 WorkBuddy 反向代理接入层"));
+    }
     if (url.contains("openai.com") || !url.isEmpty()) {
         return setRes(AigcProvider::OpenAICompatible, QStringLiteral("智能识别：OpenAI / 兼容中转生图接口"));
     }
@@ -433,6 +780,7 @@ QString LlmClient::defaultAigcBaseUrl(AigcProvider provider) {
         case AigcProvider::VolcengineSeedream: return QStringLiteral("https://ark.cn-beijing.volces.com/api/v3/images/generations");
         case AigcProvider::SiliconFlowFlux: return QStringLiteral("https://api.siliconflow.cn/v1/images/generations");
         case AigcProvider::OpenAICompatible: return QStringLiteral("https://api.openai.com/v1/images/generations");
+        case AigcProvider::WorkBuddyLocal: return loadWorkBuddyBridgeSettings().baseUrl;
     }
     return QString();
 }
@@ -465,6 +813,23 @@ QStringList LlmClient::presetAigcModels(AigcProvider provider) {
                     QStringLiteral("Kwai-Kolors/Kolors")};
         case AigcProvider::OpenAICompatible:
             return {QStringLiteral("gpt-image-1"), QStringLiteral("dall-e-3"), QStringLiteral("dall-e-2")};
+        case AigcProvider::WorkBuddyLocal: {
+            QStringList models{
+                QStringLiteral("hunyuan-image-alpha"),
+                QStringLiteral("hunyuan-image-v3.0"),
+                QStringLiteral("hy-image-3.5"),
+                QStringLiteral("kling-video-v3"),
+                QStringLiteral("minimax-video-h3"),
+                QStringLiteral("deepseek-v4.1-flash"),
+                QStringLiteral("hy4.1-flash"),
+            };
+            const QString configured = loadWorkBuddyBridgeSettings().aigcModel;
+            if (!configured.isEmpty()) {
+                models.removeAll(configured);
+                models.prepend(configured);
+            }
+            return models;
+        }
     }
     return {QStringLiteral("flux")};
 }
@@ -482,6 +847,7 @@ QString LlmClient::aigcProviderDisplayName(AigcProvider provider) {
         case AigcProvider::VolcengineSeedream: return QStringLiteral("字节豆包 Seedream (火山方舟生图)");
         case AigcProvider::SiliconFlowFlux: return QStringLiteral("硅基流动 FLUX (AI生图)");
         case AigcProvider::OpenAICompatible: return QStringLiteral("OpenAI 兼容 (DALL-E / 中转)");
+        case AigcProvider::WorkBuddyLocal: return QStringLiteral("本机 WorkBuddy 接入层 (生图/生视频/分镜)");
     }
     return QStringLiteral("免Key 实时AI生图 + 2.5D物理动效");
 }
@@ -496,8 +862,10 @@ ModelListResult LlmClient::listAigcModels(AigcProvider provider,
         out.message = QStringLiteral("Pollinations 免费扩散引擎已就绪（免 Key 直连）");
         return out;
     }
-    const QString key = sanitizeApiKey(apiKey);
-    if (key.isEmpty()) {
+    const QString key = (provider == AigcProvider::WorkBuddyLocal && sanitizeApiKey(apiKey).isEmpty())
+                            ? loadWorkBuddyBridgeSettings().proxyToken
+                            : sanitizeApiKey(apiKey);
+    if (provider != AigcProvider::WorkBuddyLocal && key.isEmpty()) {
         out.message = QStringLiteral("请先填入 API Key 再拉取在线视觉模型列表");
         return out;
     }
@@ -558,8 +926,61 @@ ModelListResult LlmClient::listAigcModels(AigcProvider provider,
                                   QStringLiteral("/contents/generations/tasks")}) {
         if (cleanBase.endsWith(suffix)) cleanBase.chop(suffix.size());
     }
-    const bool isZhipu = (provider == AigcProvider::ZhipuCogVideoX || provider == AigcProvider::ZhipuCogView);
     const QString url = buildOpenAiModelsUrl(cleanBase);
+    if (provider == AigcProvider::WorkBuddyLocal) {
+        QString bridgeErr;
+        if (!ensureWorkBuddyBridgeRunning(cleanBase, &bridgeErr)) {
+            out.models = presetAigcModels(provider);
+            out.httpStatus = 0;
+            out.message = bridgeErr;
+            return out;
+        }
+        QNetworkRequest req{QUrl(url)};
+        if (!key.isEmpty()) {
+            req.setRawHeader("Authorization", QByteArray("Bearer ") + key.toUtf8());
+        }
+        HttpResult hr = runHttpSync(req, nullptr, 15000);
+        out.httpStatus = hr.httpStatus;
+        out.elapsedMs = hr.elapsedMs;
+        if (!hr.ok) {
+            out.models = presetAigcModels(provider);
+            if (hr.httpStatus == 0) {
+                out.message = QStringLiteral("无法连接本机 WorkBuddy 接入层（%1），请确认 Node.js 可用且端口未被占用（%2）")
+                                  .arg(cleanBase, hr.errorText);
+            } else {
+                out.message = QStringLiteral("本机 WorkBuddy 接入层返回异常：%1").arg(hr.errorText);
+            }
+            return out;
+        }
+        QJsonArray arr = QJsonDocument::fromJson(hr.body).object()["data"].toArray();
+        QStringList mediaModels;
+        QStringList chatModels;
+        for (const QJsonValue& mv : arr) {
+            const QJsonObject mo = mv.toObject();
+            const QString id = mo["id"].toString().trimmed();
+            if (id.isEmpty()) continue;
+            const QJsonArray caps = mo["capabilities"].toArray();
+            bool isMedia = false;
+            for (const QJsonValue& cv : caps) {
+                const QString c = cv.toString();
+                if (c == QLatin1String("text-to-image") || c == QLatin1String("text-to-video")) {
+                    isMedia = true;
+                    break;
+                }
+            }
+            if (isMedia) mediaModels.append(id);
+            else chatModels.append(id);
+        }
+        out.models = mediaModels + chatModels;
+        out.models.removeDuplicates();
+        out.ok = true;
+        out.message = QStringLiteral("本机 WorkBuddy 接入层连通（%1 ms），已拉取 %2 个媒体模型与 %3 个分镜对话模型")
+                          .arg(hr.elapsedMs)
+                          .arg(mediaModels.size())
+                          .arg(chatModels.size());
+        return out;
+    }
+    const bool isZhipu = (provider == AigcProvider::ZhipuCogVideoX || provider == AigcProvider::ZhipuCogView);
     auto doModelsReq = [&](const QString& token) {
         QNetworkRequest req{QUrl(url)};
         req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
@@ -673,6 +1094,8 @@ QString LlmClient::defaultBaseUrl(ChatProvider provider) {
             return QStringLiteral("http://localhost:11434/v1");
         case ChatProvider::OpenAICompatible:
             return QStringLiteral("https://api.openai.com/v1");
+        case ChatProvider::WorkBuddyLocal:
+            return loadWorkBuddyBridgeSettings().baseUrl;
     }
     return QStringLiteral("https://generativelanguage.googleapis.com");
 }
@@ -748,6 +1171,22 @@ QStringList LlmClient::presetModels(ChatProvider provider) {
         case ChatProvider::OpenAICompatible:
             return {QStringLiteral("gpt-4o-mini"), QStringLiteral("gemini-2.5-flash"),
                     QStringLiteral("claude-sonnet-4-5"), QStringLiteral("deepseek-chat")};
+        case ChatProvider::WorkBuddyLocal: {
+            QStringList models{
+                QStringLiteral("deepseek-v4.1-flash"),
+                QStringLiteral("hy4.1-flash"),
+                QStringLiteral("glm-5.3-flash"),
+                QStringLiteral("kimi-k3.2-flash"),
+                QStringLiteral("qwen4-max"),
+                QStringLiteral("minimax-m4"),
+            };
+            const QString configured = loadWorkBuddyBridgeSettings().chatModel;
+            if (!configured.isEmpty()) {
+                models.removeAll(configured);
+                models.prepend(configured);
+            }
+            return models;
+        }
     }
     return {QStringLiteral("gemini-2.5-flash")};
 }
@@ -771,6 +1210,7 @@ QString LlmClient::providerDisplayName(ChatProvider provider) {
         case ChatProvider::OpenRouter: return QStringLiteral("OpenRouter (聚合全部模型)");
         case ChatProvider::OllamaLocal: return QStringLiteral("本地 Ollama (免 Key 离线)");
         case ChatProvider::OpenAICompatible: return QStringLiteral("自定义 OpenAI 兼容 / OneAPI");
+        case ChatProvider::WorkBuddyLocal: return QStringLiteral("本机 WorkBuddy 接入层 (本地反代)");
     }
     return QStringLiteral("Google Gemini");
 }
@@ -825,6 +1265,16 @@ ChatEndpointConfig LlmClient::loadSavedConfig() {
         }
     }
 
+    if (const QString wbUrl = getEnvStr("WORKBUDDY_BRIDGE_URL").empty() ? QString() : QString::fromStdString(getEnvStr("WORKBUDDY_BRIDGE_URL"));
+        !wbUrl.isEmpty() && cfg.apiKey.empty()) {
+        const WorkBuddyBridgeSettings wb = loadWorkBuddyBridgeSettings();
+        cfg.provider = ChatProvider::WorkBuddyLocal;
+        cfg.apiBaseUrl = wb.baseUrl.toStdString();
+        cfg.modelName = wb.chatModel.isEmpty() ? defaultModel(ChatProvider::WorkBuddyLocal).toStdString()
+                                               : wb.chatModel.toStdString();
+        cfg.apiKey = wb.proxyToken.toStdString();
+    }
+
     QFile f(QStringLiteral("config/secrets.json"));
     if (f.open(QIODevice::ReadOnly)) {
         QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
@@ -834,6 +1284,11 @@ ChatEndpointConfig LlmClient::loadSavedConfig() {
             cfg.provider = parseProviderKey(ps);
             cfg.apiBaseUrl = defaultBaseUrl(cfg.provider).toStdString();
             cfg.modelName = defaultModel(cfg.provider).toStdString();
+            if (cfg.provider == ChatProvider::WorkBuddyLocal) {
+                const WorkBuddyBridgeSettings wb = loadWorkBuddyBridgeSettings();
+                if (!wb.proxyToken.isEmpty()) cfg.apiKey = wb.proxyToken.toStdString();
+                if (!wb.chatModel.isEmpty()) cfg.modelName = wb.chatModel.toStdString();
+            }
         }
         if (obj.contains("api_key") && !obj["api_key"].toString().isEmpty()) {
             cfg.apiKey = obj["api_key"].toString().toStdString();
@@ -1208,7 +1663,10 @@ LlmClient::ChatHttpRequest LlmClient::buildChatHttpRequest(
     const std::vector<ChatMessage>& history,
     bool streaming) {
     ChatHttpRequest out;
-    const QString apiKey = sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    QString apiKey = sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    if (cfg.provider == ChatProvider::WorkBuddyLocal && apiKey.isEmpty()) {
+        apiKey = loadWorkBuddyBridgeSettings().proxyToken;
+    }
     const QString model = cfg.modelName.empty() ? defaultModel(cfg.provider)
                                                 : QString::fromStdString(cfg.modelName).trimmed();
     const QString defBase = defaultBaseUrl(cfg.provider);
@@ -1400,6 +1858,9 @@ bool LlmClient::parseStreamDelta(ChatProvider provider,
     const QJsonObject choice = choices.at(0).toObject();
     QString text = choice.value("delta").toObject().value("content").toString();
     if (text.isEmpty()) {
+        text = choice.value("delta").toObject().value("reasoning_content").toString();
+    }
+    if (text.isEmpty()) {
         // 少数中转把增量塞在 message.content 里
         text = choice.value("message").toObject().value("content").toString();
     }
@@ -1434,6 +1895,19 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
     QElapsedTimer total;
     total.start();
 
+    if (cfg.provider == ChatProvider::WorkBuddyLocal) {
+        const QString wbBase = cfg.apiBaseUrl.empty()
+                                   ? defaultBaseUrl(ChatProvider::WorkBuddyLocal)
+                                   : QString::fromStdString(cfg.apiBaseUrl).trimmed();
+        QString bridgeErr;
+        if (!ensureWorkBuddyBridgeRunning(wbBase, &bridgeErr)) {
+            out.elapsedMs = static_cast<int>(total.elapsed());
+            out.httpStatus = 0;
+            out.errorMessage = bridgeErr;
+            return out;
+        }
+    }
+
     HttpResult hr;
     QString lastError;
     int httpStatus = 0;
@@ -1465,6 +1939,9 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
 
         if (hr.ok) break;
         lastError = hr.errorText;
+        if (cfg.provider == ChatProvider::WorkBuddyLocal && (hr.httpStatus == 0 || hr.httpStatus == 503)) {
+            break;
+        }
         if (!isRetryableStatus(hr.httpStatus)) break;
     }
 
@@ -1494,7 +1971,10 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
 
 ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig& cfg) {
     ModelListResult out;
-    const QString apiKey = sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    QString apiKey = sanitizeApiKey(QString::fromStdString(cfg.apiKey));
+    if (cfg.provider == ChatProvider::WorkBuddyLocal && apiKey.isEmpty()) {
+        apiKey = loadWorkBuddyBridgeSettings().proxyToken;
+    }
     const QString defBase = defaultBaseUrl(cfg.provider);
     QString baseUrl = cfg.apiBaseUrl.empty() ? defBase
                                              : QString::fromStdString(cfg.apiBaseUrl).trimmed();
@@ -1593,14 +2073,34 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
         return out;
     }
 
-    const QString url = buildOpenAiModelsUrl(baseUrl);
-    const QString bearer = apiKey.isEmpty() ? QStringLiteral("ollama") : apiKey;
+    if (cfg.provider == ChatProvider::WorkBuddyLocal) {
+        QString bridgeErr;
+        if (!ensureWorkBuddyBridgeRunning(baseUrl, &bridgeErr)) {
+            out.httpStatus = 0;
+            out.message = bridgeErr;
+            return out;
+        }
+    }
+
+    const QString url = (cfg.provider == ChatProvider::WorkBuddyLocal)
+                            ? (buildOpenAiModelsUrl(baseUrl) + QStringLiteral("?type=chat"))
+                            : buildOpenAiModelsUrl(baseUrl);
+    const QString bearer = apiKey.isEmpty()
+                               ? (cfg.provider == ChatProvider::WorkBuddyLocal ? QString() : QStringLiteral("ollama"))
+                               : apiKey;
     auto doModelsGet = [&](const QString& tok) {
         QNetworkRequest req{QUrl(url)};
-        req.setRawHeader("Authorization", QByteArray("Bearer ") + tok.toUtf8());
+        if (!tok.isEmpty()) {
+            req.setRawHeader("Authorization", QByteArray("Bearer ") + tok.toUtf8());
+        }
         return runHttpSync(req, nullptr, 15000);
     };
     HttpResult hr = doModelsGet(bearer);
+    if (!hr.ok && cfg.provider == ChatProvider::WorkBuddyLocal && hr.httpStatus == 404) {
+        QNetworkRequest fallbackReq{QUrl(buildOpenAiModelsUrl(baseUrl))};
+        if (!bearer.isEmpty()) fallbackReq.setRawHeader("Authorization", QByteArray("Bearer ") + bearer.toUtf8());
+        hr = runHttpSync(fallbackReq, nullptr, 15000);
+    }
     if (!hr.ok && hr.httpStatus == 401 && cfg.provider == ChatProvider::ZhipuGlm) {
         const QString jwt = buildZhipuJwtToken(apiKey);
         if (!jwt.isEmpty()) hr = doModelsGet(jwt);
@@ -1647,6 +2147,9 @@ ModelListResult LlmClient::testConnectionAndListModels(const ChatEndpointConfig&
         if (hr.httpStatus == 401 && cfg.provider == ChatProvider::ZhipuGlm) {
             out.message = QStringLiteral("%1 · 请确认：若为智谱「编程套餐 Coding Plan」密钥，请将接口地址改为 https://open.bigmodel.cn/api/coding/paas/v4；若为标准 Key 请核对控制台是否已实名且密钥未停用")
                               .arg(hr.errorText);
+        } else if (cfg.provider == ChatProvider::WorkBuddyLocal && hr.httpStatus == 0) {
+            out.message = QStringLiteral("无法连接本机 WorkBuddy 接入层（%1），请确认 Node.js 可用且端口未被占用（%2）")
+                              .arg(baseUrl, hr.errorText);
         } else {
             out.message = hr.errorText;
         }
