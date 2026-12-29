@@ -109,6 +109,14 @@ public:
                                          QueryMode mode,
                                          QueryStats* stats) const;
 
+    // 在上一轮查询结果 UID 子集内继续执行多关键字联合查询与二次筛选
+    ArrayList<const PoiCandidate*> queryWithin(const ArrayList<int>& baseUids,
+                                               const ArrayList<std::string>& keywords,
+                                               const QueryFilter* filter,
+                                               int limit,
+                                               QueryMode mode,
+                                               QueryStats* stats) const;
+
     // 名称前缀联想（Trie）：返回最多 limit 个候选编号
     ArrayList<const PoiCandidate*> autoComplete(const std::string& prefix, int limit) const;
 

@@ -231,6 +231,8 @@ void MemberBMainWindow::loadBackendData() {
     if (!catalogPath_.isEmpty()) {
         ts::CatalogStats stats;
         if (catalog_.load(catalogPath_.toStdString(), &stats)) {
+            // 同步并入内置 30 所代表性高校主校区，确保推荐与查询同时覆盖「景点 + 学校」
+            catalog_.appendCampusSites();
             catalogReady_ = true;
             recommend_.setCandidates(catalog_.candidates());
             queryEngine_.build(catalog_.candidates());
@@ -1282,6 +1284,37 @@ QWidget* MemberBMainWindow::createQueryTab() {
     searchRow->addWidget(queryBtn);
     leftVBox->addLayout(searchRow);
 
+    // 1.5 在结果中继续查询（严格基于上一轮结果集 UID 交集叠加检索）
+    auto* lockRow = new QHBoxLayout();
+    lockRow->setSpacing(6);
+    queryInResultCheck_ = new QCheckBox(QStringLiteral("在结果中继续查询"), leftCard);
+    queryInResultCheck_->setToolTip(QStringLiteral(
+        "勾选后锁定当前命中集合，再输入新关键字点「搜索」会在该子集内继续缩小范围"));
+    queryInResultCheck_->setStyleSheet(QStringLiteral(
+        "QCheckBox { font-size:11.5px; font-weight:600; color:%1; background:transparent; }")
+                                           .arg(QString::fromUtf8(ink::kBody)));
+    queryLockBadge_ = new QLabel(QStringLiteral("未锁定"), leftCard);
+    queryLockBadge_->setStyleSheet(QStringLiteral(
+        "QLabel { background:%1; color:%2; border-radius:8px; padding:1px 7px; font-size:10.5px; "
+        "font-weight:700; }")
+                                       .arg(QString::fromUtf8(bg::kSunken),
+                                            QString::fromUtf8(ink::kMuted)));
+    queryClearLockBtn_ = new QPushButton(QStringLiteral("解锁"), leftCard);
+    queryClearLockBtn_->setCursor(Qt::PointingHandCursor);
+    queryClearLockBtn_->setVisible(false);
+    queryClearLockBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:transparent; border:1px solid %1; border-radius:8px; "
+        "padding:1px 8px; font-size:10.5px; color:%2; }"
+        "QPushButton:hover { border-color:%3; color:%3; }")
+                                          .arg(QString::fromUtf8(line::kHair),
+                                               QString::fromUtf8(ink::kMuted),
+                                               QString::fromUtf8(brand::kMain)));
+    lockRow->addWidget(queryInResultCheck_);
+    lockRow->addWidget(queryLockBadge_);
+    lockRow->addStretch(1);
+    lockRow->addWidget(queryClearLockBtn_);
+    leftVBox->addLayout(lockRow);
+
     // 2. Trie 前缀实时联想（提升到搜索栏正下方，随打随点直达）
     auto* autoWrap = new QFrame(leftCard);
     autoWrap->setObjectName(QStringLiteral("TrieSuggestBox"));
@@ -1748,15 +1781,42 @@ QWidget* MemberBMainWindow::createQueryTab() {
     // ---- 流畅的响应式信号接线 ----
     connect(queryBtn, &QPushButton::clicked, this, &MemberBMainWindow::onQuery);
     connect(resetBtn, &QPushButton::clicked, this, &MemberBMainWindow::onResetQueryFilters);
+    connect(queryInResultCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (checked) {
+            lockedQueryUids_ = queryRawUids_;
+            queryLockBadge_->setText(QStringLiteral("已锁定 %1 条").arg(lockedQueryUids_.size()));
+            queryLockBadge_->setStyleSheet(QStringLiteral(
+                "QLabel { background:#DBEAFE; color:#1D4ED8; border-radius:8px; padding:1px 7px; "
+                "font-size:10.5px; font-weight:700; }"));
+            queryClearLockBtn_->setVisible(true);
+            queryDebounceTimer_->stop();
+        } else {
+            lockedQueryUids_.clear();
+            queryLockBadge_->setText(QStringLiteral("未锁定"));
+            queryLockBadge_->setStyleSheet(QStringLiteral(
+                "QLabel { background:%1; color:%2; border-radius:8px; padding:1px 7px; "
+                "font-size:10.5px; font-weight:700; }")
+                                               .arg(QString::fromUtf8(bg::kSunken),
+                                                    QString::fromUtf8(ink::kMuted)));
+            queryClearLockBtn_->setVisible(false);
+        }
+    });
+    connect(queryClearLockBtn_, &QPushButton::clicked, this, [this]() {
+        queryInResultCheck_->setChecked(false);
+        onQuery();
+    });
     connect(queryKeywordInput_, &QLineEdit::returnPressed, this, [this]() {
         queryDebounceTimer_->stop();
         onQuery();
     });
     connect(queryKeywordInput_, &QLineEdit::textEdited, this, [this](const QString&) {
+        // 开启「在结果中继续查询」时不自动防抖触发，防止打字过程中把锁定集合误筛空
+        if (queryInResultCheck_ != nullptr && queryInResultCheck_->isChecked()) return;
         queryDebounceTimer_->start();
     });
     connect(queryTagInput_, &QLineEdit::returnPressed, this, &MemberBMainWindow::onQuery);
     connect(queryTagInput_, &QLineEdit::textEdited, this, [this](const QString&) {
+        if (queryInResultCheck_ != nullptr && queryInResultCheck_->isChecked()) return;
         queryDebounceTimer_->start();
     });
     connect(queryCategoryCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1993,13 +2053,29 @@ void MemberBMainWindow::onQuery() {
     const ts::QueryMode mode =
         static_cast<ts::QueryMode>(queryModeCombo_->currentData().toInt());
     ts::QueryStats stats;
-    const ts::ArrayList<const ts::PoiCandidate*> hits =
-        queryEngine_.query(keywords, &filter, queryLimitSpin_->value(), mode, &stats);
+    const bool inResult =
+        (queryInResultCheck_ != nullptr && queryInResultCheck_->isChecked());
+    ts::ArrayList<const ts::PoiCandidate*> hits;
+    if (inResult) {
+        ts::ArrayList<int> baseUids;
+        baseUids.reserve(lockedQueryUids_.size());
+        for (int i = 0; i < lockedQueryUids_.size(); ++i) baseUids.pushBack(lockedQueryUids_[i]);
+        hits = queryEngine_.queryWithin(baseUids, keywords, &filter, queryLimitSpin_->value(), mode,
+                                        &stats);
+    } else {
+        hits = queryEngine_.query(keywords, &filter, queryLimitSpin_->value(), mode, &stats);
+    }
 
     queryRawUids_.clear();
     queryRawUids_.reserve(hits.size());
     for (int i = 0; i < hits.size(); ++i) {
         queryRawUids_.append(hits[i]->uid);
+    }
+    if (inResult) {
+        lockedQueryUids_ = queryRawUids_;
+        if (queryLockBadge_ != nullptr) {
+            queryLockBadge_->setText(QStringLiteral("已锁定 %1 条").arg(lockedQueryUids_.size()));
+        }
     }
     renderQueryTable();
     motion::fadeInView(queryTable_);
@@ -2014,11 +2090,15 @@ void MemberBMainWindow::onQuery() {
     }
 
     const QString regionText = regionFilterOf(queryProvinceCombo_, queryCityCombo_);
-    setQueryStatus(QStringLiteral("%1 · 耗时 %2 μs\n"
-                                  "候选 %3 条 → 返回 %4 条（全表扫描 %5 次）\n"
-                                  "地区：%6（省 %7 · 市 %8）\n"
-                                  "索引：Trie %9 节点 / 倒排 %10 词 / %11 项")
+    const QString scopeLabel =
+        inResult ? QStringLiteral("结果内继续查询（已收敛至 %1 条）").arg(lockedQueryUids_.size())
+                 : QStringLiteral("全量索引检索");
+    setQueryStatus(QStringLiteral("%1 · %2 · 耗时 %3 μs\n"
+                                  "候选 %4 条 → 返回 %5 条（全表扫描 %6 次）\n"
+                                  "地区：%7（省 %8 · 市 %9）\n"
+                                  "索引：Trie %10 节点 / 倒排 %11 词 / %12 项")
                        .arg(QString::fromUtf8(ts::queryModeName(mode)))
+                       .arg(scopeLabel)
                        .arg(stats.micros, 0, 'f', 1)
                        .arg(stats.candidates)
                        .arg(stats.returned)
@@ -2056,6 +2136,17 @@ void MemberBMainWindow::onResetQueryFilters() {
         queryMaxTicketSpin_->setValue(-1.0);
         queryRequireHoursCheck_->setChecked(false);
         queryLimitSpin_->setValue(30);
+        if (queryInResultCheck_ != nullptr) queryInResultCheck_->setChecked(false);
+        lockedQueryUids_.clear();
+        if (queryLockBadge_ != nullptr) {
+            queryLockBadge_->setText(QStringLiteral("未锁定"));
+            queryLockBadge_->setStyleSheet(QStringLiteral(
+                "QLabel { background:%1; color:%2; border-radius:8px; padding:1px 7px; "
+                "font-size:10.5px; font-weight:700; }")
+                                               .arg(QString::fromUtf8(bg::kSunken),
+                                                    QString::fromUtf8(ink::kMuted)));
+        }
+        if (queryClearLockBtn_ != nullptr) queryClearLockBtn_->setVisible(false);
     }
     querySortMode_ = 0;
     for (int j = 0; j < querySortBtns_.size(); ++j) {

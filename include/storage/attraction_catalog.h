@@ -40,6 +40,9 @@ class AttractionCatalog {
 public:
     // 载入 CSV；失败时返回 false 且 catalog 保持为空
     bool load(const std::string& path, CatalogStats* stats = nullptr);
+    // 追加 Dataset 中的代表性高校校园（30 所主校区去重，幂等不重复追加），
+    // 使推荐与多关键字查询同时覆盖「景区 + 学校」两类目的地，返回新增条数。
+    int appendCampusSites();
     // 载入后可在原数据上重建索引
     void rebuildIndex();
 

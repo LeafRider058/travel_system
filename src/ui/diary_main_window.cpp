@@ -9,6 +9,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -27,10 +28,16 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include <QRegularExpression>
+#include <QSlider>
 #include <QSplitter>
 #include <QStyle>
 #include <QUrl>
 #include <QVBoxLayout>
+#ifdef HAVE_QT_MULTIMEDIA
+#include <QAudioOutput>
+#include <QMediaPlayer>
+#include <QVideoWidget>
+#endif
 #include <algorithm>
 #include <sstream>
 #include <unordered_set>
@@ -1534,7 +1541,7 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e, bool animate) {
     paperLay->addWidget(bodyLbl);
     vbox->addWidget(paper);
 
-    // 4. 多媒体附件卡片（有附件时展示）
+    // 4. 多媒体附件卡片（支持图片缩略图预览/放大查看，视频内置播放与外部打开）
     if (!e.imagePaths.empty() || !e.videoPaths.empty()) {
         auto* mediaCard = new QFrame(container);
         ThemeManager::instance().setSheet(
@@ -1542,22 +1549,164 @@ void DiaryMainWindow::showDiaryDetail(const DiaryEntry& e, bool animate) {
             QStringLiteral("QFrame { background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; }"));
         auto* mLay = new QVBoxLayout(mediaCard);
         mLay->setContentsMargins(14, 11, 14, 11);
-        mLay->setSpacing(5);
+        mLay->setSpacing(8);
         auto* mTitle = new QLabel(QStringLiteral("多媒体附件"), mediaCard);
         ThemeManager::instance().setSheet(
             mTitle, QStringLiteral("QLabel { font-size:12.5px; font-weight:800; color:#0f172a; background:transparent; }"));
         mLay->addWidget(mTitle);
+
         for (const auto& img : e.imagePaths) {
-            auto* l = new QLabel(QStringLiteral("📷 %1").arg(QString::fromStdString(img)), mediaCard);
+            const QString imgPath = QString::fromStdString(img);
+            const QFileInfo fi(imgPath);
+            auto* rowFrame = new QFrame(mediaCard);
             ThemeManager::instance().setSheet(
-                l, QStringLiteral("QLabel { font-size:12px; color:#334155; background:transparent; }"));
-            mLay->addWidget(l);
+                rowFrame,
+                QStringLiteral("QFrame { background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; }"));
+            auto* rowLay = new QVBoxLayout(rowFrame);
+            rowLay->setContentsMargins(10, 8, 10, 8);
+            rowLay->setSpacing(6);
+
+            const bool exists = fi.exists() && fi.isFile();
+            if (exists) {
+                QPixmap px(imgPath);
+                if (!px.isNull()) {
+                    auto* thumb = new QLabel(rowFrame);
+                    thumb->setPixmap(px.scaled(320, 180, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    thumb->setStyleSheet(QStringLiteral("background:transparent; border:none;"));
+                    rowLay->addWidget(thumb);
+                }
+            }
+            auto* metaRow = new QHBoxLayout();
+            auto* lbl = new QLabel(
+                exists ? QStringLiteral("照片：%1").arg(fi.fileName())
+                       : QStringLiteral("照片：%1（本地文件不存在或已移动）").arg(imgPath),
+                rowFrame);
+            ThemeManager::instance().setSheet(
+                lbl, QStringLiteral("QLabel { font-size:12px; color:#334155; background:transparent; }"));
+            metaRow->addWidget(lbl, 1);
+            if (exists) {
+                auto* previewBtn = new QPushButton(QStringLiteral("查看大图"), rowFrame);
+                previewBtn->setCursor(Qt::PointingHandCursor);
+                previewBtn->setProperty("role", "secondary");
+                connect(previewBtn, &QPushButton::clicked, this, [this, imgPath, fi]() {
+                    QDialog dlg(this);
+                    dlg.setWindowTitle(QStringLiteral("照片预览 · %1").arg(fi.fileName()));
+                    dlg.resize(780, 560);
+                    auto* dl = new QVBoxLayout(&dlg);
+                    auto* pic = new QLabel(&dlg);
+                    pic->setAlignment(Qt::AlignCenter);
+                    const QPixmap full(imgPath);
+                    if (!full.isNull()) {
+                        pic->setPixmap(full.scaled(740, 500, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    } else {
+                        pic->setText(QStringLiteral("无法解码该图片文件"));
+                    }
+                    dl->addWidget(pic, 1);
+                    dlg.exec();
+                });
+                auto* openBtn = new QPushButton(QStringLiteral("打开"), rowFrame);
+                openBtn->setCursor(Qt::PointingHandCursor);
+                openBtn->setProperty("role", "secondary");
+                connect(openBtn, &QPushButton::clicked, this, [imgPath]() {
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(imgPath));
+                });
+                metaRow->addWidget(previewBtn);
+                metaRow->addWidget(openBtn);
+            }
+            rowLay->addLayout(metaRow);
+            mLay->addWidget(rowFrame);
         }
+
         for (const auto& vid : e.videoPaths) {
-            auto* l = new QLabel(QStringLiteral("🎬 %1").arg(QString::fromStdString(vid)), mediaCard);
+            const QString vidPath = QString::fromStdString(vid);
+            const QFileInfo fi(vidPath);
+            const bool isUrl = vidPath.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) ||
+                               vidPath.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive);
+            const bool exists = isUrl || (fi.exists() && fi.isFile());
+
+            auto* rowFrame = new QFrame(mediaCard);
             ThemeManager::instance().setSheet(
-                l, QStringLiteral("QLabel { font-size:12px; color:#334155; background:transparent; }"));
-            mLay->addWidget(l);
+                rowFrame,
+                QStringLiteral("QFrame { background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; }"));
+            auto* rowLay = new QHBoxLayout(rowFrame);
+            rowLay->setContentsMargins(10, 8, 10, 8);
+            rowLay->setSpacing(8);
+
+            auto* lbl = new QLabel(
+                exists ? QStringLiteral("视频：%1").arg(isUrl ? vidPath : fi.fileName())
+                       : QStringLiteral("视频：%1（本地文件不存在或已移动）").arg(vidPath),
+                rowFrame);
+            ThemeManager::instance().setSheet(
+                lbl, QStringLiteral("QLabel { font-size:12px; color:#334155; background:transparent; }"));
+            rowLay->addWidget(lbl, 1);
+
+            if (exists) {
+#ifdef HAVE_QT_MULTIMEDIA
+                auto* playBtn = new QPushButton(QStringLiteral("内置播放"), rowFrame);
+                playBtn->setCursor(Qt::PointingHandCursor);
+                connect(playBtn, &QPushButton::clicked, this, [this, vidPath, fi, isUrl]() {
+                    QDialog dlg(this);
+                    dlg.setWindowTitle(QStringLiteral("视频播放 · %1").arg(isUrl ? vidPath : fi.fileName()));
+                    dlg.resize(760, 500);
+                    auto* dl = new QVBoxLayout(&dlg);
+                    auto* videoWidget = new QVideoWidget(&dlg);
+                    videoWidget->setMinimumHeight(380);
+                    auto* player = new QMediaPlayer(&dlg);
+                    auto* audio = new QAudioOutput(&dlg);
+                    audio->setVolume(0.8f);
+                    player->setAudioOutput(audio);
+                    player->setVideoOutput(videoWidget);
+                    player->setSource(isUrl ? QUrl(vidPath) : QUrl::fromLocalFile(vidPath));
+                    dl->addWidget(videoWidget, 1);
+
+                    auto* slider = new QSlider(Qt::Horizontal, &dlg);
+                    slider->setRange(0, 0);
+                    dl->addWidget(slider);
+
+                    auto* ctrlRow = new QHBoxLayout();
+                    auto* toggleBtn = new QPushButton(QStringLiteral("暂停"), &dlg);
+                    toggleBtn->setCursor(Qt::PointingHandCursor);
+                    auto* closeBtn = new QPushButton(QStringLiteral("关闭"), &dlg);
+                    closeBtn->setProperty("role", "secondary");
+                    closeBtn->setCursor(Qt::PointingHandCursor);
+                    ctrlRow->addWidget(toggleBtn);
+                    ctrlRow->addStretch(1);
+                    ctrlRow->addWidget(closeBtn);
+                    dl->addLayout(ctrlRow);
+
+                    QObject::connect(player, &QMediaPlayer::durationChanged, slider,
+                                     [slider](qint64 dur) { slider->setRange(0, static_cast<int>(dur)); });
+                    QObject::connect(player, &QMediaPlayer::positionChanged, slider,
+                                     [slider](qint64 pos) {
+                                         if (!slider->isSliderDown()) slider->setValue(static_cast<int>(pos));
+                                     });
+                    QObject::connect(slider, &QSlider::sliderMoved, player,
+                                     [player](int pos) { player->setPosition(pos); });
+                    QObject::connect(toggleBtn, &QPushButton::clicked, &dlg, [player, toggleBtn]() {
+                        if (player->playbackState() == QMediaPlayer::PlayingState) {
+                            player->pause();
+                            toggleBtn->setText(QStringLiteral("继续播放"));
+                        } else {
+                            player->play();
+                            toggleBtn->setText(QStringLiteral("暂停"));
+                        }
+                    });
+                    QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+                    player->play();
+                    dlg.exec();
+                    player->stop();
+                });
+                rowLay->addWidget(playBtn);
+#endif
+                auto* openBtn = new QPushButton(QStringLiteral("外部打开"), rowFrame);
+                openBtn->setCursor(Qt::PointingHandCursor);
+                openBtn->setProperty("role", "secondary");
+                connect(openBtn, &QPushButton::clicked, this, [vidPath, isUrl]() {
+                    QDesktopServices::openUrl(isUrl ? QUrl(vidPath) : QUrl::fromLocalFile(vidPath));
+                });
+                rowLay->addWidget(openBtn);
+            }
+            mLay->addWidget(rowFrame);
         }
         vbox->addWidget(mediaCard);
     }
@@ -1936,6 +2085,66 @@ void DiaryMainWindow::onAddVideo() {
         pendingVideos_.push_back(path.toStdString());
         mediaList_->addItem("🎬 " + path);
     }
+}
+
+std::vector<DiaryEntry> DiaryMainWindow::listLocalDiariesByAuthor(
+    int authorUid, const QString& authorName) const {
+    std::vector<DiaryEntry> mine;
+    const std::string nameStd = authorName.trimmed().toStdString();
+    const std::string uidStd = authorUid > 0 ? std::to_string(authorUid) : std::string();
+    for (const auto& d : diaryService_.getAllDiaries()) {
+        const bool matchUid =
+            (authorUid > 0 && (d.authorUid == authorUid || (!uidStd.empty() && d.authorId == uidStd)));
+        const bool matchName = (!nameStd.empty() && (d.authorName == nameStd || d.authorId == nameStd));
+        if (matchUid || matchName) {
+            mine.push_back(d);
+        }
+    }
+    return mine;
+}
+
+bool DiaryMainWindow::deleteLocalDiaryByAuthor(int diaryId, int authorUid,
+                                               const QString& authorName) {
+    const DiaryEntry* cur = diaryService_.getById(diaryId);
+    if (cur == nullptr) return false;
+    const std::string nameStd = authorName.trimmed().toStdString();
+    const std::string uidStd = authorUid > 0 ? std::to_string(authorUid) : std::string();
+    const bool matchUid =
+        (authorUid > 0 && (cur->authorUid == authorUid || (!uidStd.empty() && cur->authorId == uidStd)));
+    const bool matchName = (!nameStd.empty() && (cur->authorName == nameStd || cur->authorId == nameStd));
+    if (!matchUid && !matchName) return false;
+
+    if (!diaryService_.removeDiary(diaryId)) return false;
+    saveRepository();
+    if (selectedDiaryId_ == diaryId) selectedDiaryId_ = -1;
+    onRefreshRecommend();
+    refreshAigcDiarySelector();
+    return true;
+}
+
+bool DiaryMainWindow::focusDiaryById(int diaryId) {
+    if (diaryId <= 0) return false;
+    if (mainTabs_ != nullptr) mainTabs_->setCurrentIndex(0);
+    auto findRow = [this, diaryId]() -> int {
+        for (int i = 0; i < static_cast<int>(currentDisplayed_.size()); ++i) {
+            if (currentDisplayed_[static_cast<size_t>(i)].id == diaryId) return i;
+        }
+        return -1;
+    };
+    int row = findRow();
+    if (row < 0) {
+        if (unifiedSearchInput_ != nullptr) unifiedSearchInput_->clear();
+        activeCategory_ = QStringLiteral("全部");
+        updateCategoryPillStyles();
+        onRefreshRecommend();
+        row = findRow();
+    }
+    if (row < 0) return false;
+    if (diaryFeedList_ != nullptr) {
+        diaryFeedList_->setCurrentRow(row);
+    }
+    onDiaryRowChanged(row);
+    return true;
 }
 
 void DiaryMainWindow::onPreviewCompression() {

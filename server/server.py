@@ -1265,6 +1265,18 @@ class Store:
         self.bump_rev("diaries", "comments")
         return did
 
+    def is_diary_owner(self, did: int, uid: int) -> tuple[bool, bool]:
+        rows = self._q("SELECT author_id, author_name FROM diaries WHERE id = ?", (did,))
+        if not rows:
+            return False, False
+        urows = self._q("SELECT name FROM users WHERE uid = ?", (uid,))
+        uname = str(urows[0]["name"]) if urows else ""
+        aid = str(rows[0]["author_id"] or "").strip()
+        aname = str(rows[0]["author_name"] or "").strip()
+        uid_str = str(uid)
+        owned = (aid == uid_str) or (bool(uname) and (aname == uname or aid == uname))
+        return True, owned
+
     def delete_diary(self, did: int) -> bool:
         cur = self._x("DELETE FROM diaries WHERE id = ?", (did,))
         if cur.rowcount > 0:
@@ -1634,8 +1646,9 @@ class Store:
                 (int(viewer_uid), uid)))
         diary_rows = self._q(
             "SELECT id, title, destination, views, rating_sum, rating_count, created_at"
-            " FROM diaries WHERE author_name = ? OR author_id = ? ORDER BY id DESC LIMIT 30",
-            (name, name))
+            " FROM diaries WHERE author_name = ? OR author_id = ? OR author_id = ?"
+            " ORDER BY id DESC LIMIT 30",
+            (name, name, str(uid)))
         comm_rows = self._q(
             "SELECT c.id, c.diary_id, d.title AS diary_title, c.content, c.rating, c.date, c.status"
             " FROM diary_comments c LEFT JOIN diaries d ON d.id = c.diary_id"
@@ -2646,9 +2659,15 @@ class Handler(BaseHTTPRequestHandler):
             if method == "DELETE" and not rest:
                 uid = self._auth_uid()
                 assert uid is not None
+                exists, owned = store.is_diary_owner(did, uid)
+                if not exists:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
+                is_adm = store.is_admin(uid)
+                if not owned and not is_adm:
+                    raise ApiError(HTTPStatus.FORBIDDEN, "仅发帖游客本人或管理员可以删除该游记")
                 if not store.delete_diary(did):
                     raise ApiError(HTTPStatus.NOT_FOUND, "日记不存在")
-                if store.is_admin(uid):
+                if is_adm:
                     store.log_admin_action(uid, "delete_diary", "diary", did, f"删除游记 #{did}")
                 return {"ok": True}
             if method == "POST" and rest == ["view"]:

@@ -101,6 +101,12 @@ bool UserSession::isAdmin() const {
 }
 
 bool UserSession::persist(QString* error) {
+    if (remoteBacked_) {
+        // 服务器模式下内存用户表来自远端公开画像，不含 password_hash / salt；
+        // 若直接写回本地 users.csv 会清空密码摘要，破坏离线回退与单元测试。
+        if (error != nullptr) error->clear();
+        return true;
+    }
     if (users_ == nullptr) {
         if (error != nullptr) *error = QStringLiteral("用户服务未初始化");
         return false;

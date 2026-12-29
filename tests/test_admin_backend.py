@@ -393,7 +393,44 @@ def run_tests() -> None:
             assert v_after_del["commentsRev"] > v_before_del["commentsRev"]
 
             print("[PASS] 10. Real-time sync version, traveler square, follow, DMs & live comment delete rev verified")
-            print("\n=== ALL PLATFORM & ADMIN FULL-STACK TESTS PASSED (10/10) ===")
+
+            # 11. 游记删除权限校验：非作者普通游客禁止删除他人游记（403），作者本人与管理员可删（200）
+            st, bob_diary = api(base, "POST", "/api/diaries", {
+                "title": "Bob 的西湖骑行日志",
+                "authorId": str(bob_uid),
+                "authorName": "bob_travel",
+                "destination": "西湖",
+                "content": "苏堤春晓骑行一圈，风景很赞。",
+            }, token=bob_token)
+            assert st == 200, bob_diary
+            bob_did = bob_diary["id"]
+
+            # 另一位普通游客（charlie_travel）尝试删除 Bob 的游记必须被拒绝（403）
+            st, charlie = api(base, "POST", "/api/register", {"name": "charlie_travel", "password": "charlie123"})
+            assert st == 200, charlie
+            charlie_token = charlie["token"]
+            st, forbid_del = api(base, "DELETE", f"/api/diaries/{bob_did}", token=charlie_token)
+            assert st == 403, (st, forbid_del)
+
+            # Bob 本人删除自己的游记应成功
+            st, self_del = api(base, "DELETE", f"/api/diaries/{bob_did}", token=bob_token)
+            assert st == 200 and self_del.get("ok") is True, (st, self_del)
+
+            # 管理员可在管理平台删除任意游记并记入审计日志
+            st, bob_diary2 = api(base, "POST", "/api/diaries", {
+                "title": "待管理员下架测试游记",
+                "authorId": str(bob_uid),
+                "authorName": "bob_travel",
+                "destination": "故宫",
+                "content": "管理员删除测试内容。",
+            }, token=bob_token)
+            assert st == 200, bob_diary2
+            bob_did2 = bob_diary2["id"]
+            st, adm_del = api(base, "DELETE", f"/api/admin/diaries/{bob_did2}", token=admin_token)
+            assert st == 200 and adm_del.get("ok") is True, (st, adm_del)
+
+            print("[PASS] 11. Diary delete ownership & admin authorization verified (403 for others, 200 for owner/admin)")
+            print("\n=== ALL PLATFORM & ADMIN FULL-STACK TESTS PASSED (11/11) ===")
         finally:
             proc.terminate()
             try:

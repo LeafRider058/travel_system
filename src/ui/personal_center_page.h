@@ -10,6 +10,7 @@
 
 #include <QVector>
 #include <QWidget>
+#include <functional>
 
 #include "app_settings.h"
 #include "remote_store.h"
@@ -43,6 +44,10 @@ public:
 
     // 景点目录用于把收藏 / 足迹里的 POI uid 翻成名称、地区、分类与评分
     void setCatalog(const ts::AttractionCatalog* catalog);
+    // 离线模式下供「我的动态」读取与删除当前登录游客自己发布的本地游记
+    using LocalDiaryListFn = std::function<QVector<travel::net::AdminUserDiaryItem>(int uid, const QString& name)>;
+    using LocalDiaryDeleteFn = std::function<bool(int diaryId, int uid, const QString& name)>;
+    void setLocalDiaryHandlers(LocalDiaryListFn listFn, LocalDiaryDeleteFn deleteFn);
 
 public slots:
     // 身份变化、资料变化后整体刷新
@@ -53,6 +58,8 @@ public slots:
 signals:
     void loginRequested();                        // 未登录态「去登录」
     void openSpotRequested(const QString& name);  // 收藏 / 足迹跳转查看景点
+    void openDiaryRequested(int diaryId);         // 我的动态跳转查看游记
+    void diariesChanged();                        // 作者删除游记后通知社区页同步刷新
 
 private:
     QWidget* buildLoggedOutPage();
@@ -77,6 +84,7 @@ private:
     void onTogglePresetTag(const QString& tag);
     void onRemoveTag(const QString& tag);
     void onToggleSpotFavorite(int poiUid);
+    void onDeleteMyDiary(int diaryId, const QString& title);
 
     void onChangeAvatar();
     void onResetAvatar();
@@ -98,6 +106,8 @@ private:
 
     UserSession* session_ = nullptr;
     const ts::AttractionCatalog* catalog_ = nullptr;
+    LocalDiaryListFn localDiaryListFn_;
+    LocalDiaryDeleteFn localDiaryDeleteFn_;
 
     QStackedWidget* stack_ = nullptr;
     QWidget* loggedOutPage_ = nullptr;

@@ -128,6 +128,7 @@ private:
     class QPushButton* layerVecBtn_ = nullptr;
     class QCheckBox* labelCheck_ = nullptr;
     class QCheckBox* roadOverlayCheck_ = nullptr;
+    class QCheckBox* instantBoardCheck_ = nullptr;
 
     struct PinSnapshot {
         ts::NodeId start = ts::kInvalidNode;

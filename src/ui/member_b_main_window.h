@@ -243,6 +243,10 @@ private:
     QDoubleSpinBox* queryMinRatingSpin_ = nullptr;
     QDoubleSpinBox* queryMaxTicketSpin_ = nullptr;
     QCheckBox* queryRequireHoursCheck_ = nullptr;
+    QCheckBox* queryInResultCheck_ = nullptr;
+    QLabel* queryLockBadge_ = nullptr;
+    QPushButton* queryClearLockBtn_ = nullptr;
+    QVector<int> lockedQueryUids_;  // 开启「在结果中继续查询」时锁定的上一轮结果集合
     QSpinBox* queryLimitSpin_ = nullptr;
     QComboBox* queryModeCombo_ = nullptr;
     QTableWidget* queryTable_ = nullptr;

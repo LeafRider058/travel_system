@@ -1214,6 +1214,67 @@ bool RemoteStore::adminListComments(QVector<AdminCommentItem>* out, const QStrin
     return true;
 }
 
+bool RemoteStore::adminListDiaries(QVector<AdminDiaryItem>* out, const QString& query,
+                                   QString* error) {
+    QUrlQuery q;
+    if (!query.trimmed().isEmpty()) q.addQueryItem(QStringLiteral("q"), query.trimmed());
+    QString path = QStringLiteral("/api/admin/diaries");
+    const QString encoded = q.toString(QUrl::FullyEncoded);
+    if (!encoded.isEmpty()) path += QLatin1Char('?') + encoded;
+
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("GET", path, QByteArray(), &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("读取游记列表失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    if (out == nullptr) return true;
+    out->clear();
+    const QJsonArray arr = QJsonDocument::fromJson(body).object().value("diaries").toArray();
+    for (const QJsonValue& value : arr) {
+        const QJsonObject d = value.toObject();
+        AdminDiaryItem item;
+        item.id = d.value("id").toInt();
+        item.title = d.value("title").toString();
+        item.authorName = d.value("authorName").toString();
+        item.destination = d.value("destination").toString();
+        item.views = d.value("views").toInt();
+        item.avgRating = d.value("avgRating").toDouble();
+        item.ratingCount = d.value("ratingCount").toInt();
+        item.commentCount = d.value("commentCount").toInt();
+        item.hiddenCommentCount = d.value("hiddenCommentCount").toInt();
+        item.createdAt = static_cast<qint64>(d.value("createdAt").toDouble());
+        item.contentPreview = d.value("contentPreview").toString();
+        out->append(item);
+    }
+    return true;
+}
+
+bool RemoteStore::adminDeleteDiary(int diaryId, QString* error) {
+    QByteArray body;
+    int status = 0;
+    QString err;
+    if (!request("DELETE", QStringLiteral("/api/admin/diaries/%1").arg(diaryId), QByteArray(),
+                 &status, &body, &err, -1, sessionUid_)) {
+        if (error != nullptr) *error = err;
+        return false;
+    }
+    if (status != 200) {
+        if (error != nullptr) {
+            *error = extractServerError(body, QStringLiteral("删除游记失败（HTTP %1）").arg(status));
+        }
+        return false;
+    }
+    return true;
+}
+
 bool RemoteStore::adminSetCommentStatus(int commentId, const QString& targetStatus,
                                         const QString& reason, QString* error) {
     QJsonObject payload;

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "storage/csv_reader.h"
+#include "storage/dataset.h"
 
 namespace ts {
 namespace {
@@ -516,6 +517,51 @@ bool AttractionCatalog::load(const std::string& path, CatalogStats* stats) {
     rebuildIndex();
     if (stats != nullptr) *stats = stats_;
     return true;
+}
+
+int AttractionCatalog::appendCampusSites() {
+    // 使用 Dataset 中 index >= 100 的校园主校区（不含「·东区/南校区」等重复校区后缀）
+    // 幂等：若 qid 已存在则跳过
+    int added = 0;
+    int nextUid = 0;
+    for (int i = 0; i < items_.size(); ++i) {
+        if (items_[i].uid >= nextUid) nextUid = items_[i].uid + 1;
+    }
+
+    const int totalSites = Dataset::siteCount();
+    for (int i = 0; i < totalSites; ++i) {
+        const SiteInfo site = Dataset::siteInfo(i);
+        if (site.kind != SiteKind::Campus) continue;
+        // 仅收录主校名，避免同一高校 4 轮校区刷屏 Top-K 榜单
+        if (site.name.find("·") != std::string::npos) continue;
+
+        const std::string qid = "CAMPUS_" + std::to_string(site.index);
+        if (qidToIndex_.find(qid) != nullptr) continue;
+
+        PoiCandidate poi;
+        poi.uid = nextUid++;
+        poi.siteIndex = site.index;
+        poi.qid = qid;
+        poi.name = site.name;
+        poi.category = "高校校园";
+        poi.region = resolveRegion("", site.region, 0.0, 0.0);
+        poi.tags = "学校;校园;高校;大学;校园参观;人文;学术";
+        poi.hours = "08:00-20:00（需按校方预约规定入校）";
+        poi.ticket = "免费预约";
+        poi.kind = NodeKind::Attraction;
+        // 稳定可复现的热度与参考评分（位于中上水平，既能参与推荐又不淹没 5A 景区）
+        const int rank = added;
+        const double popularity = 68.0 - (rank % 15) * 1.1;
+        poi.rating = scoreFromPopularity(popularity);
+        poi.heat = 18000.0 - (rank % 15) * 650.0;
+        poi.summary = site.name + "（" + site.region +
+                      "）是国内知名高校校园，已内置校内教学楼、图书馆、食堂、宿舍与服务设施路网，"
+                      "可在实景地图导航模块切换步行与自行车混合最短时间规划。";
+        items_.pushBack(poi);
+        ++added;
+    }
+    if (added > 0) rebuildIndex();
+    return added;
 }
 
 void AttractionCatalog::rebuildIndex() {

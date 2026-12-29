@@ -313,6 +313,28 @@ void UnifiedAppWindow::createPage(int index) {
                 if (recommendPage_ != nullptr) {
                     personalPage_->setCatalog(recommendPage_->catalogPtr());
                 }
+                personalPage_->setLocalDiaryHandlers(
+                    [this](int uid, const QString& name) {
+                        QVector<travel::net::AdminUserDiaryItem> out;
+                        ensurePage(3);
+                        if (diaryPage_ == nullptr) return out;
+                        for (const auto& d : diaryPage_->listLocalDiariesByAuthor(uid, name)) {
+                            travel::net::AdminUserDiaryItem item;
+                            item.id = d.id;
+                            item.title = QString::fromStdString(d.title);
+                            item.destination = QString::fromStdString(d.destination);
+                            item.views = d.views;
+                            item.avgRating = d.averageRating();
+                            item.createdAt = d.createdAt;
+                            out.append(item);
+                        }
+                        return out;
+                    },
+                    [this](int diaryId, int uid, const QString& name) {
+                        ensurePage(3);
+                        if (diaryPage_ == nullptr) return false;
+                        return diaryPage_->deleteLocalDiaryByAuthor(diaryId, uid, name);
+                    });
                 stack_->addWidget(personalPage_);
                 connect(personalPage_, &PersonalCenterPage::loginRequested, this,
                         [this]() { showAuthPage(); });
@@ -321,6 +343,14 @@ void UnifiedAppWindow::createPage(int index) {
                             switchToPage(1);
                             if (recommendPage_ != nullptr) recommendPage_->focusSpotByName(name);
                         });
+                connect(personalPage_, &PersonalCenterPage::openDiaryRequested, this,
+                        [this](int diaryId) {
+                            switchToPage(3);
+                            if (diaryPage_ != nullptr) diaryPage_->focusDiaryById(diaryId);
+                        });
+                connect(personalPage_, &PersonalCenterPage::diariesChanged, this, [this]() {
+                    if (diaryPage_ != nullptr) diaryPage_->reloadDiaries();
+                });
             }
             break;
 
@@ -344,6 +374,7 @@ void UnifiedAppWindow::createPage(int index) {
                         [this]() { showAuthPage(); });
                 connect(adminPage_, &AdminConsolePage::diariesChanged, this, [this]() {
                     if (diaryPage_ != nullptr) diaryPage_->reloadDiaries();
+                    if (personalPage_ != nullptr) personalPage_->refresh();
                 });
                 connect(adminPage_, &AdminConsolePage::usersChanged, this, [this]() {
                     if (communityPage_ != nullptr) communityPage_->refreshAll();
@@ -550,6 +581,7 @@ QWidget* UnifiedAppWindow::createSidebar() {
 
     const QStringList adminTabTitles = {
         QStringLiteral("  👥 用户数据与封禁"),
+        QStringLiteral("  📝 游记内容管理"),
         QStringLiteral("  💬 评论审核与删除"),
         QStringLiteral("  🚫 评论区违禁词"),
         QStringLiteral("  📜 操作审计日志"),

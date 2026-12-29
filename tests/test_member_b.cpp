@@ -905,6 +905,65 @@ void testUserStoreFile() {
               << "文件往返无损且不含明文密码\n";
 }
 
+void testCampusCatalogAndQueryWithin() {
+    const std::string poiPath = findDataFile("data/raw/attractions.csv");
+    if (poiPath.empty()) {
+        std::cout << "[SKIP] 未找到 data/raw/attractions.csv，跳过高校与结果内继续查询测试\n";
+        return;
+    }
+    ts::AttractionCatalog catalog;
+    CHECK(catalog.load(poiPath));
+    const int baseCount = catalog.size();
+    const int added1 = catalog.appendCampusSites();
+    const int added2 = catalog.appendCampusSites();  // 幂等
+    CHECK(added1 == 30);
+    CHECK(added2 == 0);
+    CHECK(catalog.size() == baseCount + added1);
+
+    ts::PoiQueryEngine engine;
+    engine.build(catalog.candidates());
+
+    ts::QueryFilter campusFilter;
+    campusFilter.category = "高校校园";
+    ArrayList<std::string> kwCampus;
+    kwCampus.pushBack("校园");
+    ts::QueryStats s1;
+    const ArrayList<const ts::PoiCandidate*> allCampus =
+        engine.query(kwCampus, &campusFilter, 0, ts::QueryMode::Indexed, &s1);
+    CHECK(allCampus.size() == 30);
+
+    ArrayList<int> baseUids;
+    for (int i = 0; i < allCampus.size(); ++i) baseUids.pushBack(allCampus[i]->uid);
+
+    // 在上一轮 30 所高校结果集内继续查询「北京」
+    ArrayList<std::string> kwRefine;
+    kwRefine.pushBack("北京");
+    ts::QueryStats sIdx, sLin;
+    const ArrayList<const ts::PoiCandidate*> refinedIdx =
+        engine.queryWithin(baseUids, kwRefine, nullptr, 0, ts::QueryMode::Indexed, &sIdx);
+    const ArrayList<const ts::PoiCandidate*> refinedLin =
+        engine.queryWithin(baseUids, kwRefine, nullptr, 0, ts::QueryMode::LinearScan, &sLin);
+    CHECK(refinedIdx.size() > 0 && refinedIdx.size() < allCampus.size());
+    CHECK(refinedIdx.size() == refinedLin.size());
+    CHECK(sIdx.scanned == 0);
+    for (int i = 0; i < refinedIdx.size(); ++i) {
+        CHECK(refinedIdx[i]->uid == refinedLin[i]->uid);
+    }
+
+    // 确认无关键字继续筛选仅扫描 baseUids 子集而非全表
+    ts::QueryFilter regionFilter;
+    regionFilter.region = "北京";
+    ts::QueryStats sSub;
+    const ArrayList<const ts::PoiCandidate*> subOnly =
+        engine.queryWithin(baseUids, ArrayList<std::string>(), &regionFilter, 0,
+                           ts::QueryMode::Indexed, &sSub);
+    CHECK(subOnly.size() > 0 && subOnly.size() < allCampus.size());
+    CHECK(sSub.scanned == baseUids.size());
+
+    std::cout << "[PASS] 高校目录与结果内继续查询：追加 " << added1 << " 所高校（幂等），"
+              << "在结果集内追加「北京」收敛至 " << refinedIdx.size() << " 所（索引与线性扫描一致）\n";
+}
+
 int main() {
     std::cout << "=== 成员 B 单元测试与基准 ===\n\n";
     testTrie();
@@ -916,6 +975,7 @@ int main() {
     testUserService();
     testAttractionCatalog();
     testUserStoreFile();
+    testCampusCatalogAndQueryWithin();
 
     benchmarkRecommend();
     benchmarkQuery();

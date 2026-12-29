@@ -41,6 +41,10 @@ public:
     ~DiaryMainWindow() override;
     void setUserSession(UserSession* session);  // 绑定全局登录会话，免去日记页重复登录
     void reloadDiaries();                       // 从服务器重新拉取最新游记与评论（管理后台变更后联动）
+    // 仅供「个人中心」管理当前发帖游客自己的离线本地游记使用
+    std::vector<DiaryEntry> listLocalDiariesByAuthor(int authorUid, const QString& authorName) const;
+    bool deleteLocalDiaryByAuthor(int diaryId, int authorUid, const QString& authorName);
+    bool focusDiaryById(int diaryId);
     void runAigcDemo();              // 自动切换到 AIGC 页并生成真实 AI 旅游动画（用于演示与截图验收）
     void syncAigcConfigFromSaved();  // 自动同步本地保存的大模型配置并智能识别 AIGC 引擎
 

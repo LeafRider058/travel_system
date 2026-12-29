@@ -59,6 +59,7 @@ private:
     QWidget* createHeaderCard();
     QWidget* createKpiRow();
     QWidget* createUsersTab();
+    QWidget* createDiariesTab();
     QWidget* createCommentsTab();
     QWidget* createBannedWordsTab();
     QWidget* createLogsTab();
@@ -70,6 +71,7 @@ private:
 
     void refreshDashboard();
     void refreshUsers(bool interactive = false);
+    void refreshDiaries(bool interactive = false);
     void refreshComments(bool interactive = false);
     void refreshBannedWords(bool interactive = false);
     void refreshLogs();
@@ -82,6 +84,9 @@ private:
     void onToggleUserRole();
     void onResetUserPassword();
     void onDeleteUser();
+
+    // 游记内容管理
+    void onDeleteDiary();
 
     // 评论操作
     void onHideComment();
@@ -130,6 +135,11 @@ private:
     QComboBox* userRoleCombo_ = nullptr;
     QTableWidget* usersTable_ = nullptr;
     QVector<travel::net::RemoteUserSummary> cachedUsers_;
+
+    // Tab 1.5: 游记管理
+    QLineEdit* diarySearchInput_ = nullptr;
+    QTableWidget* diariesTable_ = nullptr;
+    QVector<travel::net::AdminDiaryItem> cachedDiaries_;
 
     // Tab 2: 评论审核
     QLineEdit* commentSearchInput_ = nullptr;

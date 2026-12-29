@@ -98,10 +98,25 @@ double parseDouble(const std::string& text) {
     return negative ? -value : value;
 }
 
+// 手写字节子串匹配（核心层禁止依赖 std::string::find）
+bool containsBytes(const std::string& haystack, const char* needle) {
+    if (needle == nullptr || needle[0] == '\0') return true;
+    std::size_t nlen = 0;
+    while (needle[nlen] != '\0') ++nlen;
+    if (nlen > haystack.size()) return false;
+    const std::size_t limit = haystack.size() - nlen;
+    for (std::size_t i = 0; i <= limit; ++i) {
+        std::size_t j = 0;
+        while (j < nlen && haystack[i + j] == needle[j]) ++j;
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
 // 从门票文本粗糙提取数字（"免费" -> 0；"¥60" -> 60），无法解析返回 -1
 double parseTicket(const std::string& text) {
     if (text.empty()) return -1.0;
-    if (text.find("免费") != std::string::npos) return 0.0;
+    if (containsBytes(text, "免费")) return 0.0;
     for (std::size_t i = 0; i < text.size(); ++i) {
         if (text[i] >= '0' && text[i] <= '9') return parseDouble(text.substr(i));
     }
@@ -415,6 +430,119 @@ ArrayList<const PoiCandidate*> PoiQueryEngine::query(const ArrayList<std::string
         r.uid = filtered[i].uid;
         ranked.pushBack(r);
     }
+    auto better = [](const Ranked& a, const Ranked& b) {
+        if (a.rating != b.rating) return a.rating > b.rating;
+        if (a.heat != b.heat) return a.heat > b.heat;
+        return a.uid < b.uid;
+    };
+    long long comparisons = 0;
+    if (limit > 0 && limit < ranked.size()) {
+        ranked = travel::ds::selectTopKList(ranked, limit, better, &comparisons);
+    } else {
+        travel::ds::quickSortList(ranked, better, &comparisons);
+    }
+
+    result.reserve(ranked.size());
+    for (int i = 0; i < ranked.size(); ++i) result.pushBack(&candidates_[ranked[i].index]);
+
+    if (stats != nullptr) {
+        const auto end = std::chrono::high_resolution_clock::now();
+        stats->scanned = scanned;
+        stats->candidates = candidateCount;
+        stats->returned = result.size();
+        stats->comparisons = comparisons;
+        stats->micros = std::chrono::duration<double, std::micro>(end - begin).count();
+    }
+    return result;
+}
+
+ArrayList<const PoiCandidate*> PoiQueryEngine::queryWithin(const ArrayList<int>& baseUids,
+                                                           const ArrayList<std::string>& keywords,
+                                                           const QueryFilter* filter, int limit,
+                                                           QueryMode mode,
+                                                           QueryStats* stats) const {
+    ArrayList<const PoiCandidate*> result;
+    const auto begin = std::chrono::high_resolution_clock::now();
+    if (baseUids.empty()) {
+        if (stats != nullptr) *stats = QueryStats{};
+        return result;
+    }
+
+    // 把上一轮结果 UID 映射到候选下标集合（去重，O(|baseUids|) 哈希建表）
+    travel::ds::HashTable<int, int> allowedIndex;
+    ArrayList<int> baseIndices;
+    baseIndices.reserve(baseUids.size());
+    for (int i = 0; i < baseUids.size(); ++i) {
+        const int* slot = uidToIndex_.find(baseUids[i]);
+        if (slot == nullptr) continue;
+        if (allowedIndex.find(*slot) != nullptr) continue;
+        allowedIndex.insertOrAssign(*slot, 1);
+        baseIndices.pushBack(*slot);
+    }
+
+    int scanned = 0;
+    int candidateCount = 0;
+    ArrayList<int> matchedIndex;
+
+    if (mode == QueryMode::Indexed) {
+        ArrayList<std::string> activeKeywords;
+        for (int i = 0; i < keywords.size(); ++i) {
+            if (!keywords[i].empty()) activeKeywords.pushBack(keywords[i]);
+        }
+        if (activeKeywords.empty()) {
+            // 无追加关键字时仅在上一轮子集内做过滤
+            for (int i = 0; i < baseIndices.size(); ++i) {
+                ++scanned;
+                const int idx = baseIndices[i];
+                if (filter != nullptr && !matchFilter(candidates_[idx], *filter)) continue;
+                matchedIndex.pushBack(idx);
+            }
+            candidateCount = matchedIndex.size();
+        } else {
+            // 仍走倒排索引求交，再与上一轮子集哈希求交（避免退化为全量 O(N) 扫描）
+            QueryStats innerStats;
+            const ArrayList<const PoiCandidate*> hits =
+                query(activeKeywords, filter, 0, QueryMode::Indexed, &innerStats);
+            scanned = innerStats.scanned;
+            for (int i = 0; i < hits.size(); ++i) {
+                const int* slot = uidToIndex_.find(hits[i]->uid);
+                if (slot == nullptr || allowedIndex.find(*slot) == nullptr) continue;
+                matchedIndex.pushBack(*slot);
+            }
+            candidateCount = matchedIndex.size();
+        }
+    } else {
+        for (int i = 0; i < baseIndices.size(); ++i) {
+            ++scanned;
+            const int idx = baseIndices[i];
+            if (!matchKeywords(candidates_[idx], keywords)) continue;
+            if (filter != nullptr && !matchFilter(candidates_[idx], *filter)) continue;
+            matchedIndex.pushBack(idx);
+        }
+        candidateCount = matchedIndex.size();
+    }
+
+    struct Ranked {
+        int index = -1;
+        double rating = 0.0;
+        double heat = 0.0;
+        int uid = -1;
+    };
+    ArrayList<Ranked> ranked;
+    ranked.reserve(matchedIndex.size());
+    for (int i = 0; i < matchedIndex.size(); ++i) {
+        const int idx = matchedIndex[i];
+        const PoiCandidate& poi = candidates_[idx];
+        if (mode == QueryMode::Indexed && !matchKeywords(poi, keywords)) continue;
+        if (filter != nullptr && !matchFilter(poi, *filter)) continue;
+        Ranked r;
+        r.index = idx;
+        r.rating = poi.rating;
+        r.heat = poi.heat;
+        r.uid = poi.uid;
+        ranked.pushBack(r);
+    }
+
     auto better = [](const Ranked& a, const Ranked& b) {
         if (a.rating != b.rating) return a.rating > b.rating;
         if (a.heat != b.heat) return a.heat > b.heat;

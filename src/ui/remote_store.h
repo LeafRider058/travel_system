@@ -115,6 +115,20 @@ struct AdminUserDetail {
     QVector<AdminUserCommentItem> comments;
 };
 
+struct AdminDiaryItem {
+    int id = 0;
+    QString title;
+    QString authorName;
+    QString destination;
+    int views = 0;
+    double avgRating = 0.0;
+    int ratingCount = 0;
+    int commentCount = 0;
+    int hiddenCommentCount = 0;
+    qint64 createdAt = 0;
+    QString contentPreview;
+};
+
 struct AdminCommentItem {
     int id = 0;
     int diaryId = 0;
@@ -303,6 +317,9 @@ public:
     bool adminListComments(QVector<AdminCommentItem>* out, const QString& query = QString(),
                            const QString& status = QStringLiteral("all"), int diaryId = 0,
                            QString* error = nullptr);
+    bool adminListDiaries(QVector<AdminDiaryItem>* out, const QString& query = QString(),
+                          QString* error = nullptr);
+    bool adminDeleteDiary(int diaryId, QString* error = nullptr);
     bool adminSetCommentStatus(int commentId, const QString& status, const QString& reason,
                                QString* error = nullptr);
     bool adminDeleteComment(int commentId, int* outDeletedCount = nullptr,

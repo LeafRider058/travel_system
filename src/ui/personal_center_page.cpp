@@ -18,6 +18,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QScreen>
@@ -203,6 +204,12 @@ void PersonalCenterPage::setCatalog(const ts::AttractionCatalog* catalog) {
     catalog_ = catalog;
     refreshSpotGrids();
     refreshPersonaTab();
+}
+
+void PersonalCenterPage::setLocalDiaryHandlers(LocalDiaryListFn listFn,
+                                               LocalDiaryDeleteFn deleteFn) {
+    localDiaryListFn_ = std::move(listFn);
+    localDiaryDeleteFn_ = std::move(deleteFn);
 }
 
 // ---------------------------------------------------------------------------
@@ -1681,7 +1688,90 @@ void PersonalCenterPage::refreshActivityTab(bool forceFetch) {
     if (actDiariesLayout_) clearLayoutItems(actDiariesLayout_);
     if (actCommentsLayout_) clearLayoutItems(actCommentsLayout_);
 
+    auto addDiaryCard = [this](const travel::net::AdminUserDiaryItem& d) {
+        auto* card = new QFrame(this);
+        ThemeManager::instance().setSheet(
+            card, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
+                                 "border-radius:11px; }"));
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(12, 10, 12, 10);
+        cl->setSpacing(6);
+
+        auto* topRow = new QHBoxLayout();
+        topRow->setSpacing(8);
+        auto* tl = new ElidedLabel(d.title, card);
+        ThemeManager::instance().setSheet(
+            tl, QStringLiteral("QLabel { color:#0F172A; font-size:13px; font-weight:700; "
+                               "background:transparent; border:none; }"));
+        topRow->addWidget(tl, 1);
+
+        auto* viewBtn = new QPushButton(QStringLiteral("查看"), card);
+        viewBtn->setCursor(Qt::PointingHandCursor);
+        ThemeManager::instance().setSheet(
+            viewBtn,
+            QStringLiteral("QPushButton { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; "
+                           "border-radius:8px; padding:2px 9px; font-size:11px; font-weight:700; }"
+                           "QPushButton:hover { background:#DBEAFE; }"));
+        const int diaryId = d.id;
+        const QString diaryTitle = d.title;
+        connect(viewBtn, &QPushButton::clicked, this, [this, diaryId]() {
+            emit openDiaryRequested(diaryId);
+        });
+
+        auto* delBtn = new QPushButton(QStringLiteral("删除"), card);
+        delBtn->setCursor(Qt::PointingHandCursor);
+        delBtn->setToolTip(QStringLiteral("删除我发布的这篇游记"));
+        ThemeManager::instance().setSheet(
+            delBtn,
+            QStringLiteral("QPushButton { background:#FEF2F2; color:#B91C1C; border:1px solid #FECACA; "
+                           "border-radius:8px; padding:2px 9px; font-size:11px; font-weight:700; }"
+                           "QPushButton:hover { background:#FEE2E2; }"));
+        connect(delBtn, &QPushButton::clicked, this, [this, diaryId, diaryTitle]() {
+            onDeleteMyDiary(diaryId, diaryTitle);
+        });
+        topRow->addWidget(viewBtn);
+        topRow->addWidget(delBtn);
+        cl->addLayout(topRow);
+
+        auto* ml = new QLabel(QStringLiteral("%1 · 热度 %2 · ★ %3")
+                                  .arg(d.destination)
+                                  .arg(d.views)
+                                  .arg(d.avgRating, 0, 'f', 1),
+                              card);
+        ThemeManager::instance().setSheet(
+            ml, QStringLiteral("QLabel { color:#64748B; font-size:11.5px; "
+                               "background:transparent; border:none; }"));
+        cl->addWidget(ml);
+        actDiariesLayout_->addWidget(card);
+    };
+
     if (!hasSocialProfile_) {
+        if (!session_->isRemoteBacked() && localDiaryListFn_) {
+            const ts::UserRecord* me = session_->currentUser();
+            const QVector<travel::net::AdminUserDiaryItem> localDiaries =
+                me ? localDiaryListFn_(me->uid, toQt(me->name))
+                   : QVector<travel::net::AdminUserDiaryItem>{};
+            if (actSummaryLabel_) {
+                actSummaryLabel_->setText(
+                    QStringLiteral("本机离线模式 · 你已发布 %1 篇本地游记（可在此直接管理与删除）")
+                        .arg(localDiaries.size()));
+            }
+            if (actDiariesLayout_) {
+                if (localDiaries.isEmpty()) {
+                    actDiariesLayout_->addWidget(
+                        makeSubHint(QStringLiteral("你还没有发布旅行游记，去「旅游日记与 AIGC」记录精彩旅程吧")));
+                } else {
+                    for (const auto& d : localDiaries) addDiaryCard(d);
+                }
+                actDiariesLayout_->addStretch(1);
+            }
+            if (actCommentsLayout_) {
+                actCommentsLayout_->addWidget(
+                    makeSubHint(QStringLiteral("当前为本机离线模式，接入服务器后可同步云端社区评论")));
+                actCommentsLayout_->addStretch(1);
+            }
+            return;
+        }
         if (actSummaryLabel_) {
             actSummaryLabel_->setText(
                 session_->isRemoteBacked()
@@ -1713,28 +1803,7 @@ void PersonalCenterPage::refreshActivityTab(bool forceFetch) {
                 makeSubHint(QStringLiteral("你还没有发布旅行游记，去「旅游日记与 AIGC」记录精彩旅程吧")));
         } else {
             for (const auto& d : p.diaries) {
-                auto* card = new QFrame(this);
-                ThemeManager::instance().setSheet(
-                    card, QStringLiteral("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; "
-                                         "border-radius:11px; }"));
-                auto* cl = new QVBoxLayout(card);
-                cl->setContentsMargins(12, 10, 12, 10);
-                cl->setSpacing(4);
-                auto* tl = new ElidedLabel(d.title, card);
-                ThemeManager::instance().setSheet(
-                    tl, QStringLiteral("QLabel { color:#0F172A; font-size:13px; font-weight:700; "
-                                       "background:transparent; border:none; }"));
-                auto* ml = new QLabel(QStringLiteral("%1 · 热度 %2 · ★ %3")
-                                          .arg(d.destination)
-                                          .arg(d.views)
-                                          .arg(d.avgRating, 0, 'f', 1),
-                                      card);
-                ThemeManager::instance().setSheet(
-                    ml, QStringLiteral("QLabel { color:#64748B; font-size:11.5px; "
-                                       "background:transparent; border:none; }"));
-                cl->addWidget(tl);
-                cl->addWidget(ml);
-                actDiariesLayout_->addWidget(card);
+                addDiaryCard(d);
             }
         }
         actDiariesLayout_->addStretch(1);
@@ -2029,6 +2098,43 @@ void PersonalCenterPage::onToggleSpotFavorite(int poiUid) {
     motion::showToast(this, nowFav ? QStringLiteral("已加入我的收藏")
                                    : QStringLiteral("已取消收藏"),
                       nowFav ? motion::ToastTone::Success : motion::ToastTone::Info);
+}
+
+void PersonalCenterPage::onDeleteMyDiary(int diaryId, const QString& title) {
+    if (session_ == nullptr || !session_->isLoggedIn()) return;
+    const ts::UserRecord* me = session_->currentUser();
+    if (me == nullptr) return;
+
+    const auto ans = QMessageBox::question(
+        this, QStringLiteral("确认删除游记"),
+        QStringLiteral("确定要删除你发布的游记「%1」吗？删除后将无法恢复。").arg(title));
+    if (ans != QMessageBox::Yes) return;
+
+    if (session_->isRemoteBacked() && session_->remoteStore() != nullptr) {
+        QString err;
+        if (!session_->remoteStore()->deleteDiary(diaryId, &err)) {
+            QMessageBox::warning(
+                this, QStringLiteral("删除失败"),
+                err.isEmpty() ? QStringLiteral("服务器拒绝了删除请求。") : err);
+            return;
+        }
+        refreshActivityTab(true);
+    } else if (localDiaryDeleteFn_) {
+        if (!localDiaryDeleteFn_(diaryId, me->uid, toQt(me->name))) {
+            QMessageBox::warning(this, QStringLiteral("删除失败"),
+                                 QStringLiteral("未能删除该游记（仅支持删除自己发布的游记）。"));
+            return;
+        }
+        refreshActivityTab(false);
+    } else {
+        return;
+    }
+
+    refreshHeader();
+    refreshPersonaTab();
+    emit diariesChanged();
+    motion::showToast(this, QStringLiteral("已删除游记「%1」").arg(title),
+                      motion::ToastTone::Info, 2200);
 }
 
 void PersonalCenterPage::onChangeAvatar() {

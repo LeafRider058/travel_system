@@ -42,6 +42,19 @@ void normalizeWeights(const RecommendWeights& in, double* wr, double* wh, double
     *wi = i / sum;
 }
 
+// 手写字节子串匹配（核心层禁止依赖 std::string::find）
+bool containsBytes(const std::string& haystack, const std::string& needle) {
+    if (needle.empty()) return true;
+    if (needle.size() > haystack.size()) return false;
+    const std::size_t limit = haystack.size() - needle.size();
+    for (std::size_t i = 0; i <= limit; ++i) {
+        std::size_t j = 0;
+        while (j < needle.size() && haystack[i + j] == needle[j]) ++j;
+        if (j == needle.size()) return true;
+    }
+    return false;
+}
+
 // 标签串 / 类别是否与用户兴趣有交集，返回命中比例
 double interestHitRatio(const std::string& tags, const std::string& category,
                         const UserInterest& interest) {
@@ -51,11 +64,11 @@ double interestHitRatio(const std::string& tags, const std::string& category,
     for (int i = 0; i < interest.tags.size(); ++i) {
         const std::string& t = interest.tags[i];
         if (t.empty()) continue;
-        if (!category.empty() && category.find(t) != std::string::npos) {
+        if (!category.empty() && containsBytes(category, t)) {
             ++hit;
             continue;
         }
-        if (tags.find(t) != std::string::npos) ++hit;
+        if (containsBytes(tags, t)) ++hit;
     }
     return static_cast<double>(hit) / static_cast<double>(interest.tags.size());
 }

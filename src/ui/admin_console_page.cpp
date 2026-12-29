@@ -236,6 +236,7 @@ QWidget* AdminConsolePage::createConsoleView() {
         "border-bottom:2px solid #2563EB; }"
         "QTabBar::tab:hover:!selected { background:#E2E8F0; color:#0F172A; }"));
     tabs_->addTab(createUsersTab(), QStringLiteral("👥 用户数据与封禁管理"));
+    tabs_->addTab(createDiariesTab(), QStringLiteral("📝 游记内容管理"));
     tabs_->addTab(createCommentsTab(), QStringLiteral("💬 评论审核与封禁删除"));
     tabs_->addTab(createBannedWordsTab(), QStringLiteral("🚫 评论区违禁词设置"));
     tabs_->addTab(createLogsTab(), QStringLiteral("📜 管理员操作审计日志"));
@@ -812,9 +813,148 @@ void AdminConsolePage::refreshAll() {
 
     refreshDashboard();
     refreshUsers();
+    refreshDiaries();
     refreshComments();
     refreshBannedWords();
     refreshLogs();
+}
+
+QWidget* AdminConsolePage::createDiariesTab() {
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(16, 14, 16, 14);
+    layout->setSpacing(10);
+
+    auto* filterRow = new QHBoxLayout();
+    filterRow->setSpacing(8);
+    diarySearchInput_ = new QLineEdit(page);
+    diarySearchInput_->setPlaceholderText(QStringLiteral("按 ID、标题、目的地或作者搜索游记..."));
+    diarySearchInput_->setClearButtonEnabled(true);
+    diarySearchInput_->setMinimumHeight(34);
+
+    auto* searchBtn = new QPushButton(QStringLiteral("查询"), page);
+    searchBtn->setMinimumHeight(34);
+    searchBtn->setCursor(Qt::PointingHandCursor);
+    auto* refreshBtn = new QPushButton(QStringLiteral("刷新"), page);
+    refreshBtn->setProperty("role", "secondary");
+    refreshBtn->setMinimumHeight(34);
+    refreshBtn->setCursor(Qt::PointingHandCursor);
+
+    filterRow->addWidget(diarySearchInput_, 1);
+    filterRow->addWidget(searchBtn);
+    filterRow->addWidget(refreshBtn);
+    layout->addLayout(filterRow);
+
+    diariesTable_ = new QTableWidget(page);
+    diariesTable_->setColumnCount(7);
+    diariesTable_->setHorizontalHeaderLabels({
+        QStringLiteral("ID"), QStringLiteral("游记标题"), QStringLiteral("作者"),
+        QStringLiteral("目的地"), QStringLiteral("热度(浏览)"),
+        QStringLiteral("评分 / 人数"), QStringLiteral("评论(已屏蔽)")
+    });
+    diariesTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    diariesTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    diariesTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    diariesTable_->setAlternatingRowColors(true);
+    diariesTable_->verticalHeader()->setVisible(false);
+    diariesTable_->verticalHeader()->setDefaultSectionSize(36);
+    diariesTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    diariesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    diariesTable_->setColumnWidth(0, 56);
+    diariesTable_->setColumnWidth(2, 110);
+    diariesTable_->setColumnWidth(3, 120);
+    diariesTable_->setColumnWidth(4, 96);
+    diariesTable_->setColumnWidth(5, 110);
+    diariesTable_->setColumnWidth(6, 110);
+    layout->addWidget(diariesTable_, 1);
+
+    auto* actRow = new QHBoxLayout();
+    actRow->setSpacing(8);
+    auto* tipLbl = new QLabel(QStringLiteral("提示：删除游记会一并清除其关联评论并写入审计日志。"), page);
+    tipLbl->setStyleSheet(QStringLiteral("color:#64748B; font-size:12px;"));
+    auto* delBtn = new QPushButton(QStringLiteral("彻底删除选中游记"), page);
+    delBtn->setCursor(Qt::PointingHandCursor);
+    delBtn->setMinimumHeight(34);
+    delBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background:#DC2626; color:#FFFFFF; border:none; border-radius:8px;"
+        "padding:0 16px; font-weight:700; }"
+        "QPushButton:hover { background:#B91C1C; }"));
+    actRow->addWidget(tipLbl, 1);
+    actRow->addWidget(delBtn);
+    layout->addLayout(actRow);
+
+    connect(diarySearchInput_, &QLineEdit::returnPressed, this, [this]() { refreshDiaries(true); });
+    connect(searchBtn, &QPushButton::clicked, this, [this]() { refreshDiaries(true); });
+    connect(refreshBtn, &QPushButton::clicked, this, [this]() { refreshDiaries(true); });
+    connect(delBtn, &QPushButton::clicked, this, &AdminConsolePage::onDeleteDiary);
+    return page;
+}
+
+void AdminConsolePage::refreshDiaries(bool interactive) {
+    if (diariesTable_ == nullptr) return;
+    travel::net::RemoteStore* store = nullptr;
+    QString err;
+    if (!ensureAdminRemote(&store, &err)) {
+        if (interactive) QMessageBox::warning(this, QStringLiteral("权限不足"), err);
+        return;
+    }
+    const QString q = diarySearchInput_ ? diarySearchInput_->text().trimmed() : QString();
+    QVector<travel::net::AdminDiaryItem> items;
+    if (!store->adminListDiaries(&items, q, &err)) {
+        if (interactive) QMessageBox::warning(this, QStringLiteral("加载游记失败"), err);
+        return;
+    }
+    cachedDiaries_ = items;
+    diariesTable_->setRowCount(items.size());
+    for (int i = 0; i < items.size(); ++i) {
+        const auto& d = items[i];
+        diariesTable_->setItem(i, 0, new QTableWidgetItem(QString::number(d.id)));
+        diariesTable_->setItem(i, 1, new QTableWidgetItem(d.title));
+        diariesTable_->setItem(i, 2, new QTableWidgetItem(d.authorName));
+        diariesTable_->setItem(i, 3, new QTableWidgetItem(d.destination));
+        diariesTable_->setItem(i, 4, new QTableWidgetItem(QString::number(d.views)));
+        diariesTable_->setItem(
+            i, 5,
+            new QTableWidgetItem(
+                QStringLiteral("%1 / %2人").arg(d.avgRating, 0, 'f', 1).arg(d.ratingCount)));
+        diariesTable_->setItem(
+            i, 6,
+            new QTableWidgetItem(
+                QStringLiteral("%1 (%2)").arg(d.commentCount).arg(d.hiddenCommentCount)));
+    }
+}
+
+void AdminConsolePage::onDeleteDiary() {
+    if (diariesTable_ == nullptr) return;
+    const int row = diariesTable_->currentRow();
+    if (row < 0 || row >= cachedDiaries_.size()) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选中一篇游记。"));
+        return;
+    }
+    const auto& target = cachedDiaries_[row];
+    const auto ans = QMessageBox::question(
+        this, QStringLiteral("确认删除游记"),
+        QStringLiteral("确定要永久删除游记 #%1「%2」（作者：%3）及其全部评论吗？")
+            .arg(target.id)
+            .arg(target.title)
+            .arg(target.authorName));
+    if (ans != QMessageBox::Yes) return;
+
+    travel::net::RemoteStore* store = nullptr;
+    QString err;
+    if (!ensureAdminRemote(&store, &err)) {
+        QMessageBox::warning(this, QStringLiteral("权限不足"), err);
+        return;
+    }
+    if (!store->adminDeleteDiary(target.id, &err)) {
+        QMessageBox::warning(this, QStringLiteral("删除失败"), err);
+        return;
+    }
+    refreshDashboard();
+    refreshDiaries(false);
+    refreshComments(false);
+    refreshLogs();
+    emit diariesChanged();
 }
 
 void AdminConsolePage::refreshDashboard() {
@@ -1614,7 +1754,10 @@ void AdminConsolePage::pollLiveSync() {
         if (uChanged || cChanged || wChanged) {
             refreshDashboard();
             if (uChanged) refreshUsers(false);
-            if (cChanged) refreshComments(false);
+            if (cChanged) {
+                refreshDiaries(false);
+                refreshComments(false);
+            }
             if (wChanged) refreshBannedWords(false);
             refreshLogs();
         }

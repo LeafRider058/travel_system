@@ -375,6 +375,29 @@ void MainWindow::buildUi() {
     condLayout->addLayout(metricRow);
     updateMetricComboLabels();
 
+    // 换乘耗时口径开关：课程 PPT 默认「随地有车 / 上车即走」（0s），也支持计入现实取车/候车等待（45s）
+    instantBoardCheck_ = new QCheckBox(
+        QStringLiteral("上车即走 / 随地有车（换乘 0s，不勾计 45s 候车）"), condBox);
+    instantBoardCheck_->setChecked(false);
+    instantBoardCheck_->setToolTip(QStringLiteral(
+        "勾选：严格按课程假设「校园随处有自行车 / 景区电瓶车上车即走」，换乘惩罚 0 秒；\n"
+        "取消勾选：模拟现实取还车 / 候车等待（上车 45s，下车 ≤12s）。"));
+    instantBoardCheck_->setStyleSheet(QStringLiteral(
+        "QCheckBox { font-size:11.5px; color:#475569; background:transparent; }"));
+    connect(instantBoardCheck_, &QCheckBox::toggled, this, [this](bool instant) {
+        ts::TransportProfile prof = service_.profile();
+        prof.modeSwitchPenalty = instant ? 0.0 : 45.0;
+        service_.setProfile(prof);
+        if (lastPlanKind_ == LastPlanKind::Single && map_->start() != ts::kInvalidNode &&
+            !map_->targets().empty()) {
+            planSingleRouteInternal(true);
+        } else if (lastPlanKind_ == LastPlanKind::RoundTrip && map_->start() != ts::kInvalidNode &&
+                   !map_->targets().empty()) {
+            planRoundTripInternal(true);
+        }
+    });
+    condLayout->addWidget(instantBoardCheck_);
+
     // 算法与性能测试：默认收起，不打扰只想找条路的人
     auto* advToggle = new QToolButton(condBox);
     advToggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
