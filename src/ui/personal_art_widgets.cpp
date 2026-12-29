@@ -24,19 +24,6 @@
 
 namespace travel::ui {
 
-namespace {
-
-QColor mixCol(const QColor& a, const QColor& b, qreal t) {
-    t = std::clamp(t, 0.0, 1.0);
-    return QColor::fromRgbF(
-        a.redF() + (b.redF() - a.redF()) * t,
-        a.greenF() + (b.greenF() - a.greenF()) * t,
-        a.blueF() + (b.blueF() - a.blueF()) * t,
-        a.alphaF() + (b.alphaF() - a.alphaF()) * t);
-}
-
-}  // namespace
-
 QPixmap makeProfileIconPixmap(ProfileIconKind kind, int sizePx, const QColor& color) {
     const int S = sizePx * 2;
     QPixmap pm(S, S);
@@ -701,9 +688,9 @@ void ProfileStatTile::paintEvent(QPaintEvent*) {
 
     const bool dark = ThemeManager::instance().isDark();
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    const QColor bg = mixCol(dark ? QColor("#111C31") : QColor("#FFFFFF"),
+    const QColor bg = mixColor(dark ? QColor("#111C31") : QColor("#FFFFFF"),
                              dark ? QColor("#172542") : QColor("#F8FAFC"), hoverP_);
-    const QColor bd = mixCol(dark ? QColor("#1E293B") : QColor("#E2E8F0"), accent_, hoverP_ * 0.72);
+    const QColor bd = mixColor(dark ? QColor("#1E293B") : QColor("#E2E8F0"), accent_, hoverP_ * 0.72);
 
     p.setBrush(bg);
     p.setPen(QPen(bd, 1.0 + hoverP_ * 0.4));
@@ -1061,9 +1048,9 @@ void SpotRecordCard::paintEvent(QPaintEvent*) {
 
     const bool dark = ThemeManager::instance().isDark();
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    const QColor bg = mixCol(dark ? QColor("#111C31") : QColor("#FFFFFF"),
+    const QColor bg = mixColor(dark ? QColor("#111C31") : QColor("#FFFFFF"),
                              dark ? QColor("#16233D") : QColor("#F8FAFC"), hoverP_);
-    const QColor bd = mixCol(dark ? QColor("#1E293B") : QColor("#E2E8F0"),
+    const QColor bd = mixColor(dark ? QColor("#1E293B") : QColor("#E2E8F0"),
                              dark ? QColor("#3B82F6") : QColor("#93C5FD"), hoverP_);
     p.setBrush(bg);
     p.setPen(QPen(bd, 1.0 + hoverP_ * 0.35));

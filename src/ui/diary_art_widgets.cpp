@@ -21,14 +21,6 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-QColor mixColor(const QColor& a, const QColor& b, qreal t) {
-    t = std::clamp(t, 0.0, 1.0);
-    return QColor(static_cast<int>(std::lround(a.red() + (b.red() - a.red()) * t)),
-                  static_cast<int>(std::lround(a.green() + (b.green() - a.green()) * t)),
-                  static_cast<int>(std::lround(a.blue() + (b.blue() - a.blue()) * t)),
-                  static_cast<int>(std::lround(a.alpha() + (b.alpha() - a.alpha()) * t)));
-}
-
 QPainterPath makeFivePointStarPath(const QPointF& center, qreal outerR, qreal innerR) {
     QPainterPath path;
     for (int i = 0; i < 10; ++i) {

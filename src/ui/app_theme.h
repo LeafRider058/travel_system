@@ -15,6 +15,7 @@
 #include <QFont>
 #include <QGraphicsDropShadowEffect>
 #include <QLabel>
+#include <QLayout>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
@@ -22,6 +23,8 @@
 #include <QRadialGradient>
 #include <QString>
 #include <QWidget>
+
+#include <algorithm>
 
 namespace travel::ui {
 
@@ -162,6 +165,30 @@ inline void applyCardShadow(QWidget* w, int blur = 26, int offsetY = 8, int alph
 // 轻量档：小卡片、列表项，几乎只看得出「浮起来一点点」
 inline void applySoftShadow(QWidget* w) {
     applyCardShadow(w, 16, 3, 14);
+}
+
+// ---------------------------------------------------------------------------
+// 公共 UI 小工具：颜色线性插值与布局递归清理
+// ---------------------------------------------------------------------------
+inline QColor mixColor(const QColor& a, const QColor& b, qreal t) {
+    t = std::clamp(t, 0.0, 1.0);
+    return QColor::fromRgbF(
+        a.redF() + (b.redF() - a.redF()) * t,
+        a.greenF() + (b.greenF() - a.greenF()) * t,
+        a.blueF() + (b.blueF() - a.blueF()) * t,
+        a.alphaF() + (b.alphaF() - a.alphaF()) * t);
+}
+
+inline void clearLayoutItems(QLayout* layout) {
+    if (!layout) return;
+    while (QLayoutItem* item = layout->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->deleteLater();
+        } else if (QLayout* child = item->layout()) {
+            clearLayoutItems(child);
+        }
+        delete item;
+    }
 }
 
 // ---------------------------------------------------------------------------

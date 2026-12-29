@@ -63,6 +63,6 @@ QString tileCachePath(const QString& layerKey, int z, int x, int y);
 //
 // 扫目录是 O(n) 操作，所以内部做了调用计数：每 64 次调用才真正执行一次，
 // 单张瓦片写入的开销不受影响。
-void pruneTileCacheIfNeeded(int maxFiles = 12000);
+void pruneTileCacheIfNeeded(int maxFiles = 3000);
 
 }  // namespace travel::ui

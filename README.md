@@ -32,8 +32,8 @@
 | 桌面前端 | ✅ 一体化主窗口（左侧导航 + 六大页面 + 设置页）+ 2.84 s 开屏动画，可 `--module=` 直达单模块 |
 | 地图渲染 | ✅ 自研矢量瓦片实时渲染（13–18 级）+ 卫星多层级金字塔 + 真实路网骨架提取 |
 | 后端与持久化 | ✅ 服务器 SQLite + HTTP API（`http://47.93.87.66:8710`），断网自动回退本地文件 |
-| 测试 | ✅ `ts_tests` **149**、`test_member_b` **3282**、`test_vector_tile` **75**、`test_member_c` 5 组 + 10 项基准、`ts_theme_tests`、`test_llm_api` 17 家提供商协议，全部通过 |
-| 文档 | ✅ 15 份过程/设计文档（含协作规划），覆盖课程要求的 8 项交付资料 |
+| 测试 | ✅ `ts_tests` **149**、`test_member_b` **3282**、`test_itinerary_agent`、`test_member_c` 6 组 + 10 项基准、`ts_theme_tests`、`test_llm_api`、`test_tile_cache`（CTest 共 8 项，另含 2 项服务端 Python 全栈回归） |
+| 文档 | ✅ 19 份过程/设计文档（含协作规划与 [docs/README.md](docs/README.md) 总导航），覆盖课程要求的 8 项交付资料 |
 
 ---
 
@@ -96,7 +96,7 @@
 | 层次 | 技术选型 | 实际使用情况 |
 | :--- | :--- | :--- |
 | 语言与标准 | C++17 | 全仓库统一，UTF-8 无 BOM，4 空格缩进，行宽 100 |
-| 构建系统 | CMake ≥ 3.20 + Ninja | 3 个静态库 + 12 个可执行目标（11 个命令行 + 1 个 Qt GUI），`enable_testing()` 接入 CTest 的 7 个用例 |
+| 构建系统 | CMake ≥ 3.20 + Ninja | 6 个静态库（3 个纯 C++ 核心库 + 3 个内部 Qt 共享库）+ 9 个默认可执行目标（1 个 Qt GUI + 8 个 CTest 单测）+ 6 个按需 `EXCLUDE_FROM_ALL` 探针/工具 |
 | 图形界面 | Qt 6（Widgets + QGraphicsView 矢量绘制） | 一体化主窗口六大页面 + 开屏动画 + 设置页；另支持 `--module=route|memberb|diary` 直达单模块 |
 | 网络请求 | Qt Network（`QNetworkAccessManager`） | 自建存储接口（HTTP/JSON）与 AIGC 调用共用，**不依赖 libcurl**；同步等待仅在用户点击后发生，8 秒超时 |
 | JSON 解析 | Qt JSON（`QJsonDocument`） | 请求体与响应解析，**不引入第三方 JSON 库** |
@@ -257,18 +257,24 @@
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # 顶层构建脚本（3 个静态库 + 12 个可执行目标 + 7 个 CTest 用例）
+├── CMakeLists.txt                    # 顶层构建脚本（6 个静态库 + 9 个默认目标 + 6 个按需探针/工具）
 ├── run.bat / run.sh                  # 一键运行（Windows / Git Bash·Linux·macOS）
-├── 智游·个性化旅游系统.lnk            # Windows 快捷方式（构建时自动生成）
 ├── 启动智游系统.vbs                   # 无黑窗静默启动器
-├── server/                           # 服务器存储端（Python 3 标准库 + SQLite）
+├── 启动管理员前后端.bat                # 一键启动服务端、Web 社区/后台与桌面客户端
+├── 智游·个性化旅游系统.lnk            # Windows 快捷方式（构建时自动生成，不入库）
+├── server/                           # 服务器存储端与 Web 前端（Python 3 标准库 + SQLite）
 │   ├── server.py                     # HTTP/JSON 接口 + Token 鉴权 + 库表读写
 │   ├── schema.sql                    # 建表脚本（WAL、外键、级联删除）
 │   ├── travel-system.service         # systemd 单元（开机自启、崩溃重启）
-│   └── deploy.sh                     # 一键部署（上传 + 安装 + 重启 + 健康自检）
-├── config/server.json                # 服务器地址（--server > 环境变量 > 本文件 > 默认值）
+│   ├── deploy.sh                     # 一键部署（上传 + 安装 + 重启 + 健康自检）
+│   └── web/                          # 官网首页、旅友社区（community）与管理员后台（admin）
+├── config/
+│   ├── server.json                   # 服务器地址（--server > 环境变量 > 本文件 > 默认值）
+│   └── workbuddy.example.json        # WorkBuddy 本机桥接示例配置
+├── resources/                        # 应用图标、Windows 资源与 workbuddy.qrc
 ├── AGENTS.md                         # 仓库级编码规范与自研红线（AI 与人工共用）
 ├── docs/
+│   ├── README.md                     # 文档总导航索引
 │   ├── images/                       # README 截图
 │   ├── AI_COLLABORATION_PLAN.md      # 三人协作规划：分工、里程碑、文档矩阵
 │   ├── 01_requirements.md            # 需求分析与用例图
@@ -294,22 +300,33 @@ travel_system/
 │   ├── raw/                          # 景点数据三阶段产物：SPARQL → 富化 → CSV（471 行）
 │   ├── diaries.tdat                   # 日记归档（离线回退用）
 │   └── users/users.csv               # 12 个演示账号（仅存摘要）
-├── scripts/crawler/                  # 数据采集与自检（Python 3，无第三方依赖）
+├── scripts/
+│   ├── crawler/                      # 数据采集与自检（Python 3，无第三方依赖）
+│   ├── create_root_shortcut.ps1      # 构建后生成根目录快捷方式
+│   └── start_workbuddy_bridge.bat    # 手动启动 WorkBuddy 桥接脚本
 ├── tools/
-│   ├── seed_users.cpp                # 生成初始多用户数据集
-│   └── remote_check.cpp              # 服务器存储端到端自检
+│   ├── seed_users.cpp                # 生成初始多用户数据集（按需构建）
+│   ├── remote_check.cpp              # 服务器存储端到端自检（按需构建）
+│   ├── fake_llm_server.py            # 本地流式 LLM 假服务
+│   └── workbuddy_bridge.mjs          # WorkBuddy 本机反向代理桥接脚本
 ├── include/                          # 公共头文件（契约层，改动需三人同步）
-│   ├── common/  ds/  core/  services/  storage/  aigc/  ui/
+│   └── common/  ds/  core/  services/  storage/  aigc/  ui/
 ├── src/                              # 与 include/ 对应的实现
 │   ├── ds/ core/ services/ storage/ aigc/
 │   └── ui/                           # 主窗口、地图、矢量瓦片、日记、登录、个人中心、开屏动画、设置
-└── tests/                            # 单元测试与基准
-    ├── test_core.cpp                 # 成员 A：图与路网算法（149 项断言）
-    ├── test_member_b.cpp             # 成员 B：推荐/查询/周边/多用户（3 282 项断言 + 基准）
-    ├── test_member_c.cpp             # 成员 C：检索/压缩/日记（5 组 + 10 项基准）
-    ├── test_vector_tile.cpp          # 矢量瓦片编解码、层级推导、样式单调性、路网对齐（75 项）
-    ├── test_llm_api.cpp              # 17 家大模型提供商的请求/响应协议
-    └── bench_routing.cpp             # 成员 A：批量路网基准，输出 CSV
+└── tests/                            # 单元测试、探针与基准
+    ├── test_core.cpp                 # 成员 A：图与路网算法
+    ├── test_member_b.cpp             # 成员 B：推荐/查询/周边/多用户
+    ├── test_member_c.cpp             # 成员 C：检索/压缩/日记
+    ├── test_itinerary_agent.cpp      # 可执行行程 Agent（OPTW 求解器 + 约束解析）
+    ├── test_theme.cpp                # 双主题语义颜色换算
+    ├── test_llm_api.cpp              # 17 家大模型提供商协议
+    ├── test_tile_cache.cpp           # 瓦片磁盘缓存 LRU 淘汰
+    ├── test_vector_tile.cpp          # 矢量瓦片编解码、层级推导、样式单调性
+    ├── test_admin_backend.py         # 管理后台与平台全栈回归（11 项）
+    ├── test_notifications.py         # 点赞/回复站内私信通知（24 项）
+    ├── bench_routing.cpp             # 批量路网基准（EXCLUDE_FROM_ALL）
+    └── *_probe.cpp                   # 手动验收探针：stream / anchor / workbuddy（EXCLUDE_FROM_ALL）
 ```
 
 代码规模：`src` + `include` + `tests` + `tools` + `server` 共 **103 个源文件、约 36 000 行**。
@@ -514,7 +531,7 @@ TRAVEL_TRACE_STARTUP=1 ./build/bin/travel_system.exe --no-splash   # 冷启动�
 ## 九、测试与验证
 
 ```bash
-ctest --test-dir build --output-on-failure   # 一次跑完 7 个 CTest 目标
+ctest --test-dir build --output-on-failure   # 一次跑完 8 个 CTest 目标
 ```
 
 | 目标 | 覆盖内容 | 结果 |
@@ -525,7 +542,8 @@ ctest --test-dir build --output-on-failure   # 一次跑完 7 个 CTest 目标
 | `test_vector_tile` | TSVT 编解码往返、非法输入、层级推导、样式单调性、`graphKey` 缓存失效、拼图原点对齐、跨瓦片长边道路、路网提取（闭合环路 / 虚线步道桥接 / 片区缝合 / 盘山急弯）、景区坐标唯一性 | **100 项通过，0 失败** |
 | `ts_theme_tests` | 双主题语义颜色换算、幂等守卫、切换往返稳定性 | **all passed** |
 | `test_llm_api` | 17 家大模型提供商的鉴权、请求体与响应解析；三家 SSE 增量解析、流式/非流式请求体一致性、回复缓存与失败不缓存、可重试状态判定 | **17 组 PASS** |
-| `test_tile_cache` | 瓦片缓存 LRU 淘汰：上限内不删、超限删到 70%、不删光、最旧先删、最新保留（`QTemporaryDir` 沙箱，不碰真实缓存） | **8 项通过** |
+| `test_itinerary_agent` | 可执行行程 Agent：OPTW 定向越野求解器与双模约束解析 | **all passed** |
+| `test_tile_cache` | 瓦片缓存 LRU 淘汰：上限内不删、超限删到 70%、不删光、最旧先删、最新保留（默认上限 3000 张） | **8 项通过** |
 
 此外 `stream_probe`（不进 ctest，需先起 `tools/fake_llm_server.py`）验证流式链路：
 增量分批到达、累积文本与最终结果一致、**生成期间主线程未被阻塞**（50 ms 心跳无一次超过 300 ms）。
@@ -534,7 +552,7 @@ ctest --test-dir build --output-on-failure   # 一次跑完 7 个 CTest 目标
 
 ```bash
 python tests/test_notifications.py     # 点赞/回复 → 私信通知链路，24 项
-python tests/test_admin_backend.py     # 管理员 / 违禁词 / 私信 / 实时同步全栈回归，10 组
+python tests/test_admin_backend.py     # 管理员 / 违禁词 / 私信 / 实时同步全栈回归，11 组
 ```
 
 测试不依赖网络（`test_llm_api` 只测协议构造与解析）、不依赖 GUI、不依赖服务器，可在 CI 或干净机器上直接执行。
@@ -604,6 +622,7 @@ test(vector-tile): 补充 graphKey 缓存失效断言
 
 | 文档 | 说明 | 状态 |
 | :--- | :--- | :---: |
+| [docs/README.md](docs/README.md) | 文档总导航索引与工程结构整理说明 | ✅ |
 | [AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md) | 三人协作规划：目标、架构、分工、里程碑、交付文档矩阵 | ✅ |
 | [01 需求分析与用例图](docs/01_requirements.md) | 任务背景、用例图与描述、非功能需求、需求追溯矩阵 | ✅ |
 | [02 总体方案设计](docs/02_architecture.md) | 设计目标与硬约束、分层架构、关键数据结构、接口契约 | ✅ |

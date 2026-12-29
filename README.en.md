@@ -96,7 +96,7 @@ The final package (`姓名1-姓名2-姓名3/` containing `report.doc`, `run.exe`
 | Layer | Choice | Actual usage |
 | :--- | :--- | :--- |
 | Language | C++17 | UTF-8 without BOM, 4-space indentation, 100-column limit |
-| Build | CMake ≥ 3.20 + Ninja | 3 static libraries + 12 executables (11 console + 1 Qt GUI), `enable_testing()` wired into 7 CTest cases |
+| Build | CMake ≥ 3.20 + Ninja | 6 static libraries (3 pure C++ core libs + 3 shared internal Qt libs) + 9 default executables (1 Qt GUI + 8 CTest targets) + 6 on-demand `EXCLUDE_FROM_ALL` probes/tools |
 | GUI | Qt 6 (Widgets + QGraphicsView) | One integrated window with six pages, plus a splash animation and a settings page; `--module=route|memberb|diary` still jumps to a single module |
 | Networking | Qt Network (`QNetworkAccessManager`) | Shared by the storage API and AIGC calls; **no libcurl**; blocking waits only after a click, 8 s timeout |
 | JSON | Qt JSON (`QJsonDocument`) | **No third-party JSON library** |
@@ -258,18 +258,24 @@ The flat map went through a full rewrite. The early version downloaded one fixed
 
 ```text
 travel_system/
-├── CMakeLists.txt                    # top-level build (3 static libs + 12 executables + 7 CTest cases)
+├── CMakeLists.txt                    # top-level build (6 static libs + 9 default targets + 6 on-demand probes/tools)
 ├── run.bat / run.sh                  # one-click launch (Windows / Git Bash · Linux · macOS)
-├── 智游·个性化旅游系统.lnk             # Windows shortcut (generated at build time)
 ├── 启动智游系统.vbs                    # silent launcher
-├── server/                           # storage server (Python 3 stdlib + SQLite)
+├── 启动管理员前后端.bat                 # launch backend, web community/admin, and Qt client
+├── 智游·个性化旅游系统.lnk             # Windows shortcut (generated at build time, gitignored)
+├── server/                           # storage server and web frontends (Python 3 stdlib + SQLite)
 │   ├── server.py                     # HTTP/JSON API + token auth + table access
 │   ├── schema.sql                    # schema (WAL, foreign keys, cascade deletes)
 │   ├── travel-system.service         # systemd unit
-│   └── deploy.sh                     # one-shot deploy (upload + install + restart + check)
-├── config/server.json                # server address (--server > env var > this file > default)
+│   ├── deploy.sh                     # one-shot deploy (upload + install + restart + check)
+│   └── web/                          # landing page, community hub, and admin console
+├── config/
+│   ├── server.json                   # server address (--server > env var > this file > default)
+│   └── workbuddy.example.json        # example WorkBuddy local bridge config
+├── resources/                        # app icon, Windows RC file, and workbuddy.qrc
 ├── AGENTS.md                         # repository-level rules and red lines
 ├── docs/
+│   ├── README.md                     # documentation index and repo-cleanup notes
 │   ├── images/                       # README screenshots
 │   ├── AI_COLLABORATION_PLAN.md      # 3-person plan: split, milestones, document matrix
 │   ├── 01_requirements.md            # requirements and use cases
@@ -295,22 +301,33 @@ travel_system/
 │   ├── raw/                          # attraction pipeline: SPARQL → enrich → CSV (471 rows)
 │   ├── diaries.tdat                   # diary archive (offline fallback)
 │   └── users/users.csv               # 12 demo accounts (digests only)
-├── scripts/crawler/                  # data collection and validation (Python 3, stdlib only)
+├── scripts/
+│   ├── crawler/                      # data collection and validation (Python 3, stdlib only)
+│   ├── create_root_shortcut.ps1      # creates the root Windows shortcut post-build
+│   └── start_workbuddy_bridge.bat    # manual WorkBuddy bridge launcher
 ├── tools/
-│   ├── seed_users.cpp                # generates the initial user dataset
-│   └── remote_check.cpp              # end-to-end storage self-check
+│   ├── seed_users.cpp                # generates the initial user dataset (on-demand target)
+│   ├── remote_check.cpp              # end-to-end storage self-check (on-demand target)
+│   ├── fake_llm_server.py            # local mock streaming LLM server
+│   └── workbuddy_bridge.mjs          # local WorkBuddy reverse-proxy bridge
 ├── include/                          # public headers (contract layer)
-│   ├── common/  ds/  core/  services/  storage/  aigc/  ui/
+│   └── common/  ds/  core/  services/  storage/  aigc/  ui/
 ├── src/                              # implementations mirroring include/
 │   ├── ds/ core/ services/ storage/ aigc/
 │   └── ui/                           # main window, map, vector tiles, diary, auth, profile, splash, settings
-└── tests/                            # unit tests and benchmarks
-    ├── test_core.cpp                 # member A: graph and routing (149 assertions)
-    ├── test_member_b.cpp             # member B: recommend/search/nearby/users (3,282 assertions)
-    ├── test_member_c.cpp             # member C: search/compression/diary (5 groups + 10 benchmarks)
-    ├── test_vector_tile.cpp          # vector tile codec, zoom derivation, style monotonicity, road alignment (75)
+└── tests/                            # unit tests, probes, and benchmarks
+    ├── test_core.cpp                 # member A: graph and routing
+    ├── test_member_b.cpp             # member B: recommend/search/nearby/users
+    ├── test_member_c.cpp             # member C: search/compression/diary
+    ├── test_itinerary_agent.cpp      # executable itinerary agent (OPTW solver + parser)
+    ├── test_theme.cpp                # dual-theme semantic colour rewriting
     ├── test_llm_api.cpp              # 17-provider request/response protocol
-    └── bench_routing.cpp             # member A: batch routing benchmark, CSV output
+    ├── test_tile_cache.cpp           # disk tile-cache LRU eviction
+    ├── test_vector_tile.cpp          # vector tile codec, zoom derivation, style monotonicity
+    ├── test_admin_backend.py         # admin console and platform full-stack tests (11 groups)
+    ├── test_notifications.py         # like/reply DM notifications (24 checks)
+    ├── bench_routing.cpp             # batch routing benchmark (EXCLUDE_FROM_ALL)
+    └── *_probe.cpp                   # manual probes: stream / anchor / workbuddy (EXCLUDE_FROM_ALL)
 ```
 
 Code size: **103 source files, ~36,000 lines** across `src` + `include` + `tests` + `tools` + `server`.
@@ -515,7 +532,7 @@ Design, the five pitfalls and the server migration: [docs/17_comment_reactions.m
 ## 9. Tests and Verification
 
 ```bash
-ctest --test-dir build --output-on-failure   # run all seven CTest targets
+ctest --test-dir build --output-on-failure   # run all eight CTest targets
 ```
 
 | Target | Coverage | Result |
@@ -526,7 +543,8 @@ ctest --test-dir build --output-on-failure   # run all seven CTest targets
 | `test_vector_tile` | TSVT round trip, invalid input, zoom derivation, style monotonicity, `graphKey` cache invalidation, stitch-origin alignment, long edges crossing tiles, network extraction (closed loops / dashed-trail bridging / patch stitching / hairpin bends), unique scenic coordinates | **100 passed, 0 failed** |
 | `ts_theme_tests` | Semantic colour mapping for both themes, idempotency guard, round-trip stability | **all passed** |
 | `test_llm_api` | request/response protocol for 17 LLM providers; SSE delta parsing for all three shapes, stream/non-stream request parity, reply cache with failures never cached, retryable-status rules | **17 groups PASS** |
-| `test_tile_cache` | tile cache LRU eviction: no pruning under cap, prune to 70% over cap, never prune all, oldest first, newest kept (in a `QTemporaryDir` sandbox) | **8 passed** |
+| `test_itinerary_agent` | executable itinerary agent: OPTW solver and dual-mode constraint parser | **all passed** |
+| `test_tile_cache` | tile cache LRU eviction: no pruning under cap, prune to 70% over cap, never prune all, oldest first, newest kept (default cap 3,000 files) | **8 passed** |
 
 `stream_probe` (not part of ctest; start `tools/fake_llm_server.py` first) verifies the streaming path:
 incremental delivery, accumulated text equal to the final reply, and **the main thread never blocked while
@@ -536,7 +554,7 @@ Two full-stack scripts spin up their own temp SQLite on a random port (never tou
 
 ```bash
 python tests/test_notifications.py     # like/reply → direct-message notifications, 24 checks
-python tests/test_admin_backend.py     # admin / banned words / DMs / live sync regression, 10 groups
+python tests/test_admin_backend.py     # admin / banned words / DMs / live sync regression, 11 groups
 ```
 
 The tests need no network (the LLM test only builds and parses protocol payloads), no GUI and no server, so they run on a clean machine or in CI.
@@ -606,6 +624,7 @@ test(vector-tile): cover graphKey cache invalidation
 
 | Document | Content | Status |
 | :--- | :--- | :---: |
+| [docs/README.md](docs/README.md) | Documentation index and repository-cleanup notes | ✅ |
 | [AI_COLLABORATION_PLAN.md](docs/AI_COLLABORATION_PLAN.md) | Three-person plan: goals, architecture, split, milestones, document matrix | ✅ |
 | [01 Requirements and use cases](docs/01_requirements.md) | Background, use-case diagram and descriptions, non-functional requirements, traceability | ✅ |
 | [02 Overall design](docs/02_architecture.md) | Goals and hard constraints, layered architecture, key structures, interface contracts | ✅ |

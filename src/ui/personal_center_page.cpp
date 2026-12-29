@@ -53,18 +53,6 @@ constexpr int kMinWinHeight = 740;
 
 QString toQt(const std::string& text) { return QString::fromStdString(text); }
 
-void clearLayoutItems(QLayout* layout) {
-    if (!layout) return;
-    while (QLayoutItem* item = layout->takeAt(0)) {
-        if (QWidget* w = item->widget()) {
-            w->deleteLater();
-        } else if (QLayout* child = item->layout()) {
-            clearLayoutItems(child);
-        }
-        delete item;
-    }
-}
-
 QFrame* makeSurfaceCard(QWidget* parent = nullptr) {
     auto* card = new QFrame(parent);
     ThemeManager::instance().setSheet(

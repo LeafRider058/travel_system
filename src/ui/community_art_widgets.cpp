@@ -34,27 +34,6 @@ namespace {
 
 constexpr qreal kPi = 3.14159265358979323846;
 
-QColor mixColor(const QColor& a, const QColor& b, qreal t) {
-    t = std::clamp(t, 0.0, 1.0);
-    return QColor::fromRgbF(
-        a.redF() + (b.redF() - a.redF()) * t,
-        a.greenF() + (b.greenF() - a.greenF()) * t,
-        a.blueF() + (b.blueF() - a.blueF()) * t,
-        a.alphaF() + (b.alphaF() - a.alphaF()) * t);
-}
-
-void clearLayoutItems(QLayout* layout) {
-    if (!layout) return;
-    while (QLayoutItem* item = layout->takeAt(0)) {
-        if (QWidget* w = item->widget()) {
-            w->deleteLater();
-        } else if (QLayout* child = item->layout()) {
-            clearLayoutItems(child);
-        }
-        delete item;
-    }
-}
-
 // 确定性封面色带（按 uid 分配画刊级旅行配色）
 std::pair<QColor, QColor> coverPaletteForUid(int uid) {
     static const std::pair<QColor, QColor> kPalettes[] = {

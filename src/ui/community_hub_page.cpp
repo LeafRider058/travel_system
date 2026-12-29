@@ -47,18 +47,6 @@ namespace travel::ui {
 
 namespace {
 
-void clearLayout(QLayout* layout) {
-    if (!layout) return;
-    while (QLayoutItem* item = layout->takeAt(0)) {
-        if (QWidget* w = item->widget()) {
-            w->deleteLater();
-        } else if (QLayout* child = item->layout()) {
-            clearLayout(child);
-        }
-        delete item;
-    }
-}
-
 const QStringList& quickIcebreakers() {
     static const QStringList kList = {
         QStringLiteral("👋 你好，在旅友广场看到你，交个旅行同好呀！"),
@@ -885,7 +873,7 @@ void CommunityHubPage::updateHeaderStats() {
 void CommunityHubPage::rebuildTravelerGrid() {
     if (!cardsGrid_) return;
     cardWidgets_.clear();
-    clearLayout(cardsGrid_);
+    clearLayoutItems(cardsGrid_);
 
     QVector<travel::net::CommunityUserItem> filtered;
     filtered.reserve(cachedUsers_.size());
@@ -1084,7 +1072,7 @@ int CommunityHubPage::syncConversationUi() {
     if (convListLayout_ == nullptr) return totalUnread;
 
     convRowWidgets_.clear();
-    clearLayout(convListLayout_);
+    clearLayoutItems(convListLayout_);
 
     if (session_ == nullptr || !session_->isLoggedIn()) {
         auto* card = new QFrame(convScroll_);
@@ -1270,7 +1258,7 @@ void CommunityHubPage::loadChatWith(int peerUid, const QString& peerName, bool s
 
 void CommunityHubPage::rebuildChatStream(const QVector<travel::net::DirectMessageItem>& msgs) {
     if (chatStreamLayout_ == nullptr) return;
-    clearLayout(chatStreamLayout_);
+    clearLayoutItems(chatStreamLayout_);
 
     if (msgs.isEmpty()) {
         auto* welcomeCard = new QFrame(chatStreamHost_);

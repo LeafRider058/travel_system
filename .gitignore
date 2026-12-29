@@ -115,6 +115,7 @@ server/data/
 data/diaries.tdat
 *.avi
 *.lnk
+*.exe.old_*
 
 # ==========================================
 # Python 数据脚本产物

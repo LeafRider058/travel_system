@@ -176,6 +176,32 @@ QByteArray httpRequestSync(QNetworkAccessManager& mgr,
     return data;
 }
 
+void waitNonBlockingMs(int ms) {
+    QEventLoop waitLoop;
+    QTimer::singleShot(ms, &waitLoop, &QEventLoop::quit);
+    waitLoop.exec();
+}
+
+QString downloadMp4ToFile(QNetworkAccessManager& mgr,
+                          const QString& videoUrl,
+                          const QString& mp4SavePath,
+                          QString* errOut,
+                          const QString& errPrefix = QString()) {
+    QNetworkRequest dlReq{QUrl(videoUrl)};
+    dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QString dlErr;
+    const QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, &dlErr);
+    QFile out(mp4SavePath);
+    if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
+        out.write(mp4Bytes);
+        return mp4SavePath;
+    }
+    if (errOut) {
+        *errOut = errPrefix.isEmpty() ? dlErr : (errPrefix + dlErr);
+    }
+    return QString();
+}
+
 // 统一解析 AIGC 端点地址：防止切换平台后沿用旧厂商的官方地址（如 Gemini -> 智谱残留 googleapis.com）导致 HTTP 401，
 // 并自动补全缺失的子路径（如 /api/paas/v4 -> /api/paas/v4/videos/generations）
 QString resolveAigcEndpointUrl(const std::string& rawBase,
@@ -570,9 +596,7 @@ bool generateFrameViaDashScopeWanx(QNetworkAccessManager& mgr,
 
     const QString pollUrl = QStringLiteral("https://dashscope.aliyuncs.com/api/v1/tasks/%1").arg(taskId);
     for (int attempt = 0; attempt < 24; ++attempt) {
-        QEventLoop waitLoop;
-        QTimer::singleShot(1500, &waitLoop, &QEventLoop::quit);
-        waitLoop.exec();
+        waitNonBlockingMs(1500);
 
         QNetworkRequest pollReq{QUrl(pollUrl)};
         pollReq.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(cfg.apiKey));
@@ -722,9 +746,7 @@ QString generateRealVideoViaZhipuCogVideoX(QNetworkAccessManager& mgr,
                        QStringLiteral("智谱 %1 云端渲染真视频中（已等待 %2s）...").arg(model).arg((i + 1) * 3));
             QCoreApplication::processEvents();
         }
-        QEventLoop waitLoop;
-        QTimer::singleShot(3000, &waitLoop, &QEventLoop::quit);
-        waitLoop.exec();
+        waitNonBlockingMs(3000);
 
         QNetworkRequest pollReq{QUrl(pollUrl)};
         pollReq.setRawHeader("Authorization", QByteArray("Bearer ") + activeToken.toUtf8());
@@ -747,17 +769,7 @@ QString generateRealVideoViaZhipuCogVideoX(QNetworkAccessManager& mgr,
                     onProgress(4, 5, QStringLiteral("智谱真视频已生成，正在下载高清 MP4..."));
                     QCoreApplication::processEvents();
                 }
-                QNetworkRequest dlReq{QUrl(videoUrl)};
-                dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-                QString dlErr;
-                QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, &dlErr);
-                QFile out(mp4SavePath);
-                if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
-                    out.write(mp4Bytes);
-                    return mp4SavePath;
-                }
-                if (errOut) *errOut = QStringLiteral("下载智谱生成的 MP4 失败：%1").arg(dlErr);
-                return QString();
+                return downloadMp4ToFile(mgr, videoUrl, mp4SavePath, errOut, QStringLiteral("下载智谱生成的 MP4 失败："));
             }
             if (errOut) *errOut = QStringLiteral("智谱任务成功但未返回 video_result.url：%1").arg(QString::fromUtf8(pollResp.left(240)));
             return QString();
@@ -822,9 +834,7 @@ QString generateRealVideoViaDashScopeWanx(QNetworkAccessManager& mgr,
                        QStringLiteral("阿里云通义万相云端生成真视频中（%1s）...").arg((i + 1) * 3));
             QCoreApplication::processEvents();
         }
-        QEventLoop waitLoop;
-        QTimer::singleShot(3000, &waitLoop, &QEventLoop::quit);
-        waitLoop.exec();
+        waitNonBlockingMs(3000);
 
         QNetworkRequest pollReq{QUrl(pollUrl)};
         pollReq.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(cfg.apiKey));
@@ -834,14 +844,7 @@ QString generateRealVideoViaDashScopeWanx(QNetworkAccessManager& mgr,
         if (st == QStringLiteral("SUCCEEDED")) {
             QString videoUrl = outObj["video_url"].toString();
             if (!videoUrl.isEmpty()) {
-                QNetworkRequest dlReq{QUrl(videoUrl)};
-                dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-                QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, errOut);
-                QFile out(mp4SavePath);
-                if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
-                    out.write(mp4Bytes);
-                    return mp4SavePath;
-                }
+                return downloadMp4ToFile(mgr, videoUrl, mp4SavePath, errOut);
             }
             return QString();
         }
@@ -898,9 +901,7 @@ QString generateRealVideoViaSiliconFlowWan(QNetworkAccessManager& mgr,
                        QStringLiteral("硅基流动 Wan2.1 云端渲染真视频中（%1s）...").arg((i + 1) * 3));
             QCoreApplication::processEvents();
         }
-        QEventLoop waitLoop;
-        QTimer::singleShot(3000, &waitLoop, &QEventLoop::quit);
-        waitLoop.exec();
+        waitNonBlockingMs(3000);
 
         QNetworkRequest pollReq{QUrl(statusUrl)};
         pollReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
@@ -914,14 +915,7 @@ QString generateRealVideoViaSiliconFlowWan(QNetworkAccessManager& mgr,
         if (st == QStringLiteral("Succeed")) {
             QString videoUrl = obj["results"].toObject()["videos"].toArray().first().toObject()["url"].toString();
             if (!videoUrl.isEmpty()) {
-                QNetworkRequest dlReq{QUrl(videoUrl)};
-                dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-                QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, errOut);
-                QFile out(mp4SavePath);
-                if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
-                    out.write(mp4Bytes);
-                    return mp4SavePath;
-                }
+                return downloadMp4ToFile(mgr, videoUrl, mp4SavePath, errOut);
             }
             return QString();
         }
@@ -987,9 +981,7 @@ QString generateRealVideoViaVolcengineSeedance(QNetworkAccessManager& mgr,
                        QStringLiteral("字节豆包 Seedance 云端渲染真视频中（%1s）...").arg((i + 1) * 3));
             QCoreApplication::processEvents();
         }
-        QEventLoop waitLoop;
-        QTimer::singleShot(3000, &waitLoop, &QEventLoop::quit);
-        waitLoop.exec();
+        waitNonBlockingMs(3000);
 
         QNetworkRequest pollReq{QUrl(pollUrl)};
         pollReq.setRawHeader("Authorization", QByteArray("Bearer ") + QByteArray::fromStdString(cfg.apiKey));
@@ -999,14 +991,7 @@ QString generateRealVideoViaVolcengineSeedance(QNetworkAccessManager& mgr,
         if (st == QStringLiteral("succeeded")) {
             QString videoUrl = obj["content"].toObject()["video_url"].toString();
             if (!videoUrl.isEmpty()) {
-                QNetworkRequest dlReq{QUrl(videoUrl)};
-                dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-                QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, errOut);
-                QFile out(mp4SavePath);
-                if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
-                    out.write(mp4Bytes);
-                    return mp4SavePath;
-                }
+                return downloadMp4ToFile(mgr, videoUrl, mp4SavePath, errOut);
             }
             return QString();
         }
@@ -1495,9 +1480,7 @@ QString generateRealVideoViaWorkBuddy(QNetworkAccessManager& mgr,
                        QStringLiteral("WorkBuddy 视频渲染中（%1，已等待 %2s）...").arg(model).arg((i + 1) * 3));
             QCoreApplication::processEvents();
         }
-        QEventLoop waitLoop;
-        QTimer::singleShot(3000, &waitLoop, &QEventLoop::quit);
-        waitLoop.exec();
+        waitNonBlockingMs(3000);
 
         QNetworkRequest pollReq{QUrl(pollUrl)};
         pollReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
@@ -1523,17 +1506,7 @@ QString generateRealVideoViaWorkBuddy(QNetworkAccessManager& mgr,
                 if (errOut) *errOut = QStringLiteral("WorkBuddy 视频任务完成但未返回下载地址");
                 return QString();
             }
-            QNetworkRequest dlReq{QUrl(videoUrl)};
-            dlReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-            QString dlErr;
-            const QByteArray mp4Bytes = httpRequestSync(mgr, dlReq, nullptr, 60000, &dlErr);
-            QFile out(mp4SavePath);
-            if (mp4Bytes.size() > 10000 && out.open(QIODevice::WriteOnly)) {
-                out.write(mp4Bytes);
-                return mp4SavePath;
-            }
-            if (errOut) *errOut = QStringLiteral("下载 WorkBuddy 视频失败：%1").arg(dlErr);
-            return QString();
+            return downloadMp4ToFile(mgr, videoUrl, mp4SavePath, errOut, QStringLiteral("下载 WorkBuddy 视频失败："));
         }
         if (st == QLatin1String("failed")) {
             if (errOut) *errOut = QStringLiteral("WorkBuddy 视频生成失败：%1").arg(QString::fromUtf8(pollResp.left(260)));
@@ -2301,8 +2274,11 @@ std::string AigcAnimator::exportAnimationToFile(const AigcAnimationResult& resul
 
     if (result.frames.empty()) return "";
 
-    const QString tmpDir = QStringLiteral("aigc_output/_tmp_export_%1").arg(QDateTime::currentMSecsSinceEpoch());
-    if (!QDir().mkpath(tmpDir)) return "";
+    const bool tryMp4 = !qTarget.endsWith(QStringLiteral(".avi"), Qt::CaseInsensitive);
+    const QString tmpDir = tryMp4
+                               ? QStringLiteral("aigc_output/_tmp_export_%1").arg(QDateTime::currentMSecsSinceEpoch())
+                               : QString();
+    if (tryMp4 && !QDir().mkpath(tmpDir)) return "";
 
     int imgIdx = 0;
     const int n = static_cast<int>(result.frames.size());
@@ -2317,8 +2293,11 @@ std::string AigcAnimator::exportAnimationToFile(const AigcAnimationResult& resul
         for (int step = 0; step < stepsPerScene; ++step) {
             double prog = static_cast<double>(step) / static_cast<double>(stepsPerScene - 1);
             QImage img = renderAnimatedFrame(cur, nxt, label, visualStyle, prog, n, 960, 540);
-            QString fname = QString("%1/frame_%2.png").arg(tmpDir).arg(imgIdx++, 4, 10, QChar('0'));
-            img.save(fname);
+            ++imgIdx;
+            if (tryMp4) {
+                QString fname = QString("%1/frame_%2.png").arg(tmpDir).arg(imgIdx - 1, 4, 10, QChar('0'));
+                img.save(fname);
+            }
             QByteArray jpgBytes;
             QBuffer buf(&jpgBytes);
             buf.open(QIODevice::WriteOnly);
@@ -2332,7 +2311,7 @@ std::string AigcAnimator::exportAnimationToFile(const AigcAnimationResult& resul
     }
 
     std::string finalPath;
-    if (!qTarget.endsWith(QStringLiteral(".avi"), Qt::CaseInsensitive)) {
+    if (tryMp4) {
         const QString mp4Path = qTarget.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)
                                     ? qTarget
                                     : (qTarget + QStringLiteral(".mp4"));
@@ -2366,7 +2345,9 @@ std::string AigcAnimator::exportAnimationToFile(const AigcAnimationResult& resul
         }
     }
 
-    QDir(tmpDir).removeRecursively();
+    if (tryMp4) {
+        QDir(tmpDir).removeRecursively();
+    }
     return finalPath;
 }
 
