@@ -1533,10 +1533,19 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         "洗手间", "便利店", "餐厅", "咖啡馆", "停车场", "医疗站", "观光车站", "商店"
     };
 
-    std::vector<Pt> placed;
+    std::vector<Pt> placedPoi;
+    std::vector<Pt> placedFac;
     std::vector<uint8_t> nodeUsed(nodes.size(), 0);
-    auto farEnough = [&](const Pt& p, double minPx) {
-        for (const Pt& q : placed) {
+    // 地标与设施分别做间距检查：设施（洗手间/便利店等）本就应贴近景点，
+    // 若和地标共用同一份 placed 名单，密集路网里地标会把所有剩余节点都挤掉。
+    auto farEnoughPoi = [&](const Pt& p, double minPx) {
+        for (const Pt& q : placedPoi) {
+            if (std::hypot(p.x - q.x, p.y - q.y) < minPx) return false;
+        }
+        return true;
+    };
+    auto farEnoughFac = [&](const Pt& p, double minPx) {
+        for (const Pt& q : placedFac) {
             if (std::hypot(p.x - q.x, p.y - q.y) < minPx) return false;
         }
         return true;
@@ -1602,6 +1611,27 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
 
     std::vector<int> cellPoiCount(static_cast<size_t>(cellCount), 0);
     std::vector<int> cellFacCount(static_cast<size_t>(cellCount), 0);
+    // 每个空间格若有 >=2 个候选节点，地标最多占用 count-1 个，至少留 1 个节点给服务设施：
+    // 否则小网格（如 2048x1536 合成图主分量只有 24 个节点）会在地标铺满后整片区域没有洗手间/便利店。
+    std::vector<int> cellNodeTotal(static_cast<size_t>(cellCount), 0);
+    {
+        std::vector<uint8_t> seen(nodes.size(), 0);
+        for (int oldId : mainSpatialOrder) {
+            if (seen[static_cast<size_t>(oldId)]) continue;
+            seen[static_cast<size_t>(oldId)] = 1;
+            cellNodeTotal[static_cast<size_t>(cellOf(nodes[static_cast<size_t>(oldId)].pt))]++;
+        }
+        for (int oldId : secSpatialOrder) {
+            if (seen[static_cast<size_t>(oldId)]) continue;
+            seen[static_cast<size_t>(oldId)] = 1;
+            cellNodeTotal[static_cast<size_t>(cellOf(nodes[static_cast<size_t>(oldId)].pt))]++;
+        }
+    }
+    std::vector<int> cellPoiCap(static_cast<size_t>(cellCount), 1);
+    for (int c = 0; c < cellCount; ++c) {
+        const int tot = cellNodeTotal[static_cast<size_t>(c)];
+        cellPoiCap[static_cast<size_t>(c)] = tot <= 1 ? 1 : tot - 1;
+    }
 
     int poiCount = 0;
     auto mountPois = [&](const std::vector<int>& order, double minPx, int limit, bool onlyEmptyCells) {
@@ -1612,8 +1642,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             if (!inSafeBounds(pt)) continue;
             const int cell = cellOf(pt);
             if (onlyEmptyCells && cellPoiCount[static_cast<size_t>(cell)] > 0) continue;
-            if (!farEnough(pt, minPx)) continue;
-            placed.push_back(pt);
+            if (cellPoiCount[static_cast<size_t>(cell)] >= cellPoiCap[static_cast<size_t>(cell)]) continue;
+            if (!farEnoughPoi(pt, minPx)) continue;
+            placedPoi.push_back(pt);
             nodeUsed[static_cast<size_t>(oldId)] = 1;
             cellPoiCount[static_cast<size_t>(cell)]++;
             const int gid = oldToNew[static_cast<size_t>(oldId)];
@@ -1642,8 +1673,9 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         mountPois(mainSpatialOrder, 50.0 * spacingScale, std::min(8, targetPoiLimit), false);
     }
     // 对主连通分量未能抵达的空白空间格，从大型次级景区片区补挂地标（使整座景区无空白盲区）
-    if (!secSpatialOrder.empty() && poiCount < targetPoiLimit) {
-        mountPois(secSpatialOrder, 82.0 * spacingScale, targetPoiLimit, true);
+    if (!secSpatialOrder.empty()) {
+        // 主连通分量可能已用满 targetPoiLimit，但空白格仍必须补齐，故上限额外放宽 4 个
+        mountPois(secSpatialOrder, 82.0 * spacingScale, targetPoiLimit + 4, true);
     }
 
     int facCount = 0;
@@ -1655,8 +1687,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
             if (!inSafeBounds(pt)) continue;
             const int cell = cellOf(pt);
             if (onlyEmptyCells && cellFacCount[static_cast<size_t>(cell)] > 0) continue;
-            if (!farEnough(pt, minPx)) continue;
-            placed.push_back(pt);
+            if (!farEnoughFac(pt, minPx)) continue;
+            placedFac.push_back(pt);
             nodeUsed[static_cast<size_t>(oldId)] = 1;
             cellFacCount[static_cast<size_t>(cell)]++;
             const int gid = oldToNew[static_cast<size_t>(oldId)];
@@ -1680,8 +1712,8 @@ bool MapRoadExtractor::extractFromRoadOnlyLayer(const QImage& roadOnlyImage,
         mountFacilities(mainSpatialOrder, 40.0 * spacingScale, 6, false);
     }
     // 同样为空白空间格的大型次级景区片区补齐基础服务设施（洗手间/便利店/餐厅/观光车站等）
-    if (!secSpatialOrder.empty() && facCount < targetFacLimit) {
-        mountFacilities(secSpatialOrder, 56.0 * spacingScale, targetFacLimit, true);
+    if (!secSpatialOrder.empty()) {
+        mountFacilities(secSpatialOrder, 56.0 * spacingScale, targetFacLimit + 4, true);
     }
 
     return outGraph->nodeCount() >= 6 && outGraph->edgeCount() >= 6;
