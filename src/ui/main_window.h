@@ -5,6 +5,7 @@
 #include <QMainWindow>
 #include <QString>
 
+#include "services/itinerary_agent.h"
 #include "services/route_service.h"
 
 class MapView;
@@ -37,6 +38,20 @@ public:
                          double wgsLat,
                          double wgsLon,
                          bool isCampus);  // 精准定位应用一中任意 459 个真实景点（WGS-84 -> GCJ-02）
+    // 由 AI 对话页「可执行行程 Agent」一键投射完整行程到实景地图
+    bool applyAgentPlan(const ts::ItineraryConstraints& constraints,
+                        int siteIndex,
+                        double departHour,
+                        int metricIndex,
+                        ts::NodeId startNode,
+                        const ts::ArrayList<ts::NodeId>& waypoints,
+                        const ts::ArrayList<ts::NodeId>& fullPath,
+                        const ts::ArrayList<uint8_t>& fullModes,
+                        double totalDistance,
+                        double totalTravelSeconds,
+                        const QString& title,
+                        const QString& meta,
+                        const QString& seqText);
 
 private slots:
     void onSiteChanged(int index);
@@ -150,4 +165,9 @@ private:
     bool hasPlanned_ = false; // 是否已出过路线（控制空状态卡）
     bool syncingPins_ = false;  // 程序回填起终点文本时抑制信号
     bool pendingDemoAfterExtract_ = false;
+
+    // 当前从 AI 行程 Agent 投射的约束（高德真实路网异步提取完成后自动重算并刷新，防止清屏）
+    bool hasActiveAgentPlan_ = false;
+    int activeAgentSiteIndex_ = -1;
+    ts::ItineraryConstraints activeAgentConstraints_;
 };

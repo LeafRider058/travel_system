@@ -844,6 +844,102 @@ void MainWindow::focusAttraction(const QString& name,
     selectSiteByKeyword(name);
 }
 
+bool MainWindow::applyAgentPlan(const ts::ItineraryConstraints& constraints,
+                                int siteIndex,
+                                double departHour,
+                                int metricIndex,
+                                ts::NodeId startNode,
+                                const ts::ArrayList<ts::NodeId>& waypoints,
+                                const ts::ArrayList<ts::NodeId>& fullPath,
+                                const ts::ArrayList<uint8_t>& fullModes,
+                                double totalDistance,
+                                double totalTravelSeconds,
+                                const QString& title,
+                                const QString& meta,
+                                const QString& seqText) {
+    if (map_ == nullptr || siteIndex < 0 || siteIndex >= ts::Dataset::siteCount()) return false;
+
+    // 1) 同步地区下拉与目标园区
+    if (siteRegionCombo_ != nullptr) {
+        const QString matchedRegion = QString::fromStdString(ts::Dataset::siteInfo(siteIndex).region);
+        for (int r = 0; r < siteRegionCombo_->count(); ++r) {
+            if (siteRegionCombo_->itemData(r).toString() == matchedRegion) {
+                const QSignalBlocker blocker(siteRegionCombo_);
+                siteRegionCombo_->setCurrentIndex(r);
+                break;
+            }
+        }
+    }
+    rebuildSiteCombo(siteIndex);
+    activateSiteFromCombo();
+
+    // 2) 同步时间轴与交通策略
+    setClockHours(departHour);
+    setMetricStrategy(metricIndex);
+
+    // 3) 若节点编号在当前图内有效，立即打针并渲染路径
+    const int nodeCnt = service_.graph().nodeCount();
+    bool pathValid = (startNode >= 0 && startNode < nodeCnt && fullPath.size() >= 2);
+    if (pathValid) {
+        for (int i = 0; i < fullPath.size(); ++i) {
+            if (fullPath[i] < 0 || fullPath[i] >= nodeCnt) {
+                pathValid = false;
+                break;
+            }
+        }
+    }
+
+    if (pathValid) {
+        ts::ArrayList<ts::NodeId> validTargets;
+        for (int i = 0; i < waypoints.size(); ++i) {
+            if (waypoints[i] >= 0 && waypoints[i] < nodeCnt) {
+                validTargets.pushBack(waypoints[i]);
+            }
+        }
+        commitSelection(startNode, validTargets);
+        map_->showRoundTripPath(fullPath, fullModes, metricIndex == 2);
+        hasPlanned_ = true;
+        lastPlanKind_ = LastPlanKind::RoundTrip;
+        updateEmptyState();
+        refreshStepsList(fullPath, &fullModes);
+        updateEtaCard(title, fmtTime(totalTravelSeconds), fmtKm(totalDistance), meta, seqText);
+        log(QStringLiteral("已投射 AI 可执行行程：%1\n  %2\n  %3")
+                .arg(title, meta, seqText));
+    } else {
+        // 当前图可能已被真实路网替换，直接在当前图上用同一份约束重新求解
+        const ts::AgentPlanResult replan = ts::ItineraryAgent::solveOnService(service_, constraints);
+        if (!replan.ok) {
+            log(QStringLiteral("AI 行程在当前图上重算失败：%1")
+                    .arg(QString::fromStdString(replan.error)));
+            return false;
+        }
+        commitSelection(replan.startNode, replan.waypointNodes);
+        map_->showRoundTripPath(replan.primary.fullPath, replan.primary.fullModes, metricIndex == 2);
+        hasPlanned_ = true;
+        lastPlanKind_ = LastPlanKind::RoundTrip;
+        updateEmptyState();
+        refreshStepsList(replan.primary.fullPath, &replan.primary.fullModes);
+        QStringList seq;
+        for (int i = 0; i < replan.stopNames.size(); ++i) {
+            seq.append(QString::fromStdString(replan.stopNames[i]));
+        }
+        updateEtaCard(title,
+                      fmtTime(replan.primary.totalTravelSeconds),
+                      fmtKm(replan.primary.totalDistance),
+                      QStringLiteral("%1 · 已对齐当前真实路网")
+                          .arg(QString::fromStdString(replan.chosenAlgorithmName)),
+                      QStringLiteral("行程顺序：%1").arg(seq.join(QStringLiteral(" -> "))));
+        log(QStringLiteral("已将 AI 行程直接求解于当前路网：%1（%2）")
+                .arg(title, QString::fromStdString(replan.chosenAlgorithmName)));
+    }
+
+    // 4) 记录约束，待高德真实路网异步提取完毕后自动重新映射
+    hasActiveAgentPlan_ = true;
+    activeAgentSiteIndex_ = siteIndex;
+    activeAgentConstraints_ = constraints;
+    return true;
+}
+
 bool MainWindow::selectSiteByKeyword(const QString& keyword) {
     const QString k = keyword.trimmed();
     if (k.isEmpty() || !siteCombo_) return false;
@@ -1116,6 +1212,37 @@ void MainWindow::onRoadLayerStitched(const QImage& stitchedRoadLayer, double met
     if (pendingDemoAfterExtract_) {
         pendingDemoAfterExtract_ = false;
         runDemo();
+    } else if (hasActiveAgentPlan_ && siteIndex == activeAgentSiteIndex_) {
+        const ts::AgentPlanResult replan =
+            ts::ItineraryAgent::solveOnService(service_, activeAgentConstraints_);
+        if (replan.ok) {
+            const int metricIdx = (activeAgentConstraints_.metric == ts::Metric::Distance) ? 0
+                                : (activeAgentConstraints_.metric == ts::Metric::Time) ? 1 : 2;
+            commitSelection(replan.startNode, replan.waypointNodes);
+            map_->showRoundTripPath(replan.primary.fullPath, replan.primary.fullModes,
+                                    metricIdx == 2);
+            hasPlanned_ = true;
+            lastPlanKind_ = LastPlanKind::RoundTrip;
+            updateEmptyState();
+            refreshStepsList(replan.primary.fullPath, &replan.primary.fullModes);
+            QStringList seq;
+            for (int i = 0; i < replan.stopNames.size(); ++i) {
+                seq.append(QString::fromStdString(replan.stopNames[i]));
+            }
+            updateEtaCard(
+                QStringLiteral("AI 行程 Agent · %1（真实路网）")
+                    .arg(QString::fromStdString(service_.site().name)),
+                fmtTime(replan.primary.totalTravelSeconds),
+                fmtKm(replan.primary.totalDistance),
+                QStringLiteral("%1 · %2 站 · 得分 %3")
+                    .arg(QString::fromStdString(replan.chosenAlgorithmName))
+                    .arg(replan.waypointNodes.size())
+                    .arg(replan.primary.totalReward, 0, 'f', 1),
+                QStringLiteral("行程顺序：%1").arg(seq.join(QStringLiteral(" -> "))));
+            log(QStringLiteral("已自动将 AI 行程重映射至高德真实路网（%1 站，%.1f m）。")
+                    .arg(replan.waypointNodes.size())
+                    .arg(replan.primary.totalDistance));
+        }
     }
 }
 
@@ -1202,6 +1329,10 @@ void MainWindow::onSiteChanged(int index) {
         siteCombo_->removeItem(siteCombo_->count() - 1);
     }
     if (!service_.selectSite(siteIndex)) return;
+    if (siteIndex != activeAgentSiteIndex_) {
+        hasActiveAgentPlan_ = false;
+        activeAgentSiteIndex_ = -1;
+    }
     endPick();
     history_.clear();
     hasPlanned_ = false;

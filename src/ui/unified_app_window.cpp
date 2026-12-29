@@ -298,6 +298,23 @@ void UnifiedAppWindow::createPage(int index) {
                                 routePage_->focusAttraction(name, city, wgsLat, wgsLon, isCampus);
                             }
                         });
+                // 可执行行程 Agent → 一键投射至实景地图并同步约束
+                connect(aiChatPage_, &AiChatWidget::applyAgentPlanRequested, this,
+                        [this](const travel::ui::AgentMapProjection& plan) {
+                            switchToPage(2);
+                            if (routePage_ == nullptr) return;
+                            ts::ArrayList<ts::NodeId> waypoints;
+                            for (int nid : plan.waypointNodes) waypoints.pushBack(nid);
+                            ts::ArrayList<ts::NodeId> fullPath;
+                            for (int nid : plan.fullPath) fullPath.pushBack(nid);
+                            ts::ArrayList<uint8_t> fullModes;
+                            for (uint8_t m : plan.fullModes) fullModes.pushBack(m);
+                            routePage_->applyAgentPlan(
+                                plan.constraints, plan.siteIndex, plan.departHour,
+                                plan.metricIndex, plan.startNode, waypoints, fullPath,
+                                fullModes, plan.totalDistance, plan.totalTravelSeconds,
+                                plan.summaryTitle, plan.summaryMeta, plan.stopSequenceText);
+                        });
                 // 保存 API 配置后同步给 AIGC 动画模块
                 connect(aiChatPage_, &AiChatWidget::apiConfigSaved, this, [this]() {
                     if (diaryPage_ != nullptr) {

@@ -1,5 +1,7 @@
 #include "aigc/llm_stream.h"
 
+#include <algorithm>
+
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -54,6 +56,12 @@ LlmStreamSession::~LlmStreamSession() {
     teardownReply();
 }
 
+int LlmStreamSession::thinkingElapsedMs() const {
+    if (!thinkStarted_) return 0;
+    if (thinkFinished_) return thinkingMs_;
+    return thinkClock_.isValid() ? static_cast<int>(thinkClock_.elapsed()) : thinkingMs_;
+}
+
 bool LlmStreamSession::start(const ChatEndpointConfig& cfg,
                              const QString& systemPrompt,
                              const std::vector<ChatMessage>& history) {
@@ -61,9 +69,17 @@ bool LlmStreamSession::start(const ChatEndpointConfig& cfg,
     systemPrompt_ = systemPrompt;
     history_ = history;
     accumulated_.clear();
+    accumulatedThinking_.clear();
     buffer_.clear();
     rawTail_.clear();
     startupError_.clear();
+    inInlineThinkTag_ = false;
+    inlineEndTag_.clear();
+    tagCarry_.clear();
+    thinkStarted_ = false;
+    thinkFinished_ = false;
+    thinkingMs_ = 0;
+    thinkClock_.invalidate();
     attempt_ = 0;
     retryCount_ = 0;
     lastStatus_ = 0;
@@ -89,7 +105,16 @@ bool LlmStreamSession::start(const ChatEndpointConfig& cfg,
             if (cancelled_ || finished_) return;
             finished_ = true;
             accumulated_ = cached.replyText;
-            emit delta(cached.replyText);
+            accumulatedThinking_ = cached.thinkingText;
+            thinkingMs_ = cached.thinkingMs;
+            if (!cached.thinkingText.isEmpty()) {
+                thinkStarted_ = true;
+                thinkFinished_ = true;
+                emit thinkingDelta(cached.thinkingText);
+            }
+            if (!cached.replyText.isEmpty()) {
+                emit delta(cached.replyText);
+            }
             emit completed(cached);
         });
         return true;
@@ -164,6 +189,137 @@ void LlmStreamSession::processBuffer() {
     }
 }
 
+void LlmStreamSession::emitThinkingChunk(const QString& text) {
+    if (text.isEmpty()) return;
+    if (!thinkStarted_) {
+        thinkStarted_ = true;
+        thinkClock_.start();
+    }
+    accumulatedThinking_ += text;
+    emit thinkingDelta(text);
+}
+
+void LlmStreamSession::emitContentChunk(const QString& text) {
+    if (text.isEmpty()) return;
+    // 跳过刚结束思考块后的纯空白前导换行，避免正文顶上出现大片空行
+    QString out = text;
+    if (accumulated_.isEmpty() && thinkStarted_) {
+        int lead = 0;
+        while (lead < out.size() && out[lead].isSpace()) ++lead;
+        if (lead == out.size()) return;
+        out = out.mid(lead);
+    }
+    if (thinkStarted_ && !thinkFinished_) {
+        thinkFinished_ = true;
+        thinkingMs_ = thinkClock_.isValid() ? static_cast<int>(thinkClock_.elapsed()) : 0;
+    }
+    accumulated_ += out;
+    emit delta(out);
+}
+
+void LlmStreamSession::feedRawContentWithTagFilter(const QString& chunk) {
+    if (chunk.isEmpty()) return;
+    QString s = tagCarry_ + chunk;
+    tagCarry_.clear();
+
+    struct OpenTag {
+        QString open;
+        QString close;
+        Qt::CaseSensitivity cs;
+    };
+    static const OpenTag kOpenTags[] = {
+        {QStringLiteral("<think>"), QStringLiteral("</think>"), Qt::CaseInsensitive},
+        {QStringLiteral("<thought>"), QStringLiteral("</thought>"), Qt::CaseInsensitive},
+        {QStringLiteral("<|thought|>"), QStringLiteral("<|thought|>"), Qt::CaseSensitive},
+    };
+
+    // 返回文本尾部可能是某标签前缀的最长长度（跨 SSE chunk 边界保护）
+    auto trailingPartialTagLen = [](const QString& text, const QStringList& tags,
+                                    Qt::CaseSensitivity cs) -> int {
+        int best = 0;
+        for (const QString& tag : tags) {
+            const int maxCheck = std::min(text.size(), tag.size() - 1);
+            for (int len = maxCheck; len > best; --len) {
+                const QString tail = text.right(len);
+                if (tag.startsWith(tail, cs)) {
+                    best = len;
+                    break;
+                }
+            }
+        }
+        return best;
+    };
+
+    static const QStringList kOpenList = {
+        QStringLiteral("<think>"),
+        QStringLiteral("<thought>"),
+        QStringLiteral("<|thought|>"),
+    };
+
+    while (!s.isEmpty()) {
+        if (!inInlineThinkTag_) {
+            int earliest = -1;
+            int tagIdx = -1;
+            for (int i = 0; i < 3; ++i) {
+                const int idx = s.indexOf(kOpenTags[i].open, 0, kOpenTags[i].cs);
+                if (idx >= 0 && (earliest < 0 || idx < earliest)) {
+                    earliest = idx;
+                    tagIdx = i;
+                }
+            }
+            if (earliest >= 0) {
+                if (earliest > 0) emitContentChunk(s.left(earliest));
+                s.remove(0, earliest + kOpenTags[tagIdx].open.size());
+                inInlineThinkTag_ = true;
+                inlineEndTag_ = kOpenTags[tagIdx].close;
+                continue;
+            }
+            const int keep = trailingPartialTagLen(s, kOpenList, Qt::CaseInsensitive);
+            if (keep > 0) {
+                emitContentChunk(s.left(s.size() - keep));
+                tagCarry_ = s.right(keep);
+            } else {
+                emitContentChunk(s);
+            }
+            break;
+        } else {
+            const Qt::CaseSensitivity cs =
+                (inlineEndTag_ == QLatin1String("<|thought|>")) ? Qt::CaseSensitive : Qt::CaseInsensitive;
+            const int closeIdx = s.indexOf(inlineEndTag_, 0, cs);
+            if (closeIdx >= 0) {
+                if (closeIdx > 0) emitThinkingChunk(s.left(closeIdx));
+                s.remove(0, closeIdx + inlineEndTag_.size());
+                inInlineThinkTag_ = false;
+                inlineEndTag_.clear();
+                if (thinkStarted_ && !thinkFinished_) {
+                    thinkFinished_ = true;
+                    thinkingMs_ = thinkClock_.isValid() ? static_cast<int>(thinkClock_.elapsed()) : 0;
+                }
+                continue;
+            }
+            const int keep = trailingPartialTagLen(s, QStringList{inlineEndTag_}, cs);
+            if (keep > 0) {
+                emitThinkingChunk(s.left(s.size() - keep));
+                tagCarry_ = s.right(keep);
+            } else {
+                emitThinkingChunk(s);
+            }
+            break;
+        }
+    }
+}
+
+void LlmStreamSession::flushTagCarry() {
+    if (tagCarry_.isEmpty()) return;
+    const QString rest = tagCarry_;
+    tagCarry_.clear();
+    if (inInlineThinkTag_) {
+        emitThinkingChunk(rest);
+    } else {
+        emitContentChunk(rest);
+    }
+}
+
 void LlmStreamSession::handleEvent(const QByteArray& event) {
     QByteArray payload;
     for (const QByteArray& rawLine : event.split('\n')) {
@@ -178,21 +334,29 @@ void LlmStreamSession::handleEvent(const QByteArray& event) {
     }
     if (payload.isEmpty()) return;
 
-    bool done = false;
-    QString text;
-    if (LlmClient::parseStreamDelta(cfg_.provider, payload, &text, &done)) {
-        accumulated_ += text;
-        emit delta(text);
+    StreamDelta parsed;
+    if (LlmClient::parseStreamDeltaDetailed(cfg_.provider, payload, &parsed)) {
+        if (!parsed.thinking.isEmpty()) {
+            emitThinkingChunk(parsed.thinking);
+        }
+        if (!parsed.content.isEmpty()) {
+            feedRawContentWithTagFilter(parsed.content);
+        }
     }
 
     // 收到明确的结束标记就自己收尾。
-    // 有些服务端（尤其自建/中转）发完 [DONE] 并不关连接，如果这里死等
-    // QNetworkReply::finished，会白等到 stall 超时——用户看到的是「回复完了
-    // 但按钮还在转」的半分钟空转。
-    if (done && !finished_ && !accumulated_.trimmed().isEmpty()) {
+    if (parsed.done && !finished_ &&
+        (!accumulated_.trimmed().isEmpty() || !accumulatedThinking_.trimmed().isEmpty())) {
+        flushTagCarry();
+        if (thinkStarted_ && !thinkFinished_) {
+            thinkFinished_ = true;
+            thinkingMs_ = thinkClock_.isValid() ? static_cast<int>(thinkClock_.elapsed()) : 0;
+        }
         ChatReply reply;
         reply.ok = true;
-        reply.replyText = accumulated_;
+        reply.replyText = accumulated_.trimmed();
+        reply.thinkingText = accumulatedThinking_.trimmed();
+        reply.thinkingMs = thinkingMs_;
         reply.elapsedMs = static_cast<int>(clock_.elapsed());
         reply.httpStatus = reply_ != nullptr
                                ? reply_->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
@@ -222,14 +386,21 @@ void LlmStreamSession::onFinished() {
     const int elapsed = static_cast<int>(clock_.elapsed());
 
     if (netOk && httpOk) {
+        flushTagCarry();
+        if (thinkStarted_ && !thinkFinished_) {
+            thinkFinished_ = true;
+            thinkingMs_ = thinkClock_.isValid() ? static_cast<int>(thinkClock_.elapsed()) : 0;
+        }
         ChatReply reply;
         reply.ok = true;
-        reply.replyText = accumulated_;
+        reply.replyText = accumulated_.trimmed();
+        reply.thinkingText = accumulatedThinking_.trimmed();
+        reply.thinkingMs = thinkingMs_;
         reply.elapsedMs = elapsed;
         reply.httpStatus = status;
         reply.usedModel = LlmClient::buildChatHttpRequest(cfg_, systemPrompt_, history_, false).model;
         reply.retryCount = retryCount_;
-        if (accumulated_.trimmed().isEmpty()) {
+        if (reply.replyText.isEmpty() && reply.thinkingText.isEmpty()) {
             reply.ok = false;
             reply.errorMessage = QStringLiteral("服务端返回了空回复（HTTP %1）").arg(status);
             finishWithError(reply.errorMessage, status);
@@ -254,8 +425,9 @@ void LlmStreamSession::onFinished() {
                      .arg(reply_->errorString());
     }
 
-    // 已经吐出过内容就不能重试了：重试会让用户看到重复的半截回复。
+    // 已经吐出过内容或思考过程就不能重试了：重试会让用户看到重复的半截回复。
     const bool canRetry = !workBuddyFastFail && accumulated_.isEmpty() &&
+                          accumulatedThinking_.isEmpty() &&
                           LlmClient::isRetryableStatus(status) && attempt_ < kMaxAttempts;
 
     teardownReply();
@@ -277,7 +449,8 @@ void LlmStreamSession::onStalled() {
     if (cancelled_ || finished_ || reply_ == nullptr) return;
     const QString reason = QStringLiteral("连接已 %1 秒没有任何数据，已断开")
                                .arg(kStallTimeoutMs / 1000);
-    const bool canRetry = accumulated_.isEmpty() && attempt_ < kMaxAttempts;
+    const bool canRetry = accumulated_.isEmpty() && accumulatedThinking_.isEmpty() &&
+                          attempt_ < kMaxAttempts;
     teardownReply();
     if (canRetry) {
         ++retryCount_;

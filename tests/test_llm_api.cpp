@@ -318,6 +318,49 @@ static void testStreamDeltaAndCache() {
               t == QStringLiteral("思考中"),
           "WorkBuddyLocal stream delta extracts reasoning_content");
 
+    // 思考过程与正式回答正文分离（OpenAI/DeepSeek、Gemini thought、Anthropic thinking_delta、内嵌标签）
+    {
+        StreamDelta sd;
+        check(LlmClient::parseStreamDeltaDetailed(
+                  ChatProvider::DeepSeek,
+                  R"({"choices":[{"delta":{"reasoning_content":"先查路网","content":"建议走苏堤"}}]})",
+                  &sd) &&
+                  sd.thinking == QStringLiteral("先查路网") &&
+                  sd.content == QStringLiteral("建议走苏堤"),
+              "OpenAI/DeepSeek separates reasoning_content and content");
+
+        check(LlmClient::parseStreamDeltaDetailed(
+                  ChatProvider::GoogleGemini,
+                  R"({"candidates":[{"content":{"parts":[{"text":"内部推理","thought":true},{"text":"正式结论"}]}}]})",
+                  &sd) &&
+                  sd.thinking == QStringLiteral("内部推理") &&
+                  sd.content == QStringLiteral("正式结论"),
+              "Gemini separates thought=true part from answer text");
+
+        check(LlmClient::parseStreamDeltaDetailed(
+                  ChatProvider::AnthropicClaude,
+                  R"({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"分析路线"}})",
+                  &sd) &&
+                  sd.thinking == QStringLiteral("分析路线") && sd.content.isEmpty(),
+              "Anthropic separates thinking_delta");
+
+        QString th, ans;
+        LlmClient::splitInlineThinking(
+            QStringLiteral("<think>先比较步行与电瓶车耗时</think>\n推荐乘坐电瓶车直达观景台。"),
+            &th, &ans);
+        check(th == QStringLiteral("先比较步行与电瓶车耗时") &&
+                  ans == QStringLiteral("推荐乘坐电瓶车直达观景台。"),
+              "splitInlineThinking separates <think> block from body");
+
+        QString respTxt, respThink, respErr;
+        const QByteArray dsFull =
+            R"({"choices":[{"message":{"role":"assistant","reasoning_content":"深度推理步骤","content":"最终路线建议"}}]})";
+        check(LlmClient::parseOpenAiTextResponse(dsFull, &respTxt, &respErr, &respThink) &&
+                  respThink == QStringLiteral("深度推理步骤") &&
+                  respTxt == QStringLiteral("最终路线建议"),
+              "parseOpenAiTextResponse separates reasoning_content and content");
+    }
+
     // WorkBuddy 接入层自动拉起边界校验（纯离线：非回环地址直接放行；autoStart=false 且端口未监听返回可读错误）
     QString bridgeErr;
     check(LlmClient::ensureWorkBuddyBridgeRunning(QStringLiteral("https://example.invalid/v1"), &bridgeErr, false),

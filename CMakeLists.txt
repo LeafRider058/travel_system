@@ -56,6 +56,7 @@ add_library(ts_core STATIC
     src/core/landmark.cpp
     src/core/multimodal.cpp
     src/core/tsp.cpp
+    src/core/itinerary_planner.cpp
     src/storage/dataset.cpp
     src/services/route_service.cpp
 )
@@ -69,6 +70,7 @@ add_library(ts_recommend_core STATIC
     src/core/poi_query.cpp
     src/services/nearby_service.cpp
     src/services/user_service.cpp
+    src/services/itinerary_agent.cpp
     src/storage/csv_reader.cpp
     src/storage/attraction_catalog.cpp
     src/storage/user_store.cpp
@@ -106,6 +108,10 @@ target_link_libraries(test_member_c PRIVATE travel_diary_core)
 add_executable(test_member_b tests/test_member_b.cpp)
 target_link_libraries(test_member_b PRIVATE ts_recommend_core)
 
+# 可执行行程 Agent：OPTW 定向越野求解器 + 双模约束解析单元测试与基准
+add_executable(test_itinerary_agent tests/test_itinerary_agent.cpp)
+target_link_libraries(test_itinerary_agent PRIVATE ts_core ts_recommend_core)
+
 # 成员 B：生成初始多用户数据集（data/users/users.csv），演示账号用 demo1234
 add_executable(seed_users tools/seed_users.cpp)
 target_link_libraries(seed_users PRIVATE ts_recommend_core)
@@ -114,6 +120,7 @@ enable_testing()
 add_test(NAME core_tests COMMAND ts_tests)
 add_test(NAME member_c_unit_and_benchmark COMMAND test_member_c)
 add_test(NAME member_b_unit_and_benchmark COMMAND test_member_b)
+add_test(NAME itinerary_agent_tests COMMAND test_itinerary_agent)
 
 # ==========================================================================
 # Qt 6 桌面程序（成员 A 路网导航 + 成员 C 日记社区，统一入口）

@@ -13,13 +13,35 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
+#include <QVector>
 #include <QWidget>
 #include <vector>
 
 #include "aigc/llm_client.h"
 #include "aigc/llm_stream.h"
+#include "services/itinerary_agent.h"
 
 namespace travel::ui {
+
+// 供 AI 对话页一键投射到实景地图导航页的结构化行程包
+struct AgentMapProjection {
+    int siteIndex = -1;
+    QString siteName;
+    QString siteRegion;
+    bool isCampus = false;
+    double departHour = 9.0;
+    int metricIndex = 2;  // 0=最短距离, 1=纯步行最快, 2=混合交通最快
+    int startNode = -1;
+    QVector<int> waypointNodes;
+    QVector<int> fullPath;
+    QVector<uint8_t> fullModes;
+    double totalDistance = 0.0;
+    double totalTravelSeconds = 0.0;
+    QString summaryTitle;
+    QString summaryMeta;
+    QString stopSequenceText;
+    ts::ItineraryConstraints constraints;
+};
 
 class AiChatWidget : public QWidget {
     Q_OBJECT
@@ -39,6 +61,8 @@ signals:
                                  bool isCampus);
     // 保存配置后通知 AIGC 动画页自动同步密钥并智能识别视觉引擎
     void apiConfigSaved();
+    // 可执行行程 Agent 求解完成，点击气泡按钮后一键投射至实景地图导航页
+    void applyAgentPlanRequested(const travel::ui::AgentMapProjection& plan);
 
 private slots:
     void onProviderChanged(int index);
@@ -50,6 +74,7 @@ private slots:
     void onToggleSettingsDrawer();
 
     // 流式对话回调（全部在主线程，可以直接碰控件）
+    void onStreamThinkingDelta(const QString& text);
     void onStreamDelta(const QString& text);
     void onStreamCompleted(const travel::aigc::ChatReply& reply);
     void onStreamFailed(const QString& message, int httpStatus, int elapsedMs);
@@ -60,8 +85,14 @@ private:
         QString role;       // "user" / "assistant" / "error"
         QString badgeText;  // 模型名/来源徽标
         QString timeText;
-        QString content;    // 原始文本
+        QString content;    // 正式回答正文
+        QString thinkingContent;  // 深度思考/推理过程（独立折叠展示）
+        int thinkingMs = 0;       // 思考耗时（毫秒）
+        bool thinkingExpanded = false;  // 思考面板展开状态（历史默认收起）
+        bool isStreaming = false;       // 是否为流式过渡气泡
         bool isQuotaZero = false;
+        bool hasAgentPlan = false;
+        AgentMapProjection agentPlan;
     };
 
     struct ChatSession {
@@ -71,10 +102,13 @@ private:
         std::vector<ChatBubbleRecord> bubbles;
     };
 
-    // appendBubbleWidget 的产出句柄：流式期间要持续更新正文和徽标
+    // appendBubbleWidget 的产出句柄：流式期间要持续更新思考面板、正文和徽标
     struct BubbleHandles {
         QWidget* row = nullptr;
         QLabel* badge = nullptr;
+        QFrame* thinkingBox = nullptr;
+        QPushButton* thinkingToggle = nullptr;
+        QLabel* thinkingBody = nullptr;
         QLabel* body = nullptr;
     };
 
@@ -85,7 +119,7 @@ private:
     aigc::ChatEndpointConfig currentConfig() const;
     void updateSideStatusCard();
     void renderActiveSession();
-    BubbleHandles appendBubbleWidget(const ChatBubbleRecord& rec);
+    BubbleHandles appendBubbleWidget(const ChatBubbleRecord& rec, int sessionBubbleIndex = -1);
     void scrollToBottom();
     QString buildLocalGroundedReply(const QString& userPrompt) const;
     QString buildSystemPromptWithContext(const QString& userPrompt) const;
@@ -95,6 +129,7 @@ private:
     // 流式状态管理
     void beginStreamingBubble();
     void flushStreamBody();
+    void updateStreamThinkingHeader(bool stillThinking);
     void discardStreamingBubble();
     void setBusyState(bool busy);
     ChatBubbleRecord makeErrorRecord(const travel::aigc::ChatReply& reply,
@@ -126,6 +161,7 @@ private:
     QWidget* welcomeStage_ = nullptr;
 
     // 底部悬浮输入栏
+    QPushButton* agentModeBtn_ = nullptr;
     QLineEdit* promptInput_ = nullptr;
     QPushButton* sendBtn_ = nullptr;
 
@@ -136,6 +172,11 @@ private:
     aigc::LlmStreamSession* stream_ = nullptr;
     BubbleHandles streamBubble_;
     QString streamingText_;
+    QString streamingThinking_;
+    bool streamThinkingAutoCollapsed_ = false;
+    bool streamThinkingUserToggled_ = false;
+    QString lastUserPrompt_;
+    bool lastRequestAgentMode_ = false;
     QElapsedTimer lastFlush_;
     bool flushScheduled_ = false;
     bool streaming_ = false;

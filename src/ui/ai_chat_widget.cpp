@@ -82,6 +82,24 @@ const PersonaPreset kPersonas[4] = {
      "你是风光与人文旅行摄影师，重点推荐最佳拍摄机位、日出/日落黄金时间、避开人群构图技巧与穿搭色调建议。"},
 };
 
+QString formatThinkingHeaderText(bool stillThinking, int thinkingMs, int charCount, bool expanded) {
+    QString dur;
+    if (thinkingMs >= 100) {
+        dur = QStringLiteral("%1s").arg(static_cast<double>(thinkingMs) / 1000.0, 0, 'f', 1);
+    }
+    const QString arrow = expanded ? QStringLiteral("收起 ▲") : QStringLiteral("展开查看 ▼");
+    if (stillThinking) {
+        if (!dur.isEmpty()) {
+            return QStringLiteral("◈  正在深度思考 · %1 · %2 字    %3").arg(dur).arg(charCount).arg(arrow);
+        }
+        return QStringLiteral("◈  正在深度思考 · %1 字    %2").arg(charCount).arg(arrow);
+    }
+    if (!dur.isEmpty()) {
+        return QStringLiteral("◈  已深度思考（用时 %1 · %2 字）    %3").arg(dur).arg(charCount).arg(arrow);
+    }
+    return QStringLiteral("◈  已深度思考（%1 字）    %2").arg(charCount).arg(arrow);
+}
+
 QString markdownToRichHtml(const QString& raw) {
     QString esc = raw.toHtmlEscaped();
     esc.replace(QRegularExpression(QStringLiteral("(?m)^###\\s+(.+)$")),
@@ -163,6 +181,26 @@ void AiChatWidget::setupUi() {
         "background:#f1f5f9; color:#475569; padding:3px 10px; border-radius:10px;"
         "font-size:11px; font-weight:700;"));
     hRow->addWidget(topStatusPill_);
+
+    QPushButton* agentModeBtn = new QPushButton(QStringLiteral("行程 Agent: 自动"), headerBar);
+    agentModeBtn->setCheckable(true);
+    agentModeBtn->setCursor(Qt::PointingHandCursor);
+    agentModeBtn->setFixedHeight(32);
+    agentModeBtn->setToolTip(QStringLiteral(
+        "开启后强制由「LLM 解析约束 + 本地 C++ 路网算法」联合求解精确时刻表，一键投射地图"));
+    ThemeManager::instance().setSheet(
+        agentModeBtn,
+        QStringLiteral(
+            "QPushButton { background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;"
+            "border-radius:10px; padding:0 11px; font-size:11.5px; font-weight:700; }"
+            "QPushButton:checked { background:#2563eb; color:#ffffff; border:1px solid #1d4ed8; }"
+            "QPushButton:hover { border-color:#60a5fa; }"));
+    connect(agentModeBtn, &QPushButton::toggled, this, [agentModeBtn](bool on) {
+        agentModeBtn->setText(on ? QStringLiteral("行程 Agent: 已锁定")
+                                 : QStringLiteral("行程 Agent: 自动"));
+    });
+    agentModeBtn_ = agentModeBtn;
+    hRow->addWidget(agentModeBtn_);
 
     hRow->addStretch(1);
 
@@ -449,14 +487,14 @@ QWidget* AiChatWidget::createWelcomeStage() {
         const char* prompt;
     };
     static const StarterCard kStarters[4] = {
-        {"故宫 + 天坛 + 颐和园 2 日游", "串联北京中轴与皇家园林，附预约建议",
-         "#2563eb", "帮我规划北京故宫+天坛+颐和园2日精华游"},
-        {"杭州西湖错峰与避坑指南", "清晨苏堤、手划船价格与雷峰塔落日机位",
-         "#059669", "去杭州西湖怎么避开人流？有哪些真实避坑建议？"},
+        {"[Agent] 西湖 2.5 小时电瓶车+午餐", "LLM 约束解析 + 本地 OPTW 精确求解，一键投射地图",
+         "#2563eb", "明天9:00在西湖出发，只有2.5小时，用混合交通电瓶车避峰游览，中途安排吃午饭"},
+        {"[Agent] 北邮 90 分钟骑行打卡", "校园自行车混合最短时间，实算时刻表与双算法对比",
+         "#059669", "下午2点从北邮出发，只有90分钟，骑车逛图书馆和体育馆顺便找咖啡馆"},
         {"黄山 · 九寨沟 · 张家界对比", "结合季节风光、体力难度与摄影出片率",
          "#d97706", "对比推荐黄山、九寨沟和张家界的最佳游览路线"},
-        {"北邮 · 清华 · 北大一日游", "银杏大道、二校门与未名湖博雅塔路线",
-         "#7c3aed", "规划北京邮电大学+清华大学+北京大学高校文化一日游"},
+        {"故宫 + 天坛 + 颐和园 2 日游", "串联北京中轴与皇家园林，附预约建议",
+         "#7c3aed", "帮我规划北京故宫+天坛+颐和园2日精华游"},
     };
 
     for (int i = 0; i < 4; ++i) {
@@ -736,13 +774,14 @@ void AiChatWidget::renderActiveSession() {
 
     const auto& sess = sessions_[static_cast<size_t>(activeSessionIdx_)];
     welcomeStage_->setVisible(sess.bubbles.empty());
-    for (const auto& b : sess.bubbles) {
-        appendBubbleWidget(b);
+    for (int i = 0; i < static_cast<int>(sess.bubbles.size()); ++i) {
+        appendBubbleWidget(sess.bubbles[static_cast<size_t>(i)], i);
     }
     scrollToBottom();
 }
 
-AiChatWidget::BubbleHandles AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec) {
+AiChatWidget::BubbleHandles AiChatWidget::appendBubbleWidget(const ChatBubbleRecord& rec,
+                                                             int sessionBubbleIndex) {
     welcomeStage_->setVisible(false);
 
     BubbleHandles handles;
@@ -826,7 +865,90 @@ AiChatWidget::BubbleHandles AiChatWidget::appendBubbleWidget(const ChatBubbleRec
         metaRow->addWidget(ts);
         cl->addLayout(metaRow);
 
-        // 富文本正文
+        // 独立「深度思考过程」可折叠面板（与正式回答正文分层，支持流式思考与历史回看）
+        if (!isErr && (!rec.thinkingContent.isEmpty() || rec.isStreaming)) {
+            auto* thinkBox = new QFrame(card);
+            thinkBox->setObjectName(QStringLiteral("ThinkingBox"));
+            ThemeManager::instance().setSheet(
+                thinkBox,
+                QStringLiteral(
+                    "QFrame#ThinkingBox { background:#f8fafc; border:1px solid #e2e8f0;"
+                    "border-left:3px solid #6366f1; border-radius:10px; }"));
+            auto* tl = new QVBoxLayout(thinkBox);
+            tl->setContentsMargins(10, 6, 10, 8);
+            tl->setSpacing(6);
+
+            const bool initExpanded = rec.isStreaming ? true : rec.thinkingExpanded;
+            auto* toggleBtn = new QPushButton(
+                formatThinkingHeaderText(rec.isStreaming && rec.content.isEmpty(),
+                                         rec.thinkingMs,
+                                         rec.thinkingContent.size(),
+                                         initExpanded),
+                thinkBox);
+            toggleBtn->setCursor(Qt::PointingHandCursor);
+            toggleBtn->setFlat(true);
+            ThemeManager::instance().setSheet(
+                toggleBtn,
+                QStringLiteral(
+                    "QPushButton { background:transparent; border:none; text-align:left;"
+                    "color:#4f46e5; font-size:12px; font-weight:700; padding:2px 2px; }"
+                    "QPushButton:hover { color:#3730a3; }"));
+            tl->addWidget(toggleBtn);
+
+            auto* thinkBody = new QLabel(thinkBox);
+            thinkBody->setWordWrap(true);
+            thinkBody->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            if (rec.isStreaming) {
+                thinkBody->setTextFormat(Qt::PlainText);
+                thinkBody->setText(rec.thinkingContent);
+            } else {
+                thinkBody->setTextFormat(Qt::RichText);
+                thinkBody->setText(markdownToRichHtml(rec.thinkingContent));
+            }
+            ThemeManager::instance().setSheet(
+                thinkBody,
+                QStringLiteral(
+                    "QLabel { color:#64748b; font-size:12.5px; line-height:1.55;"
+                    "border-top:1px solid #e2e8f0; padding-top:6px; background:transparent; }"));
+            thinkBody->setVisible(initExpanded);
+            tl->addWidget(thinkBody);
+
+            // 流式气泡在尚未收到思考 token 前先隐藏思考框，避免普通非思考模型多出空栏
+            thinkBox->setVisible(!rec.thinkingContent.isEmpty());
+
+            const bool isStreamBubble = rec.isStreaming;
+            const int capturedThinkingMs = rec.thinkingMs;
+            const int capturedChars = rec.thinkingContent.size();
+            connect(toggleBtn, &QPushButton::clicked, this,
+                    [this, thinkBody, toggleBtn, isStreamBubble, sessionBubbleIndex,
+                     capturedThinkingMs, capturedChars]() {
+                        const bool nextOpen = !thinkBody->isVisible();
+                        thinkBody->setVisible(nextOpen);
+                        if (isStreamBubble) {
+                            streamThinkingUserToggled_ = true;
+                            updateStreamThinkingHeader(streamingText_.isEmpty());
+                        } else {
+                            toggleBtn->setText(formatThinkingHeaderText(
+                                false, capturedThinkingMs, capturedChars, nextOpen));
+                            if (activeSessionIdx_ >= 0 &&
+                                activeSessionIdx_ < static_cast<int>(sessions_.size()) &&
+                                sessionBubbleIndex >= 0 &&
+                                sessionBubbleIndex < static_cast<int>(
+                                    sessions_[static_cast<size_t>(activeSessionIdx_)].bubbles.size())) {
+                                sessions_[static_cast<size_t>(activeSessionIdx_)]
+                                    .bubbles[static_cast<size_t>(sessionBubbleIndex)]
+                                    .thinkingExpanded = nextOpen;
+                            }
+                        }
+                    });
+
+            handles.thinkingBox = thinkBox;
+            handles.thinkingToggle = toggleBtn;
+            handles.thinkingBody = thinkBody;
+            cl->addWidget(thinkBox);
+        }
+
+        // 富文本正式回答正文
         auto* bodyLbl = new QLabel(markdownToRichHtml(rec.content), card);
         handles.body = bodyLbl;
         bodyLbl->setWordWrap(true);
@@ -835,6 +957,9 @@ AiChatWidget::BubbleHandles AiChatWidget::appendBubbleWidget(const ChatBubbleRec
         bodyLbl->setStyleSheet(
             isErr ? QStringLiteral("color:#7f1d1d; font-size:13px;")
                   : QStringLiteral("color:#1e293b; font-size:13.5px;"));
+        if (rec.isStreaming && rec.content.isEmpty()) {
+            bodyLbl->setVisible(false);
+        }
         cl->addWidget(bodyLbl);
 
         // 底部交互条：复制 + 一键切免费模型（429 时）+ 内联高德景点定位胶囊
@@ -858,6 +983,25 @@ AiChatWidget::BubbleHandles AiChatWidget::appendBubbleWidget(const ChatBubbleRec
         }
 
         if (!isErr) {
+            if (rec.hasAgentPlan && rec.agentPlan.siteIndex >= 0) {
+                auto* projectBtn = new QPushButton(QStringLiteral("一键投射到实景地图导航 ->"), card);
+                projectBtn->setCursor(Qt::PointingHandCursor);
+                projectBtn->setFixedHeight(30);
+                ThemeManager::instance().setSheet(
+                    projectBtn,
+                    QStringLiteral(
+                        "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+                        " stop:0 #2563eb, stop:1 #0891b2); color:#ffffff; border:none;"
+                        "border-radius:10px; padding:0 13px; font-size:12px; font-weight:700; }"
+                        "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+                        " stop:0 #1d4ed8, stop:1 #0e7490); }"));
+                const AgentMapProjection projCopy = rec.agentPlan;
+                connect(projectBtn, &QPushButton::clicked, this, [this, projCopy]() {
+                    emit applyAgentPlanRequested(projCopy);
+                });
+                actRow->addWidget(projectBtn);
+            }
+
             auto* copyBtn = new QPushButton(QStringLiteral("复制回复"), card);
             copyBtn->setProperty("role", QStringLiteral("secondary"));
             copyBtn->setCursor(Qt::PointingHandCursor);
@@ -941,6 +1085,15 @@ QString AiChatWidget::buildSystemPromptWithContext(const QString& userPrompt) co
     if (matched == 0) {
         sys += QStringLiteral("（系统内置全国 459 个真实景点目录与高德平面/卫星实景路网导航。）\n");
     }
+    const bool useAgent = (agentModeBtn_ != nullptr && agentModeBtn_->isChecked()) ||
+                          ts::ItineraryAgent::looksLikeItineraryRequest(userPrompt.toStdString());
+    if (useAgent) {
+        sys += QString::fromStdString(ts::ItineraryAgent::buildAgentSchemaPromptHint());
+        const int sid = ts::ItineraryAgent::resolveSiteIndex(userPrompt.toStdString());
+        if (sid >= 0) {
+            sys += QString::fromStdString(ts::ItineraryAgent::buildSiteLandmarkPromptHint(sid, 18));
+        }
+    }
     return sys;
 }
 
@@ -979,21 +1132,28 @@ void AiChatWidget::onSendMessage() {
     if (streaming_) {
         if (stream_ != nullptr) stream_->cancel();
         setBusyState(false);
-        // 把已经收到的部分当成正式回复收尾，不丢用户已经看到的内容
+        // 把已经收到的思考和正文都保留下来，不丢用户已经看到的内容
         const int idx = activeSessionIdx_;
         if (idx >= 0 && idx < static_cast<int>(sessions_.size()) &&
-            !streamingText_.trimmed().isEmpty()) {
+            (!streamingText_.trimmed().isEmpty() || !streamingThinking_.trimmed().isEmpty())) {
             auto& sess = sessions_[static_cast<size_t>(idx)];
             ChatBubbleRecord partial;
             partial.role = QStringLiteral("assistant");
             partial.badgeText = QStringLiteral("已停止生成 · %1 字")
                                     .arg(streamingText_.size());
             partial.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
-            partial.content = streamingText_ + QStringLiteral("\n\n_（已手动停止）_");
-            sess.history.push_back({"assistant", streamingText_.toStdString()});
+            partial.thinkingContent = streamingThinking_.trimmed();
+            partial.thinkingMs = (stream_ != nullptr) ? stream_->thinkingElapsedMs() : 0;
+            partial.thinkingExpanded = streamingText_.trimmed().isEmpty();
+            partial.content = streamingText_.trimmed().isEmpty()
+                                  ? QStringLiteral("_（在思考阶段已手动停止，未生成正文）_")
+                                  : (streamingText_ + QStringLiteral("\n\n_（已手动停止）_"));
+            if (!streamingText_.trimmed().isEmpty()) {
+                sess.history.push_back({"assistant", streamingText_.toStdString()});
+            }
             sess.bubbles.push_back(partial);
             discardStreamingBubble();
-            appendBubbleWidget(partial);
+            appendBubbleWidget(partial, static_cast<int>(sess.bubbles.size()) - 1);
         } else {
             discardStreamingBubble();
         }
@@ -1023,7 +1183,69 @@ void AiChatWidget::onSendMessage() {
     appendBubbleWidget(userRec);
 
     auto cfg = currentConfig();
+    const bool forceAgent = (agentModeBtn_ != nullptr && agentModeBtn_->isChecked());
+    const bool wantAgent = forceAgent ||
+                           ts::ItineraryAgent::looksLikeItineraryRequest(text.toStdString());
+    lastUserPrompt_ = text;
+    lastRequestAgentMode_ = wantAgent;
+
     if (aigc::LlmClient::providerRequiresApiKey(cfg.provider) && cfg.apiKey.empty()) {
+        // 离线 / 无 Key 模式：命中行程约束请求时优先走本地 C++ 确定性求解引擎
+        if (wantAgent && ts::ItineraryAgent::resolveSiteIndex(text.toStdString()) >= 0) {
+            const ts::AgentPlanResult plan = ts::ItineraryAgent::planFromPrompt(text.toStdString());
+            if (plan.ok) {
+                const QString reportMd = QString::fromStdString(
+                    ts::ItineraryAgent::formatMarkdownReport(plan));
+                sess.history.push_back({"assistant", reportMd.toStdString()});
+
+                ChatBubbleRecord aiRec;
+                aiRec.role = QStringLiteral("assistant");
+                aiRec.badgeText = QStringLiteral("行程 Agent · 本地 C++ 求解 · %1")
+                                      .arg(QString::fromStdString(plan.chosenAlgorithmName));
+                aiRec.timeText = nowStr;
+                aiRec.content = reportMd;
+                aiRec.hasAgentPlan = true;
+
+                AgentMapProjection proj;
+                proj.siteIndex = plan.site.index;
+                proj.siteName = QString::fromStdString(plan.site.name);
+                proj.siteRegion = QString::fromStdString(plan.site.region);
+                proj.isCampus = (plan.site.kind == ts::SiteKind::Campus);
+                proj.departHour = plan.constraints.departHour;
+                proj.metricIndex = (plan.constraints.metric == ts::Metric::Distance) ? 0
+                                 : (plan.constraints.metric == ts::Metric::Time) ? 1 : 2;
+                proj.startNode = plan.startNode;
+                for (int i = 0; i < plan.waypointNodes.size(); ++i) {
+                    proj.waypointNodes.push_back(plan.waypointNodes[i]);
+                }
+                for (int i = 0; i < plan.primary.fullPath.size(); ++i) {
+                    proj.fullPath.push_back(plan.primary.fullPath[i]);
+                }
+                for (int i = 0; i < plan.primary.fullModes.size(); ++i) {
+                    proj.fullModes.push_back(plan.primary.fullModes[i]);
+                }
+                proj.totalDistance = plan.primary.totalDistance;
+                proj.totalTravelSeconds = plan.primary.totalTravelSeconds;
+                proj.summaryTitle = QStringLiteral("AI 行程 Agent · %1").arg(proj.siteName);
+                proj.summaryMeta = QStringLiteral("%1 · %2 站 · 得分 %3 · %4 μs")
+                                       .arg(QString::fromStdString(plan.chosenAlgorithmName))
+                                       .arg(plan.waypointNodes.size())
+                                       .arg(plan.primary.totalReward, 0, 'f', 1)
+                                       .arg(plan.primary.micros, 0, 'f', 1);
+                QStringList seq;
+                for (int i = 0; i < plan.stopNames.size(); ++i) {
+                    seq.append(QString::fromStdString(plan.stopNames[i]));
+                }
+                proj.stopSequenceText = QStringLiteral("行程顺序：%1").arg(seq.join(QStringLiteral(" -> ")));
+                proj.constraints = plan.constraints;
+                aiRec.agentPlan = proj;
+
+                sess.bubbles.push_back(aiRec);
+                appendBubbleWidget(aiRec);
+                return;
+            }
+        }
+
         const QString localReply = buildLocalGroundedReply(text);
         sess.history.push_back({"assistant", localReply.toStdString()});
         ChatBubbleRecord aiRec;
@@ -1044,11 +1266,16 @@ void AiChatWidget::onSendMessage() {
     beginStreamingBubble();
     setBusyState(true);
     streamingText_.clear();
+    streamingThinking_.clear();
+    streamThinkingAutoCollapsed_ = false;
+    streamThinkingUserToggled_ = false;
     lastFlush_.invalidate();
     flushScheduled_ = false;
 
     if (stream_ == nullptr) {
         stream_ = new aigc::LlmStreamSession(this);
+        connect(stream_, &aigc::LlmStreamSession::thinkingDelta, this,
+                &AiChatWidget::onStreamThinkingDelta);
         connect(stream_, &aigc::LlmStreamSession::delta, this, &AiChatWidget::onStreamDelta);
         connect(stream_, &aigc::LlmStreamSession::completed, this,
                 &AiChatWidget::onStreamCompleted);
@@ -1075,18 +1302,42 @@ void AiChatWidget::onSendMessage() {
 void AiChatWidget::beginStreamingBubble() {
     ChatBubbleRecord rec;
     rec.role = QStringLiteral("assistant");
-    rec.badgeText = QStringLiteral("正在生成…");
+    rec.badgeText = QStringLiteral("正在连接模型…");
     rec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
     rec.content = QString();
-    streamBubble_ = appendBubbleWidget(rec);
+    rec.isStreaming = true;
+    streamBubble_ = appendBubbleWidget(rec, -1);
+}
+
+void AiChatWidget::updateStreamThinkingHeader(bool stillThinking) {
+    if (streamBubble_.thinkingToggle == nullptr) return;
+    const int ms = (stream_ != nullptr) ? stream_->thinkingElapsedMs() : 0;
+    const bool expanded =
+        (streamBubble_.thinkingBody != nullptr) && streamBubble_.thinkingBody->isVisible();
+    streamBubble_.thinkingToggle->setText(
+        formatThinkingHeaderText(stillThinking, ms, streamingThinking_.size(), expanded));
 }
 
 void AiChatWidget::flushStreamBody() {
-    if (streamBubble_.body == nullptr) return;
-    // 增量阶段按「纯文本 + 自动换行」渲染，比每 60ms 跑一次完整 Markdown
-    // 便宜得多；等流结束再一次性换成正式富文本。
-    streamBubble_.body->setTextFormat(Qt::PlainText);
-    streamBubble_.body->setText(streamingText_);
+    if (!streamingThinking_.isEmpty() && streamBubble_.thinkingBox != nullptr) {
+        if (!streamBubble_.thinkingBox->isVisible()) {
+            streamBubble_.thinkingBox->setVisible(true);
+        }
+        if (streamBubble_.thinkingBody != nullptr) {
+            streamBubble_.thinkingBody->setTextFormat(Qt::PlainText);
+            streamBubble_.thinkingBody->setText(streamingThinking_);
+        }
+        updateStreamThinkingHeader(streamingText_.isEmpty());
+    }
+    if (!streamingText_.isEmpty() && streamBubble_.body != nullptr) {
+        if (!streamBubble_.body->isVisible()) {
+            streamBubble_.body->setVisible(true);
+        }
+        // 增量阶段按「纯文本 + 自动换行」渲染，比每 60ms 跑一次完整 Markdown
+        // 便宜得多；等流结束再一次性换成正式富文本。
+        streamBubble_.body->setTextFormat(Qt::PlainText);
+        streamBubble_.body->setText(streamingText_);
+    }
     lastFlush_.start();
 }
 
@@ -1127,8 +1378,41 @@ void AiChatWidget::setBusyState(bool busy) {
     }
 }
 
+void AiChatWidget::onStreamThinkingDelta(const QString& text) {
+    streamingThinking_ += text;
+    if (streamBubble_.badge != nullptr && streamingText_.isEmpty()) {
+        streamBubble_.badge->setText(QStringLiteral("正在深度思考…"));
+    }
+
+    if (!lastFlush_.isValid() || lastFlush_.elapsed() >= 60) {
+        flushStreamBody();
+        scrollToBottom();
+    } else if (!flushScheduled_) {
+        flushScheduled_ = true;
+        QTimer::singleShot(60, this, [this]() {
+            flushScheduled_ = false;
+            flushStreamBody();
+            scrollToBottom();
+        });
+    }
+}
+
 void AiChatWidget::onStreamDelta(const QString& text) {
+    const bool firstContentToken = streamingText_.isEmpty();
     streamingText_ += text;
+
+    if (firstContentToken) {
+        if (streamBubble_.badge != nullptr) {
+            streamBubble_.badge->setText(QStringLiteral("正在生成回答…"));
+        }
+        // 市面主流 Agent 交互习惯：思考阶段默认展开，正文一旦开始输出自动收起思考框（若用户未手动操作）
+        if (!streamingThinking_.isEmpty() && !streamThinkingAutoCollapsed_ &&
+            !streamThinkingUserToggled_ && streamBubble_.thinkingBody != nullptr) {
+            streamThinkingAutoCollapsed_ = true;
+            streamBubble_.thinkingBody->setVisible(false);
+            updateStreamThinkingHeader(false);
+        }
+    }
 
     // 节流：token 可能每几毫秒来一个，逐字重排富文本会白烧 CPU。
     // 60ms 一刷这个节奏人眼看起来就是连续出字。
@@ -1172,10 +1456,27 @@ void AiChatWidget::onStreamCompleted(const travel::aigc::ChatReply& reply) {
         return;
     }
 
-    sess.history.push_back({"assistant", reply.replyText.toStdString()});
+    // 兜底分离内嵌在正文中的 <think> / <thought> 标签，确保思考过程和正式回答彻底分开
+    QString finalThinking = reply.thinkingText.trimmed();
+    QString finalContent = reply.replyText.trimmed();
+    if (!finalContent.isEmpty()) {
+        QString inlineThink;
+        QString stripped;
+        aigc::LlmClient::splitInlineThinking(finalContent, &inlineThink, &stripped);
+        if (!inlineThink.isEmpty()) {
+            if (!finalThinking.isEmpty()) finalThinking += QStringLiteral("\n\n");
+            finalThinking += inlineThink;
+            finalContent = stripped;
+        }
+    }
 
+    QString displayContent = finalContent;
     ChatBubbleRecord aiRec;
     aiRec.role = QStringLiteral("assistant");
+    aiRec.thinkingContent = finalThinking;
+    aiRec.thinkingMs = reply.thinkingMs;
+    // 历史气泡默认收起思考过程；若极端情况仅有思考无正文，则默认展开避免白板
+    aiRec.thinkingExpanded = displayContent.isEmpty() && !finalThinking.isEmpty();
     QString badge = QStringLiteral("%1 · %2 · %3 ms")
                         .arg(aigc::LlmClient::providerDisplayName(currentConfig().provider),
                              reply.usedModel)
@@ -1185,11 +1486,78 @@ void AiChatWidget::onStreamCompleted(const travel::aigc::ChatReply& reply) {
     } else if (reply.retryCount > 0) {
         badge += QStringLiteral(" · 重试 %1 次").arg(reply.retryCount);
     }
+
+    // 神经符号融合：只在纯净正文 finalContent 上提取 agent_plan，不被思考草稿干扰
+    ts::ItineraryConstraints agentC;
+    std::string cleanedFromLlm;
+    bool gotConstraints = ts::ItineraryAgent::parseConstraintsFromJson(
+        finalContent.toStdString(), &agentC, &cleanedFromLlm);
+    if (!gotConstraints && lastRequestAgentMode_ &&
+        ts::ItineraryAgent::resolveSiteIndex(lastUserPrompt_.toStdString()) >= 0) {
+        agentC = ts::ItineraryAgent::parseConstraintsFromPrompt(lastUserPrompt_.toStdString());
+        cleanedFromLlm = finalContent.toStdString();
+        gotConstraints = true;
+    }
+    if (gotConstraints && (agentC.siteIndex >= 0 || !agentC.siteKeyword.empty())) {
+        const ts::AgentPlanResult plan = ts::ItineraryAgent::solve(agentC);
+        if (plan.ok) {
+            const QString llmPart = QString::fromStdString(cleanedFromLlm).trimmed();
+            const QString reportMd = QString::fromStdString(
+                ts::ItineraryAgent::formatMarkdownReport(plan));
+            displayContent = llmPart.isEmpty()
+                                 ? reportMd
+                                 : (llmPart + QStringLiteral("\n\n") + reportMd);
+            badge += QStringLiteral(" · 已通过本地路网核验");
+
+            aiRec.hasAgentPlan = true;
+            AgentMapProjection proj;
+            proj.siteIndex = plan.site.index;
+            proj.siteName = QString::fromStdString(plan.site.name);
+            proj.siteRegion = QString::fromStdString(plan.site.region);
+            proj.isCampus = (plan.site.kind == ts::SiteKind::Campus);
+            proj.departHour = plan.constraints.departHour;
+            proj.metricIndex = (plan.constraints.metric == ts::Metric::Distance) ? 0
+                             : (plan.constraints.metric == ts::Metric::Time) ? 1 : 2;
+            proj.startNode = plan.startNode;
+            for (int i = 0; i < plan.waypointNodes.size(); ++i) {
+                proj.waypointNodes.push_back(plan.waypointNodes[i]);
+            }
+            for (int i = 0; i < plan.primary.fullPath.size(); ++i) {
+                proj.fullPath.push_back(plan.primary.fullPath[i]);
+            }
+            for (int i = 0; i < plan.primary.fullModes.size(); ++i) {
+                proj.fullModes.push_back(plan.primary.fullModes[i]);
+            }
+            proj.totalDistance = plan.primary.totalDistance;
+            proj.totalTravelSeconds = plan.primary.totalTravelSeconds;
+            proj.summaryTitle = QStringLiteral("AI 行程 Agent · %1").arg(proj.siteName);
+            proj.summaryMeta = QStringLiteral("%1 · %2 站 · 得分 %3 · %4 μs")
+                                   .arg(QString::fromStdString(plan.chosenAlgorithmName))
+                                   .arg(plan.waypointNodes.size())
+                                   .arg(plan.primary.totalReward, 0, 'f', 1)
+                                   .arg(plan.primary.micros, 0, 'f', 1);
+            QStringList seq;
+            for (int i = 0; i < plan.stopNames.size(); ++i) {
+                seq.append(QString::fromStdString(plan.stopNames[i]));
+            }
+            proj.stopSequenceText = QStringLiteral("行程顺序：%1").arg(seq.join(QStringLiteral(" -> ")));
+            proj.constraints = plan.constraints;
+            aiRec.agentPlan = proj;
+        }
+    }
+
+    if (displayContent.isEmpty() && !finalThinking.isEmpty()) {
+        displayContent = QStringLiteral("_（模型仅输出了思考过程，可展开上方思考面板查看）_");
+    }
+    // 写入多轮上下文时只存纯净正文，绝不把思考草稿混入下一轮 prompt
+    if (!finalContent.isEmpty()) {
+        sess.history.push_back({"assistant", displayContent.toStdString()});
+    }
     aiRec.badgeText = badge;
     aiRec.timeText = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
-    aiRec.content = reply.replyText;
+    aiRec.content = displayContent;
     sess.bubbles.push_back(aiRec);
-    appendBubbleWidget(aiRec);
+    appendBubbleWidget(aiRec, static_cast<int>(sess.bubbles.size()) - 1);
 }
 
 void AiChatWidget::onStreamFailed(const QString& message, int httpStatus, int elapsedMs) {

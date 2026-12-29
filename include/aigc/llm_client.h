@@ -23,6 +23,8 @@ struct ChatEndpointConfig {
 struct ChatReply {
     bool ok = false;
     QString replyText;
+    QString thinkingText;  // 模型深度思考/推理过程（与正式回答正文分离）
+    int thinkingMs = 0;    // 思考阶段耗时（毫秒）
     QString errorMessage;
     int httpStatus = 0;
     int elapsedMs = 0;
@@ -31,6 +33,12 @@ struct ChatReply {
     bool cacheHit = false;
     // 实际重试了几次才拿到结果（0 表示一次成功）
     int retryCount = 0;
+};
+
+struct StreamDelta {
+    QString content;   // 正式回答正文增量
+    QString thinking;  // 深度思考/推理增量
+    bool done = false;
 };
 
 struct WorkBuddyBridgeSettings {
@@ -96,14 +104,28 @@ public:
     static QString buildOpenAiChatUrl(const QString& baseUrl);
     static QString buildOpenAiModelsUrl(const QString& baseUrl);
 
-    // 响应解析（纯函数，支持离线单元测试）
-    static bool parseGeminiTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut);
+    // 响应解析（纯函数，支持离线单元测试；thinkingOut 可选，用于分离思考过程）
+    static bool parseGeminiTextResponse(const QByteArray& jsonBytes,
+                                        QString* textOut,
+                                        QString* errOut,
+                                        QString* thinkingOut = nullptr);
     static bool parseGeminiImageBase64(const QByteArray& jsonBytes,
                                        QByteArray* imgBytesOut,
                                        QString* mimeOut,
                                        QString* errOut);
-    static bool parseAnthropicTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut);
-    static bool parseOpenAiTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut);
+    static bool parseAnthropicTextResponse(const QByteArray& jsonBytes,
+                                           QString* textOut,
+                                           QString* errOut,
+                                           QString* thinkingOut = nullptr);
+    static bool parseOpenAiTextResponse(const QByteArray& jsonBytes,
+                                        QString* textOut,
+                                        QString* errOut,
+                                        QString* thinkingOut = nullptr);
+
+    // 剥离内嵌在正文里的 <think>...</think> / <thought>...</thought> / <|thought|>...<|thought|> 思考块
+    static void splitInlineThinking(const QString& raw,
+                                    QString* thinkingOut,
+                                    QString* contentOut);
 
     // 实时调用对话大模型（Google Gemini 原生 :generateContent 或 OpenAI 兼容 /chat/completions）
     static ChatReply chat(const ChatEndpointConfig& cfg,
@@ -133,13 +155,16 @@ public:
                                                 const std::vector<ChatMessage>& history,
                                                 bool streaming);
 
-    // 解析一条 SSE 负载里的增量文本，三家协议各有各的形状。
-    // 返回 false 表示这行可忽略（空行、心跳、没有文本增量的元事件）。
-    // doneOut 非空时写入「流已结束」标志（OpenAI 的 [DONE]、Anthropic 的 message_stop）。
+    // 解析一条 SSE 负载里的增量文本（向后兼容旧接口：若无正文则回落输出思考片段）。
     static bool parseStreamDelta(ChatProvider provider,
                                  const QByteArray& jsonBytes,
                                  QString* textOut,
                                  bool* doneOut = nullptr);
+
+    // 结构化解析一条 SSE 负载：将正文增量与思考/推理增量彻底分流。
+    static bool parseStreamDeltaDetailed(ChatProvider provider,
+                                         const QByteArray& jsonBytes,
+                                         StreamDelta* out);
 
     // 是否值得重试：限流 / 服务端 5xx / 网络层错误值得；
     // 鉴权失败、参数错误、余额不足重试多少次都一样，不浪费用户时间。

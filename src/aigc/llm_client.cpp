@@ -1868,7 +1868,67 @@ QString LlmClient::buildOpenAiModelsUrl(const QString& baseUrl) {
     return base + QStringLiteral("/v1/models");
 }
 
-bool LlmClient::parseGeminiTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut) {
+void LlmClient::splitInlineThinking(const QString& raw,
+                                    QString* thinkingOut,
+                                    QString* contentOut) {
+    QString thinking;
+    QString content;
+
+    struct TagPair {
+        QString open;
+        QString close;
+        Qt::CaseSensitivity cs;
+    };
+    static const TagPair kPairs[] = {
+        {QStringLiteral("<think>"), QStringLiteral("</think>"), Qt::CaseInsensitive},
+        {QStringLiteral("<thought>"), QStringLiteral("</thought>"), Qt::CaseInsensitive},
+        {QStringLiteral("<|thought|>"), QStringLiteral("<|thought|>"), Qt::CaseSensitive},
+    };
+
+    int pos = 0;
+    const int n = raw.size();
+    while (pos < n) {
+        int nextOpen = -1;
+        int pairIdx = -1;
+        for (int p = 0; p < 3; ++p) {
+            const int idx = raw.indexOf(kPairs[p].open, pos, kPairs[p].cs);
+            if (idx >= 0 && (nextOpen < 0 || idx < nextOpen)) {
+                nextOpen = idx;
+                pairIdx = p;
+            }
+        }
+        if (nextOpen < 0) {
+            content += raw.mid(pos);
+            break;
+        }
+        content += raw.mid(pos, nextOpen - pos);
+        const int bodyStart = nextOpen + kPairs[pairIdx].open.size();
+        const int closePos = raw.indexOf(kPairs[pairIdx].close, bodyStart, kPairs[pairIdx].cs);
+        if (closePos < 0) {
+            // 未闭合思考标签（常见于被截断回复）：剩余部分归入思考区
+            const QString seg = raw.mid(bodyStart).trimmed();
+            if (!seg.isEmpty()) {
+                if (!thinking.isEmpty()) thinking += QStringLiteral("\n\n");
+                thinking += seg;
+            }
+            break;
+        }
+        const QString seg = raw.mid(bodyStart, closePos - bodyStart).trimmed();
+        if (!seg.isEmpty()) {
+            if (!thinking.isEmpty()) thinking += QStringLiteral("\n\n");
+            thinking += seg;
+        }
+        pos = closePos + kPairs[pairIdx].close.size();
+    }
+
+    if (thinkingOut != nullptr) *thinkingOut = thinking.trimmed();
+    if (contentOut != nullptr) *contentOut = content.trimmed();
+}
+
+bool LlmClient::parseGeminiTextResponse(const QByteArray& jsonBytes,
+                                        QString* textOut,
+                                        QString* errOut,
+                                        QString* thinkingOut) {
     QJsonParseError perr{};
     QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -1892,15 +1952,38 @@ bool LlmClient::parseGeminiTextResponse(const QByteArray& jsonBytes, QString* te
     }
     QJsonArray parts = cands.first().toObject()["content"].toObject()["parts"].toArray();
     QStringList chunks;
+    QStringList thoughtChunks;
     for (const QJsonValue& pv : parts) {
-        const QString t = pv.toObject()["text"].toString();
-        if (!t.isEmpty()) chunks.append(t);
+        const QJsonObject po = pv.toObject();
+        const QString t = po["text"].toString();
+        if (t.isEmpty()) continue;
+        if (po["thought"].toBool(false)) {
+            thoughtChunks.append(t);
+        } else {
+            chunks.append(t);
+        }
     }
-    if (chunks.isEmpty()) {
+    QString joinedThinking = thoughtChunks.join(QStringLiteral("\n")).trimmed();
+    QString joinedText = chunks.join(QStringLiteral("\n")).trimmed();
+    if (!joinedText.isEmpty()) {
+        QString inlineThink;
+        QString cleanText;
+        splitInlineThinking(joinedText, &inlineThink, &cleanText);
+        if (!inlineThink.isEmpty()) {
+            if (!joinedThinking.isEmpty()) joinedThinking += QStringLiteral("\n\n");
+            joinedThinking += inlineThink;
+            joinedText = cleanText;
+        }
+    }
+    if (thinkingOut != nullptr) *thinkingOut = joinedThinking;
+    if (joinedText.isEmpty() && joinedThinking.isEmpty()) {
         if (errOut) *errOut = QStringLiteral("Gemini 响应中未包含文本内容");
         return false;
     }
-    if (textOut) *textOut = chunks.join(QStringLiteral("\n")).trimmed();
+    if (joinedText.isEmpty() && thinkingOut == nullptr) {
+        joinedText = joinedThinking;
+    }
+    if (textOut) *textOut = joinedText;
     return true;
 }
 
@@ -1950,7 +2033,10 @@ bool LlmClient::parseGeminiImageBase64(const QByteArray& jsonBytes,
     return false;
 }
 
-bool LlmClient::parseAnthropicTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut) {
+bool LlmClient::parseAnthropicTextResponse(const QByteArray& jsonBytes,
+                                           QString* textOut,
+                                           QString* errOut,
+                                           QString* thinkingOut) {
     QJsonParseError perr{};
     QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -1964,22 +2050,46 @@ bool LlmClient::parseAnthropicTextResponse(const QByteArray& jsonBytes, QString*
     }
     QJsonArray content = root["content"].toArray();
     QStringList chunks;
+    QStringList thoughtChunks;
     for (const QJsonValue& cv : content) {
         QJsonObject co = cv.toObject();
-        if (co["type"].toString() == QStringLiteral("text")) {
+        const QString ctype = co["type"].toString();
+        if (ctype == QStringLiteral("text")) {
             const QString t = co["text"].toString();
             if (!t.isEmpty()) chunks.append(t);
+        } else if (ctype == QStringLiteral("thinking")) {
+            const QString th = co["thinking"].toString();
+            if (!th.isEmpty()) thoughtChunks.append(th);
         }
     }
-    if (chunks.isEmpty()) {
+    QString joinedThinking = thoughtChunks.join(QStringLiteral("\n")).trimmed();
+    QString joinedText = chunks.join(QStringLiteral("\n")).trimmed();
+    if (!joinedText.isEmpty()) {
+        QString inlineThink;
+        QString cleanText;
+        splitInlineThinking(joinedText, &inlineThink, &cleanText);
+        if (!inlineThink.isEmpty()) {
+            if (!joinedThinking.isEmpty()) joinedThinking += QStringLiteral("\n\n");
+            joinedThinking += inlineThink;
+            joinedText = cleanText;
+        }
+    }
+    if (thinkingOut != nullptr) *thinkingOut = joinedThinking;
+    if (joinedText.isEmpty() && joinedThinking.isEmpty()) {
         if (errOut) *errOut = QStringLiteral("Claude 响应中未包含文本块");
         return false;
     }
-    if (textOut) *textOut = chunks.join(QStringLiteral("\n")).trimmed();
+    if (joinedText.isEmpty() && thinkingOut == nullptr) {
+        joinedText = joinedThinking;
+    }
+    if (textOut) *textOut = joinedText;
     return true;
 }
 
-bool LlmClient::parseOpenAiTextResponse(const QByteArray& jsonBytes, QString* textOut, QString* errOut) {
+bool LlmClient::parseOpenAiTextResponse(const QByteArray& jsonBytes,
+                                        QString* textOut,
+                                        QString* errOut,
+                                        QString* thinkingOut) {
     QJsonParseError perr{};
     QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -1998,14 +2108,29 @@ bool LlmClient::parseOpenAiTextResponse(const QByteArray& jsonBytes, QString* te
     }
     QJsonObject msg = choices.first().toObject()["message"].toObject();
     QString text = msg["content"].toString().trimmed();
-    if (text.isEmpty()) {
-        // 兼容 DeepSeek-R1 / GLM-Z1 等推理模型字段
-        text = msg["reasoning_content"].toString().trimmed();
+    QString reasoning = msg["reasoning_content"].toString().trimmed();
+    if (reasoning.isEmpty()) {
+        reasoning = msg["reasoning"].toString().trimmed();
     }
     if (text.isEmpty()) {
         text = choices.first().toObject()["text"].toString().trimmed();
     }
-    if (text.isEmpty()) {
+    if (!text.isEmpty()) {
+        QString inlineThink;
+        QString cleanText;
+        splitInlineThinking(text, &inlineThink, &cleanText);
+        if (!inlineThink.isEmpty()) {
+            if (!reasoning.isEmpty()) reasoning += QStringLiteral("\n\n");
+            reasoning += inlineThink;
+            text = cleanText;
+        }
+    }
+    if (thinkingOut != nullptr) *thinkingOut = reasoning;
+    if (text.isEmpty() && !reasoning.isEmpty()) {
+        // 向后兼容：若调用方未传 thinkingOut 或模型只吐出了推理文本
+        if (thinkingOut == nullptr) text = reasoning;
+    }
+    if (text.isEmpty() && reasoning.isEmpty()) {
         if (errOut) *errOut = QStringLiteral("模型返回内容为空");
         return false;
     }
@@ -2262,17 +2387,16 @@ LlmClient::ChatHttpRequest LlmClient::buildChatHttpRequest(
     return out;
 }
 
-bool LlmClient::parseStreamDelta(ChatProvider provider,
-                                 const QByteArray& jsonBytes,
-                                 QString* textOut,
-                                 bool* doneOut) {
-    if (doneOut != nullptr) *doneOut = false;
+bool LlmClient::parseStreamDeltaDetailed(ChatProvider provider,
+                                         const QByteArray& jsonBytes,
+                                         StreamDelta* out) {
+    if (out != nullptr) *out = StreamDelta{};
     const QByteArray trimmed = jsonBytes.trimmed();
     if (trimmed.isEmpty()) return false;
 
     // OpenAI 系的结束标记不是 JSON
     if (trimmed == "[DONE]") {
-        if (doneOut != nullptr) *doneOut = true;
+        if (out != nullptr) out->done = true;
         return false;
     }
 
@@ -2281,55 +2405,90 @@ bool LlmClient::parseStreamDelta(ChatProvider provider,
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) return false;
     const QJsonObject obj = doc.object();
 
+    StreamDelta delta;
     if (provider == ChatProvider::GoogleGemini) {
-        // {"candidates":[{"content":{"parts":[{"text":"…"}]}}]}
+        // {"candidates":[{"content":{"parts":[{"text":"…","thought":true}]}}]}
         const QJsonArray cands = obj.value("candidates").toArray();
-        QString text;
         for (const auto& c : cands) {
             const QJsonArray parts =
                 c.toObject().value("content").toObject().value("parts").toArray();
             for (const auto& p : parts) {
-                text += p.toObject().value("text").toString();
+                const QJsonObject po = p.toObject();
+                const QString t = po.value("text").toString();
+                if (t.isEmpty()) continue;
+                if (po.value("thought").toBool(false)) {
+                    delta.thinking += t;
+                } else {
+                    delta.content += t;
+                }
             }
         }
-        if (text.isEmpty()) return false;
-        if (textOut != nullptr) *textOut = text;
-        return true;
+        if (out != nullptr) *out = delta;
+        return !delta.content.isEmpty() || !delta.thinking.isEmpty();
     }
 
     if (provider == ChatProvider::AnthropicClaude) {
         // 事件流：message_start / content_block_start / content_block_delta / message_stop
         const QString type = obj.value("type").toString();
         if (type == QLatin1String("message_stop")) {
-            if (doneOut != nullptr) *doneOut = true;
+            if (out != nullptr) out->done = true;
             return false;
         }
         if (type != QLatin1String("content_block_delta")) return false;
-        const QString text = obj.value("delta").toObject().value("text").toString();
-        if (text.isEmpty()) return false;
-        if (textOut != nullptr) *textOut = text;
-        return true;
+        const QJsonObject dObj = obj.value("delta").toObject();
+        const QString dtype = dObj.value("type").toString();
+        if (dtype == QLatin1String("thinking_delta") || dObj.contains("thinking")) {
+            delta.thinking = dObj.value("thinking").toString();
+        }
+        const QString txt = dObj.value("text").toString();
+        if (!txt.isEmpty()) delta.content = txt;
+        if (out != nullptr) *out = delta;
+        return !delta.content.isEmpty() || !delta.thinking.isEmpty();
     }
 
-    // OpenAI 兼容
+    // OpenAI 兼容（含 DeepSeek-R1 / QwQ / Kimi / GLM / Ollama / WorkBuddyLocal 等）
     const QJsonArray choices = obj.value("choices").toArray();
     if (choices.isEmpty()) return false;
     const QJsonObject choice = choices.at(0).toObject();
-    QString text = choice.value("delta").toObject().value("content").toString();
-    if (text.isEmpty()) {
-        text = choice.value("delta").toObject().value("reasoning_content").toString();
+    const QJsonObject dObj = choice.value("delta").toObject();
+    const QJsonObject mObj = choice.value("message").toObject();
+
+    delta.content = dObj.value("content").toString();
+    if (delta.content.isEmpty()) {
+        delta.content = mObj.value("content").toString();
     }
-    if (text.isEmpty()) {
-        // 少数中转把增量塞在 message.content 里
-        text = choice.value("message").toObject().value("content").toString();
+
+    delta.thinking = dObj.value("reasoning_content").toString();
+    if (delta.thinking.isEmpty()) {
+        delta.thinking = dObj.value("reasoning").toString();
     }
-    if (text.isEmpty()) {
-        if (choice.value("finish_reason").isString()) {
-            if (doneOut != nullptr) *doneOut = true;
-        }
-        return false;
+    if (delta.thinking.isEmpty()) {
+        delta.thinking = mObj.value("reasoning_content").toString();
     }
-    if (textOut != nullptr) *textOut = text;
+    if (delta.thinking.isEmpty()) {
+        delta.thinking = mObj.value("reasoning").toString();
+    }
+
+    if (choice.value("finish_reason").isString() &&
+        !choice.value("finish_reason").toString().isEmpty()) {
+        delta.done = true;
+    }
+
+    if (out != nullptr) *out = delta;
+    return !delta.content.isEmpty() || !delta.thinking.isEmpty();
+}
+
+bool LlmClient::parseStreamDelta(ChatProvider provider,
+                                 const QByteArray& jsonBytes,
+                                 QString* textOut,
+                                 bool* doneOut) {
+    StreamDelta d;
+    const bool hasAny = parseStreamDeltaDetailed(provider, jsonBytes, &d);
+    if (doneOut != nullptr) *doneOut = d.done;
+    if (!hasAny) return false;
+    const QString merged = !d.content.isEmpty() ? d.content : d.thinking;
+    if (merged.isEmpty()) return false;
+    if (textOut != nullptr) *textOut = merged;
     return true;
 }
 
@@ -2414,13 +2573,16 @@ ChatReply LlmClient::chat(const ChatEndpointConfig& cfg,
 
     switch (cfg.provider) {
         case ChatProvider::GoogleGemini:
-            out.ok = parseGeminiTextResponse(hr.body, &out.replyText, &out.errorMessage);
+            out.ok = parseGeminiTextResponse(hr.body, &out.replyText, &out.errorMessage,
+                                             &out.thinkingText);
             break;
         case ChatProvider::AnthropicClaude:
-            out.ok = parseAnthropicTextResponse(hr.body, &out.replyText, &out.errorMessage);
+            out.ok = parseAnthropicTextResponse(hr.body, &out.replyText, &out.errorMessage,
+                                                &out.thinkingText);
             break;
         default:
-            out.ok = parseOpenAiTextResponse(hr.body, &out.replyText, &out.errorMessage);
+            out.ok = parseOpenAiTextResponse(hr.body, &out.replyText, &out.errorMessage,
+                                             &out.thinkingText);
             break;
     }
 
