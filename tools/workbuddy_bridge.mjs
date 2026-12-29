@@ -1169,12 +1169,13 @@ function buildWorkBuddyVideoBody(reqBody, videoConfig) {
     const seconds = Number(reqBody.seconds) || videoConfig?.defaultSeconds || 5;
     const resolution = nonEmpty(reqBody.resolution) || videoConfig?.defaultResolution;
     const aspectRatio = nonEmpty(reqBody.aspect_ratio) || "16:9";
+    const imageUrl = nonEmpty(reqBody.image_url) || nonEmpty(reqBody.image);
     const extra = {
         ...(resolution ? { resolution } : {}),
         enable_audio: reqBody.enable_audio !== false,
         aspect_ratio: aspectRatio,
     };
-    return {
+    const body = {
         prompt: reqBody.prompt,
         model: reqBody.model,
         seconds,
@@ -1182,6 +1183,10 @@ function buildWorkBuddyVideoBody(reqBody, videoConfig) {
         watermark: true,
         extra_parameters: extra,
     };
+    if (imageUrl) {
+        body.image_url = imageUrl;
+    }
+    return body;
 }
 
 // ============================================================================

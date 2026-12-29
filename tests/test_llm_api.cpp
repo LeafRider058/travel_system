@@ -1,11 +1,16 @@
 // tests/test_llm_api.cpp
 // 全主流大模型接口协议单元测试（Google Gemini 原生 / Anthropic Claude 原生 / OpenAI 兼容 17 家厂商）
 #include <QByteArray>
-#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QImage>
 #include <QString>
 #include <cassert>
 #include <iostream>
 
+#include "aigc/aigc_animator.h"
 #include "aigc/llm_client.h"
 
 using namespace travel;
@@ -363,14 +368,58 @@ static void testStreamDeltaAndCache() {
     std::cout << "[PASS] streaming delta parsing, stream request building and reply cache\n";
 }
 
+static void testStandaloneAigcPhotoRequestAndExport() {
+    const QString tmpDir = QStringLiteral("build/_tmp_aigc_test");
+    QDir().mkpath(tmpDir);
+    QStringList photoPaths;
+    for (int i = 0; i < 4; ++i) {
+        const QString p = tmpDir + QStringLiteral("/sample_photo_%1.png").arg(i);
+        QImage sample(320, 180, QImage::Format_RGB32);
+        sample.fill(QColor(40 + i * 35, 110 + i * 20, 198 - i * 18));
+        assert(sample.save(p, "PNG"));
+        photoPaths.append(p);
+    }
+
+    AigcVideoRequest req;
+    req.location = "西湖";
+    req.title = "测试短片";
+    req.description = "清晨薄雾笼罩湖面。镜头缓缓掠过苏堤和古老石桥。";
+    req.visualStyle = "电影胶片写实风";
+    for (const QString& p : photoPaths) {
+        req.photoPaths.push_back(p.toStdString());
+    }
+
+    LlmEndpointConfig cfg;
+    cfg.provider = AigcProvider::PollinationsFreeAI;
+    const AigcAnimationResult res = AigcAnimator::generateFromRequest(req, cfg);
+    assert(res.frames.size() == 4);
+    assert(res.frames[0].imagePath == photoPaths[0].toStdString());
+    assert(res.frames[3].imagePath == photoPaths[3].toStdString());
+    assert(!res.frames[0].narration.empty());
+    assert(res.frames[0].narration.find("薄雾") != std::string::npos);
+
+    const QString outAvi = tmpDir + QStringLiteral("/exported.avi");
+    const std::string saved = AigcAnimator::exportAnimationToFile(res, req.location, req.visualStyle, outAvi.toStdString());
+    assert(!saved.empty());
+    QFileInfo fi(QString::fromStdString(saved));
+    assert(fi.exists() && fi.size() > 10000);
+
+    QDir(tmpDir).removeRecursively();
+    std::cout << "[PASS] standalone AigcVideoRequest (4 photos + text -> video export)\n";
+}
+
 int main(int argc, char** argv) {
-    QCoreApplication app(argc, argv);
+#ifndef Q_OS_WIN
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+#endif
+    QGuiApplication app(argc, argv);
     testAllProviderPresetsAndUrls();
     testGeminiTextAndImageParsing();
     testAnthropicClaudeParsing();
     testOpenAiAndReasoningParsing();
     testSmartProviderDetection();
     testStreamDeltaAndCache();
+    testStandaloneAigcPhotoRequestAndExport();
     if (gStreamFailures > 0) {
         std::cout << "STREAM/CACHE TESTS FAILED: " << gStreamFailures << "\n";
         return 1;

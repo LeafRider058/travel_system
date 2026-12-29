@@ -4,9 +4,11 @@
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QFont>
 #include <QHash>
 #include <QJsonArray>
@@ -632,10 +634,11 @@ QString extractConciseApiError(const std::string& rawErr) {
     return s;
 }
 
-// 4. 智谱 BigModel CogVideoX 真实 AI 文生视频（直接输出真实 .mp4 视频！）
+// 4. 智谱 BigModel CogVideoX 真实 AI 文生/图生视频（直接输出真实 .mp4 视频！）
 QString generateRealVideoViaZhipuCogVideoX(QNetworkAccessManager& mgr,
                                            const LlmEndpointConfig& cfg,
                                            const std::string& prompt,
+                                           const QString& refImageDataUri,
                                            const QString& mp4SavePath,
                                            AigcAnimator::ProgressCallback onProgress,
                                            QString* errOut) {
@@ -653,6 +656,9 @@ QString generateRealVideoViaZhipuCogVideoX(QNetworkAccessManager& mgr,
     QJsonObject body;
     body["model"] = model;
     body["prompt"] = QString::fromStdString(prompt);
+    if (!refImageDataUri.isEmpty()) {
+        body["image_url"] = refImageDataUri;
+    }
     if (model != QStringLiteral("cogvideox-flash")) {
         body["quality"] = "speed";
         body["with_audio"] = true;
@@ -765,10 +771,11 @@ QString generateRealVideoViaZhipuCogVideoX(QNetworkAccessManager& mgr,
     return QString();
 }
 
-// 5. 阿里云百炼 通义万相 Wanx 2.1 真实 AI 文生视频（输出真实 .mp4）
+// 5. 阿里云百炼 通义万相 Wanx 2.1 真实 AI 文生/图生视频（输出真实 .mp4）
 QString generateRealVideoViaDashScopeWanx(QNetworkAccessManager& mgr,
                                           const LlmEndpointConfig& cfg,
                                           const std::string& prompt,
+                                          const QString& refImageDataUri,
                                           const QString& mp4SavePath,
                                           AigcAnimator::ProgressCallback onProgress,
                                           QString* errOut) {
@@ -785,6 +792,9 @@ QString generateRealVideoViaDashScopeWanx(QNetworkAccessManager& mgr,
 
     QJsonObject input;
     input["prompt"] = QString::fromStdString(prompt);
+    if (!refImageDataUri.isEmpty() && model.contains(QStringLiteral("i2v"), Qt::CaseInsensitive)) {
+        input["img_url"] = refImageDataUri;
+    }
     QJsonObject params;
     params["size"] = "1280*720";
     params["prompt_extend"] = true;
@@ -843,10 +853,11 @@ QString generateRealVideoViaDashScopeWanx(QNetworkAccessManager& mgr,
     return QString();
 }
 
-// 6. 硅基流动 Wan2.1 真实 AI 文生视频（输出真实 .mp4）
+// 6. 硅基流动 Wan2.1 真实 AI 文生/图生视频（输出真实 .mp4）
 QString generateRealVideoViaSiliconFlowWan(QNetworkAccessManager& mgr,
                                            const LlmEndpointConfig& cfg,
                                            const std::string& prompt,
+                                           const QString& refImageDataUri,
                                            const QString& mp4SavePath,
                                            AigcAnimator::ProgressCallback onProgress,
                                            QString* errOut) {
@@ -864,6 +875,9 @@ QString generateRealVideoViaSiliconFlowWan(QNetworkAccessManager& mgr,
     body["model"] = model;
     body["prompt"] = QString::fromStdString(prompt);
     body["image_size"] = "1280x720";
+    if (!refImageDataUri.isEmpty() && model.contains(QStringLiteral("i2v"), Qt::CaseInsensitive)) {
+        body["image"] = refImageDataUri;
+    }
 
     if (onProgress) {
         onProgress(1, 5, QStringLiteral("已提交硅基流动 Wan2.1 真视频任务..."));
@@ -919,10 +933,11 @@ QString generateRealVideoViaSiliconFlowWan(QNetworkAccessManager& mgr,
     return QString();
 }
 
-// 7. 字节火山方舟 豆包 Seedance 真实 AI 文生视频（输出真实 .mp4）
+// 7. 字节火山方舟 豆包 Seedance 真实 AI 文生/图生视频（输出真实 .mp4）
 QString generateRealVideoViaVolcengineSeedance(QNetworkAccessManager& mgr,
                                                const LlmEndpointConfig& cfg,
                                                const std::string& prompt,
+                                               const QString& refImageDataUri,
                                                const QString& mp4SavePath,
                                                AigcAnimator::ProgressCallback onProgress,
                                                QString* errOut) {
@@ -940,9 +955,18 @@ QString generateRealVideoViaVolcengineSeedance(QNetworkAccessManager& mgr,
     QJsonObject textItem;
     textItem["type"] = "text";
     textItem["text"] = QString::fromStdString(prompt) + QStringLiteral(" --ratio 16:9 --dur 5");
+    QJsonArray contentArr{textItem};
+    if (!refImageDataUri.isEmpty()) {
+        QJsonObject imgUrlObj;
+        imgUrlObj["url"] = refImageDataUri;
+        QJsonObject imgItem;
+        imgItem["type"] = "image_url";
+        imgItem["image_url"] = imgUrlObj;
+        contentArr.append(imgItem);
+    }
     QJsonObject body;
     body["model"] = model;
-    body["content"] = QJsonArray{textItem};
+    body["content"] = contentArr;
 
     if (onProgress) {
         onProgress(1, 5, QStringLiteral("已提交字节豆包 Seedance 真视频任务..."));
@@ -1376,9 +1400,41 @@ QString resolveWorkBuddySubUrl(const std::string& rawBase, const QString& suffix
     return base + suffix;
 }
 
+QString encodePhotoAsDataUri(const QString& path, int maxEdge = 1280) {
+    if (path.isEmpty() || !QFile::exists(path)) return QString();
+    QImage img(path);
+    if (img.isNull()) return QString();
+    if (img.width() > maxEdge || img.height() > maxEdge) {
+        img = img.scaled(maxEdge, maxEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    QByteArray jpegBytes;
+    QBuffer buf(&jpegBytes);
+    buf.open(QIODevice::WriteOnly);
+    if (!img.save(&buf, "JPG", 85) || jpegBytes.isEmpty()) return QString();
+    return QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(jpegBytes.toBase64());
+}
+
+std::string buildCinematicVideoPrompt(const AigcVideoRequest& req) {
+    const std::string enStyle = mapStyleToPrompt(req.visualStyle);
+    QString parts;
+    if (!req.location.empty()) {
+        parts += QString::fromStdString(mapDestinationToEnglish(req.location)) + QStringLiteral(", ");
+    }
+    const QString cleanDesc = QString::fromStdString(stripMarkdownStars(req.description))
+                                  .simplified()
+                                  .left(450);
+    if (!cleanDesc.isEmpty()) {
+        parts += cleanDesc + QStringLiteral(", ");
+    }
+    parts += QStringLiteral("smooth slow cinematic drone gliding shot, natural fluid motion, ")
+             + QString::fromStdString(enStyle);
+    return parts.toStdString();
+}
+
 QString generateRealVideoViaWorkBuddy(QNetworkAccessManager& mgr,
                                       const LlmEndpointConfig& cfg,
                                       const std::string& prompt,
+                                      const QString& refImageDataUri,
                                       const QString& mp4SavePath,
                                       AigcAnimator::ProgressCallback onProgress,
                                       QString* errOut) {
@@ -1389,16 +1445,23 @@ QString generateRealVideoViaWorkBuddy(QNetworkAccessManager& mgr,
     const QString model = cfg.modelName.empty() ? QStringLiteral("kling-video-v3")
                                                 : QString::fromStdString(cfg.modelName).trimmed();
 
-    QNetworkRequest req{QUrl(submitUrl)};
-    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    if (!token.isEmpty()) {
-        req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
-    }
+    auto makeReq = [&](const QString& url) {
+        QNetworkRequest req{QUrl(url)};
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        if (!token.isEmpty()) {
+            req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+        }
+        return req;
+    };
+
     QJsonObject body;
     body["model"] = model;
     body["prompt"] = QString::fromStdString(prompt);
     body["seconds"] = 5;
     body["aspect_ratio"] = "16:9";
+    if (!refImageDataUri.isEmpty()) {
+        body["image_url"] = refImageDataUri;
+    }
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
 
     if (onProgress) {
@@ -1406,7 +1469,13 @@ QString generateRealVideoViaWorkBuddy(QNetworkAccessManager& mgr,
         QCoreApplication::processEvents();
     }
     int status = 0;
-    QByteArray submitResp = httpRequestSync(mgr, req, &payload, 30000, errOut, &status);
+    QByteArray submitResp = httpRequestSync(mgr, makeReq(submitUrl), &payload, 30000, errOut, &status);
+    // 若上游暂不支持 image_url 参数并返回 400，自动退回纯文本描述重试一次
+    if (submitResp.isEmpty() && status == 400 && !refImageDataUri.isEmpty()) {
+        body.remove(QStringLiteral("image_url"));
+        payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        submitResp = httpRequestSync(mgr, makeReq(submitUrl), &payload, 30000, errOut, &status);
+    }
     if (submitResp.isEmpty()) {
         if (errOut && status == 0) {
             *errOut = QStringLiteral("无法连接本机 WorkBuddy 接入层（%1），请先启动 node tools/workbuddy_bridge.mjs").arg(submitUrl);
@@ -1527,8 +1596,8 @@ bool generateFrameViaWorkBuddyImage(QNetworkAccessManager& mgr,
     return false;
 }
 
-bool enhanceStoryboardViaWorkBuddyChat(const DiaryEntry& diary,
-                                       const std::string& visualStyle,
+bool enhanceStoryboardViaWorkBuddyChat(const AigcVideoRequest& req,
+                                       int validPhotoCount,
                                        const LlmEndpointConfig& cfg,
                                        std::vector<StoryboardFrame>& frames,
                                        QString* usedModelOut,
@@ -1544,15 +1613,18 @@ bool enhanceStoryboardViaWorkBuddyChat(const DiaryEntry& diary,
     chatCfg.apiKey = cfg.apiKey.empty() ? wb.proxyToken.toStdString() : cfg.apiKey;
     chatCfg.temperature = 0.7;
 
+    const int sceneCount = static_cast<int>(frames.size());
     const QString sysPrompt = QStringLiteral(
-        "你是资深旅游微电影分镜导演。请仅输出严格合法的 JSON 数组（共 4 个元素），"
+        "你是资深微电影分镜导演。请仅输出严格合法的 JSON 数组（共 %1 个元素），"
         "每个元素包含字段 sceneTitle（中文幕标题，≤16字）、narration（中文旁白，≤32字）、"
-        "imagePrompt（英文画面提示词，≤40词）。不要输出任何多余解释或 Markdown 代码块。");
-    const QString userPrompt = QStringLiteral("目的地：%1\n标题：%2\n风格：%3\n游记内容：%4")
-                                   .arg(QString::fromStdString(diary.destination),
-                                        QString::fromStdString(diary.title),
-                                        QString::fromStdString(visualStyle),
-                                        QString::fromStdString(diary.content).left(600));
+        "imagePrompt（英文画面提示词，≤40词）。不要输出任何多余解释或 Markdown 代码块。")
+                                  .arg(sceneCount);
+    const QString userPrompt = QStringLiteral("主题/地点：%1\n标题：%2\n风格：%3\n用户已上传拍摄照片数量：%4 张\n文字描述：%5")
+                                   .arg(QString::fromStdString(req.location.empty() ? "自定义创作" : req.location),
+                                        QString::fromStdString(req.title.empty() ? "AI 视频创作" : req.title),
+                                        QString::fromStdString(req.visualStyle),
+                                        QString::number(validPhotoCount),
+                                        QString::fromStdString(req.description).left(800));
 
     const ChatReply reply = LlmClient::chat(chatCfg, sysPrompt, {{"user", userPrompt.toStdString()}});
     if (usedModelOut) *usedModelOut = reply.usedModel;
@@ -1682,38 +1754,75 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
                                                       const std::string& visualStyle,
                                                       const LlmEndpointConfig& config,
                                                       ProgressCallback onProgress) {
-    AigcAnimationResult res;
-    res.overallTheme = diary.destination + " · " + visualStyle + " AI 旅游微电影";
+    AigcVideoRequest req;
+    req.title = diary.title;
+    req.location = diary.destination;
+    req.description = diary.content;
+    req.photoPaths = diary.imagePaths;
+    req.visualStyle = visualStyle;
+    return generateFromRequest(req, config, std::move(onProgress));
+}
 
-    const std::string enScene = mapDestinationToEnglish(diary.destination);
+AigcAnimationResult AigcAnimator::generateFromRequest(const AigcVideoRequest& req,
+                                                      const LlmEndpointConfig& config,
+                                                      ProgressCallback onProgress) {
+    AigcAnimationResult res;
+    const std::string displayLabel = !req.location.empty()
+                                         ? req.location
+                                         : (!req.title.empty() ? req.title : "AI 创意短片");
+    const std::string visualStyle = req.visualStyle.empty() ? "电影胶片写实风" : req.visualStyle;
+    res.overallTheme = displayLabel + " · " + visualStyle;
+
+    // 仅保留本地真实存在且可读的照片
+    std::vector<std::string> validPhotos;
+    for (const auto& p : req.photoPaths) {
+        const QString qp = QString::fromStdString(p).trimmed();
+        if (!qp.isEmpty() && QFile::exists(qp)) {
+            validPhotos.push_back(qp.toStdString());
+        }
+    }
+    const int validPhotoCount = static_cast<int>(validPhotos.size());
+    const int frameCount = std::max(4, std::min(validPhotoCount > 0 ? validPhotoCount : 4, 8));
+
+    const std::string enScene = !req.location.empty()
+                                    ? mapDestinationToEnglish(req.location)
+                                    : std::string("cinematic travel photography scene");
     const std::string enStyle = mapStyleToPrompt(visualStyle);
-    auto sentences = splitSentences(diary.content);
+    const std::string descSnippet = QString::fromStdString(stripMarkdownStars(req.description))
+                                        .simplified()
+                                        .left(260)
+                                        .toStdString();
+    auto sentences = splitSentences(req.description);
     if (sentences.empty()) {
-        sentences.push_back("漫步" + diary.destination + "，定格最动人的旅途风景。");
+        sentences.push_back("用镜头与光线定格" + displayLabel + "的动人瞬间。");
     }
 
-    // 精心设计 4 幕不同时间/景别的电影分镜 + 对应英文 AI 生图提示词
     struct SceneBlueprint {
         const char* titlePrefix;
         const char* cameraPrompt;
     };
     static const SceneBlueprint kBlueprints[4] = {
-        {"第一幕 · 晨雾初见", "wide aerial establishing shot at soft golden dawn mist, serene atmosphere"},
-        {"第二幕 · 核心盛景", "eye-level iconic architectural close-up, crystal clear details, sunlit reflections"},
-        {"第三幕 · 漫步时光", "cinematic walking path perspective through scenic garden and trees, warm dappled light"},
-        {"第四幕 · 暮色流光", "breathtaking sunset twilight sky, glowing reflections on water and lanterns, poetic finale"},
+        {"第一幕 · 序曲初见", "wide establishing shot at soft golden light, serene atmosphere"},
+        {"第二幕 · 焦点特写", "eye-level iconic detail close-up, crystal clear textures, sunlit depth"},
+        {"第三幕 · 漫步流光", "cinematic moving perspective through scenic surroundings, warm film tones"},
+        {"第四幕 · 余韵收尾", "breathtaking twilight sky finale, glowing warm reflections, poetic mood"},
     };
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < frameCount; ++i) {
         StoryboardFrame f;
         f.index = i;
-        f.sceneTitle = std::string(kBlueprints[i].titlePrefix) + " · " + diary.destination;
+        if (i < 4) {
+            f.sceneTitle = std::string(kBlueprints[i].titlePrefix) + " · " + displayLabel;
+        } else {
+            f.sceneTitle = "第 " + std::to_string(i + 1) + " 幕 · " + displayLabel;
+        }
         f.narration = (i < static_cast<int>(sentences.size()))
                           ? sentences[static_cast<size_t>(i)]
-                          : ("在" + diary.destination + "的难忘记忆：" + diary.title);
-        f.imagePrompt = enScene + ", " + kBlueprints[i].cameraPrompt + ", " + enStyle;
-        if (!diary.imagePaths.empty() && static_cast<size_t>(i) < diary.imagePaths.size()) {
-            f.imagePath = diary.imagePaths[static_cast<size_t>(i)];
+                          : (!req.title.empty() ? req.title : sentences[static_cast<size_t>(i) % sentences.size()]);
+        const std::string basePrompt = !descSnippet.empty() ? (enScene + ", " + descSnippet) : enScene;
+        f.imagePrompt = basePrompt + ", " + kBlueprints[i % 4].cameraPrompt + ", " + enStyle;
+        if (i < validPhotoCount) {
+            f.imagePath = validPhotos[static_cast<size_t>(i)];
         }
         f.durationMs = 3800;
         res.frames.push_back(std::move(f));
@@ -1723,6 +1832,35 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
     QDir().mkpath(QStringLiteral("aigc_output"));
     QNetworkAccessManager mgr;
 
+    const qint64 stampMs = QDateTime::currentMSecsSinceEpoch();
+    const std::string videoPrompt = buildCinematicVideoPrompt(req);
+    const QString refImageDataUri = (validPhotoCount > 0)
+                                        ? encodePhotoAsDataUri(QString::fromStdString(validPhotos.front()))
+                                        : QString();
+
+    // 辅助函数：若用户上传了 1~3 张照片，基于实拍图派生缺失分镜的电影构图景别，确保每一幕都有实景画面
+    auto fillMissingFramesFromUserPhotos = [&]() {
+        if (validPhotoCount <= 0) return;
+        for (int i = 0; i < static_cast<int>(res.frames.size()); ++i) {
+            auto& frame = res.frames[static_cast<size_t>(i)];
+            if (!frame.imagePath.empty() && QFile::exists(QString::fromStdString(frame.imagePath))) continue;
+            const std::string& srcPath = validPhotos[static_cast<size_t>(i % validPhotoCount)];
+            QImage srcImg(QString::fromStdString(srcPath));
+            if (srcImg.isNull()) continue;
+            const QByteArray hash = QCryptographicHash::hash(
+                                        QByteArray::fromStdString(srcPath + "|shot|" + std::to_string(i)),
+                                        QCryptographicHash::Md5)
+                                        .toHex()
+                                        .left(10);
+            const QString derivedPath = QStringLiteral("cache/aigc/user_shot_%1_%2.jpg")
+                                            .arg(QString::fromLatin1(hash))
+                                            .arg(i);
+            if (synthesizeCinematicAiShot(srcImg, i, derivedPath)) {
+                frame.imagePath = derivedPath.toStdString();
+            }
+        }
+    };
+
     // 分支 0：本机 WorkBuddy 反向代理接入层（失败时直接返回可读错误，绝不静默降级吞错）
     if (config.provider == AigcProvider::WorkBuddyLocal) {
         const WorkBuddyBridgeSettings wb = LlmClient::loadWorkBuddyBridgeSettings();
@@ -1730,7 +1868,7 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
                                    ? wb.baseUrl
                                    : QString::fromStdString(config.apiBaseUrl).trimmed();
         if (onProgress) {
-            onProgress(0, 4, QStringLiteral("正在连接本机 WorkBuddy 接入层（未启动时自动后台拉起）..."));
+            onProgress(0, frameCount, QStringLiteral("正在连接本机 WorkBuddy 接入层（未启动时自动后台拉起）..."));
             QCoreApplication::processEvents();
         }
         QString bridgeErr;
@@ -1742,16 +1880,15 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
         const QString model = QString::fromStdString(config.modelName).trimmed();
         if (isWorkBuddyVideoModel(model)) {
             QString err;
-            const std::string videoPrompt =
-                enScene + ", smooth slow cinematic drone gliding shot, natural fluid motion, " + enStyle;
-            const QString mp4Path = QStringLiteral("aigc_output/workbuddy_video_%1.mp4").arg(diary.id);
+            const QString mp4Path = QStringLiteral("aigc_output/workbuddy_video_%1.mp4").arg(stampMs);
             const QString savedMp4 =
-                generateRealVideoViaWorkBuddy(mgr, config, videoPrompt, mp4Path, onProgress, &err);
+                generateRealVideoViaWorkBuddy(mgr, config, videoPrompt, refImageDataUri, mp4Path, onProgress, &err);
             if (!savedMp4.isEmpty()) {
                 res.usedRemoteAi = true;
                 res.hasRealVideo = true;
                 res.exportedVideoPath = savedMp4.toStdString();
-                res.providerSummary = "本机 WorkBuddy 视频模型（" + model.toStdString() + "）生成成功";
+                res.providerSummary = (validPhotoCount > 0 ? "图生视频 · " : "文生视频 · ") +
+                                      std::string("WorkBuddy（") + model.toStdString() + "）生成成功";
                 return res;
             }
             res.errorMessage = err.toStdString();
@@ -1763,6 +1900,11 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
             QImage firstArt;
             for (int i = 0; i < static_cast<int>(res.frames.size()); ++i) {
                 auto& frame = res.frames[static_cast<size_t>(i)];
+                if (!frame.imagePath.empty() && QFile::exists(QString::fromStdString(frame.imagePath))) {
+                    if (firstArt.isNull()) firstArt.load(QString::fromStdString(frame.imagePath));
+                    ++okCount;
+                    continue;
+                }
                 if (onProgress) {
                     onProgress(i + 1, static_cast<int>(res.frames.size()),
                                QStringLiteral("正在通过本机 WorkBuddy 绘制第 %1/%2 幕（%3）...")
@@ -1798,8 +1940,8 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
                 }
             }
             res.usedRemoteAi = (okCount > 0);
-            res.providerSummary = "本机 WorkBuddy 图像模型（" + model.toStdString() + "）+ 30fps 2.5D 物理电影（" +
-                                  std::to_string(okCount) + "/4 幕）";
+            res.providerSummary = "本机 WorkBuddy 图像模型（" + model.toStdString() + "）+ 30fps 2.5D 电影（" +
+                                  std::to_string(okCount) + "/" + std::to_string(frameCount) + " 幕）";
             return res;
         }
         // 对话分镜模型（或未知模型名）：经统一 LlmClient::chat() 转发到本机 WorkBuddy 反代
@@ -1810,13 +1952,16 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
         }
         QString usedModel;
         QString err;
-        if (!enhanceStoryboardViaWorkBuddyChat(diary, visualStyle, config, res.frames, &usedModel, &err)) {
+        if (!enhanceStoryboardViaWorkBuddyChat(req, validPhotoCount, config, res.frames, &usedModel, &err)) {
             res.errorMessage = err.toStdString();
             res.providerSummary = "本机 WorkBuddy 调用失败[" + extractConciseApiError(res.errorMessage).toStdString() + "]";
             return res;
         }
+        fillMissingFramesFromUserPhotos();
         res.usedRemoteAi = true;
-        res.providerSummary = "本机 WorkBuddy AI 分镜（" + usedModel.toStdString() + "）+ 2.5D 物理电影";
+        res.providerSummary = "WorkBuddy AI 分镜（" + usedModel.toStdString() + "）+ " +
+                              (validPhotoCount > 0 ? ("实拍素材(" + std::to_string(validPhotoCount) + "张) ") : "") +
+                              "2.5D 电影";
         if (onProgress) {
             onProgress(2, 2, QStringLiteral("AI 分镜脚本生成完成（%1）").arg(usedModel));
             QCoreApplication::processEvents();
@@ -1824,35 +1969,33 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
         return res;
     }
 
-    // 分支 A：4 大真实云端 AI 文生视频引擎（智谱 CogVideoX / 通义万相 Wanx 2.1 / 硅基流动 Wan2.1 / 豆包 Seedance）
+    // 分支 A：4 大真实云端 AI 文生/图生视频引擎（智谱 CogVideoX / 通义万相 Wanx 2.1 / 硅基流动 Wan2.1 / 豆包 Seedance）
     if (isCloudVideoProvider(config.provider) && !config.apiKey.empty()) {
         QString err;
-        const std::string videoPrompt =
-            enScene + ", smooth slow cinematic drone gliding shot, natural fluid motion of clouds water and light, " + enStyle;
         QString savedMp4;
         std::string engineLabel;
         if (config.provider == AigcProvider::ZhipuCogVideoX) {
-            const QString mp4Path = QStringLiteral("aigc_output/cogvideox_%1.mp4").arg(diary.id);
-            savedMp4 = generateRealVideoViaZhipuCogVideoX(mgr, config, videoPrompt, mp4Path, onProgress, &err);
-            engineLabel = "智谱 BigModel CogVideoX 真实 AI 视频";
+            const QString mp4Path = QStringLiteral("aigc_output/cogvideox_%1.mp4").arg(stampMs);
+            savedMp4 = generateRealVideoViaZhipuCogVideoX(mgr, config, videoPrompt, refImageDataUri, mp4Path, onProgress, &err);
+            engineLabel = "智谱 CogVideoX 真实 AI 视频";
         } else if (config.provider == AigcProvider::DashScopeWanxVideo) {
-            const QString mp4Path = QStringLiteral("aigc_output/wanx_video_%1.mp4").arg(diary.id);
-            savedMp4 = generateRealVideoViaDashScopeWanx(mgr, config, videoPrompt, mp4Path, onProgress, &err);
-            engineLabel = "阿里云通义万相 Wanx 2.1 真实 AI 视频";
+            const QString mp4Path = QStringLiteral("aigc_output/wanx_video_%1.mp4").arg(stampMs);
+            savedMp4 = generateRealVideoViaDashScopeWanx(mgr, config, videoPrompt, refImageDataUri, mp4Path, onProgress, &err);
+            engineLabel = "通义万相 Wanx 2.1 真实 AI 视频";
         } else if (config.provider == AigcProvider::SiliconFlowWanVideo) {
-            const QString mp4Path = QStringLiteral("aigc_output/siliconflow_wan_%1.mp4").arg(diary.id);
-            savedMp4 = generateRealVideoViaSiliconFlowWan(mgr, config, videoPrompt, mp4Path, onProgress, &err);
+            const QString mp4Path = QStringLiteral("aigc_output/siliconflow_wan_%1.mp4").arg(stampMs);
+            savedMp4 = generateRealVideoViaSiliconFlowWan(mgr, config, videoPrompt, refImageDataUri, mp4Path, onProgress, &err);
             engineLabel = "硅基流动 Wan2.1 真实 AI 视频";
         } else if (config.provider == AigcProvider::VolcengineSeedance) {
-            const QString mp4Path = QStringLiteral("aigc_output/seedance_%1.mp4").arg(diary.id);
-            savedMp4 = generateRealVideoViaVolcengineSeedance(mgr, config, videoPrompt, mp4Path, onProgress, &err);
-            engineLabel = "字节豆包 Seedance 真实 AI 视频";
+            const QString mp4Path = QStringLiteral("aigc_output/seedance_%1.mp4").arg(stampMs);
+            savedMp4 = generateRealVideoViaVolcengineSeedance(mgr, config, videoPrompt, refImageDataUri, mp4Path, onProgress, &err);
+            engineLabel = "豆包 Seedance 真实 AI 视频";
         }
         if (!savedMp4.isEmpty()) {
             res.usedRemoteAi = true;
             res.hasRealVideo = true;
             res.exportedVideoPath = savedMp4.toStdString();
-            res.providerSummary = engineLabel + "生成成功（内置影院循环播放 MP4）";
+            res.providerSummary = (validPhotoCount > 0 ? "图生视频 · " : "文生视频 · ") + engineLabel;
             return res;
         }
         res.errorMessage = err.toStdString();
@@ -1991,6 +2134,11 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
         }
     }
 
+    if (!res.hasRealVideo && validPhotoCount > 0 && aiSuccessCount < frameCount) {
+        fillMissingFramesFromUserPhotos();
+        aiSuccessCount = frameCount;
+    }
+
     if (!res.hasRealVideo) {
         if (aiSuccessCount > 0) {
             res.usedRemoteAi = true;
@@ -1998,28 +2146,31 @@ AigcAnimationResult AigcAnimator::generateAiAnimation(const DiaryEntry& diary,
                 const QString concise = extractConciseApiError(res.errorMessage);
                 res.providerSummary =
                     ("云端返回[" + concise.toStdString() + "]，已自动切至免Key AI实景 + 30fps 2.5D物理电影（" +
-                     std::to_string(aiSuccessCount) + "/4 幕实图）");
+                     std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕实图）");
             } else if (config.provider == AigcProvider::GeminiNativeImage && !config.apiKey.empty()) {
-                res.providerSummary = "Google Gemini 原生AI画面 + 30fps 2.5D 实景物理电影（" +
-                                      std::to_string(aiSuccessCount) + "/4 幕实图）";
+                res.providerSummary = "Google Gemini 原生AI画面 + 30fps 2.5D 电影（" +
+                                      std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕）";
             } else if (config.provider == AigcProvider::ZhipuCogView && !config.apiKey.empty()) {
-                res.providerSummary = "智谱 CogView AI画面 + 30fps 2.5D 物理电影（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
+                res.providerSummary = "智谱 CogView AI画面 + 30fps 2.5D 电影（" + std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕）";
             } else if (config.provider == AigcProvider::VolcengineSeedream && !config.apiKey.empty()) {
-                res.providerSummary = "字节豆包 Seedream AI画面 + 30fps 2.5D 物理电影（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
+                res.providerSummary = "字节豆包 Seedream AI画面 + 30fps 2.5D 电影（" + std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕）";
             } else if (config.provider == AigcProvider::SiliconFlowFlux && !config.apiKey.empty()) {
-                res.providerSummary = "硅基流动 FLUX AI画面 + 30fps 2.5D 物理电影（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
+                res.providerSummary = "硅基流动 FLUX AI画面 + 30fps 2.5D 电影（" + std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕）";
             } else if (config.provider == AigcProvider::DashScopeWanx && !config.apiKey.empty()) {
-                res.providerSummary = "阿里云通义万相 Wanx + 30fps 2.5D 物理电影（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
+                res.providerSummary = "阿里云通义万相 Wanx + 30fps 2.5D 电影（" + std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕）";
             } else if (config.provider == AigcProvider::OpenAICompatible && !config.apiKey.empty()) {
-                res.providerSummary = "OpenAI 兼容生图 + 30fps 2.5D 物理电影（" + std::to_string(aiSuccessCount) + "/4 幕实图）";
+                res.providerSummary = "OpenAI 兼容生图 + 30fps 2.5D 电影（" + std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕）";
+            } else if (validPhotoCount > 0) {
+                res.providerSummary = "实拍照片素材(" + std::to_string(validPhotoCount) + "张) + 30fps 2.5D 电影（" +
+                                      std::to_string(frameCount) + " 幕）";
             } else {
-                res.providerSummary = "Pollinations 实时AI扩散 + 30fps 2.5D 实景动态天气电影（" +
-                                      std::to_string(aiSuccessCount) + "/4 幕实图）";
+                res.providerSummary = "Pollinations 实时AI扩散 + 30fps 2.5D 电影（" +
+                                      std::to_string(aiSuccessCount) + "/" + std::to_string(frameCount) + " 幕）";
             }
         } else if (!res.errorMessage.empty()) {
             res.providerSummary = "云端返回[" + extractConciseApiError(res.errorMessage).toStdString() + "]";
         } else {
-            res.providerSummary = "免 Key AI 处于 45 秒冷却或网络超时（推荐使用智谱免费 CogVideoX-Flash 真视频）";
+            res.providerSummary = "免 Key AI 处于 45 秒冷却或网络超时（可上传实拍照片或切换 WorkBuddy / 智谱引擎）";
         }
     }
     return res;
@@ -2123,6 +2274,102 @@ QImage AigcAnimator::renderAnimatedFrame(const StoryboardFrame& currentFrame,
     return canvas;
 }
 
+std::string AigcAnimator::exportAnimationToFile(const AigcAnimationResult& result,
+                                                const std::string& label,
+                                                const std::string& visualStyle,
+                                                const std::string& targetFilePath,
+                                                ProgressCallback onProgress) {
+    const QString qTarget = QString::fromStdString(targetFilePath).trimmed();
+    if (qTarget.isEmpty()) return "";
+    const QFileInfo targetInfo(qTarget);
+    if (!targetInfo.dir().mkpath(QStringLiteral("."))) {
+        return "";
+    }
+
+    if (result.hasRealVideo && !result.exportedVideoPath.empty() &&
+        QFile::exists(QString::fromStdString(result.exportedVideoPath))) {
+        const QString src = QString::fromStdString(result.exportedVideoPath);
+        if (QFileInfo(src).absoluteFilePath() == targetInfo.absoluteFilePath()) {
+            return targetInfo.absoluteFilePath().toStdString();
+        }
+        if (QFile::exists(qTarget)) QFile::remove(qTarget);
+        if (QFile::copy(src, qTarget)) {
+            return targetInfo.absoluteFilePath().toStdString();
+        }
+        return "";
+    }
+
+    if (result.frames.empty()) return "";
+
+    const QString tmpDir = QStringLiteral("aigc_output/_tmp_export_%1").arg(QDateTime::currentMSecsSinceEpoch());
+    if (!QDir().mkpath(tmpDir)) return "";
+
+    int imgIdx = 0;
+    const int n = static_cast<int>(result.frames.size());
+    const int stepsPerScene = 48;  // 24fps × 2秒/幕
+    const int totalSteps = n * stepsPerScene;
+    std::vector<QByteArray> mjpegFrames;
+    mjpegFrames.reserve(static_cast<size_t>(totalSteps));
+
+    for (int i = 0; i < n; ++i) {
+        const auto& cur = result.frames[static_cast<size_t>(i)];
+        const auto* nxt = (n > 1) ? &result.frames[static_cast<size_t>((i + 1) % n)] : nullptr;
+        for (int step = 0; step < stepsPerScene; ++step) {
+            double prog = static_cast<double>(step) / static_cast<double>(stepsPerScene - 1);
+            QImage img = renderAnimatedFrame(cur, nxt, label, visualStyle, prog, n, 960, 540);
+            QString fname = QString("%1/frame_%2.png").arg(tmpDir).arg(imgIdx++, 4, 10, QChar('0'));
+            img.save(fname);
+            QByteArray jpgBytes;
+            QBuffer buf(&jpgBytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "JPG", 90);
+            mjpegFrames.push_back(std::move(jpgBytes));
+            if (onProgress && (imgIdx % 12 == 0 || imgIdx == totalSteps)) {
+                onProgress(imgIdx, totalSteps, QStringLiteral("正在渲染视频帧 %1/%2...").arg(imgIdx).arg(totalSteps));
+                QCoreApplication::processEvents();
+            }
+        }
+    }
+
+    std::string finalPath;
+    if (!qTarget.endsWith(QStringLiteral(".avi"), Qt::CaseInsensitive)) {
+        const QString mp4Path = qTarget.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)
+                                    ? qTarget
+                                    : (qTarget + QStringLiteral(".mp4"));
+        if (onProgress) {
+            onProgress(totalSteps, totalSteps, QStringLiteral("正在使用 FFmpeg 封装 H.264 MP4..."));
+            QCoreApplication::processEvents();
+        }
+        QProcess proc;
+        proc.start(QStringLiteral("ffmpeg"),
+                   {QStringLiteral("-y"), QStringLiteral("-framerate"), QStringLiteral("24"),
+                    QStringLiteral("-i"), tmpDir + QStringLiteral("/frame_%04d.png"),
+                    QStringLiteral("-c:v"), QStringLiteral("libx264"),
+                    QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                    QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+                    mp4Path});
+        if (proc.waitForFinished(45000) && proc.exitCode() == 0 && QFile::exists(mp4Path)) {
+            finalPath = QFileInfo(mp4Path).absoluteFilePath().toStdString();
+        }
+    }
+
+    if (finalPath.empty()) {
+        QString aviPath = qTarget;
+        if (aviPath.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)) {
+            aviPath.chop(4);
+            aviPath += QStringLiteral(".avi");
+        } else if (!aviPath.endsWith(QStringLiteral(".avi"), Qt::CaseInsensitive)) {
+            aviPath += QStringLiteral(".avi");
+        }
+        if (writeMjpegAvi(aviPath, mjpegFrames, 960, 540, 24)) {
+            finalPath = QFileInfo(aviPath).absoluteFilePath().toStdString();
+        }
+    }
+
+    QDir(tmpDir).removeRecursively();
+    return finalPath;
+}
+
 std::string AigcAnimator::exportAnimation(const AigcAnimationResult& result,
                                           const std::string& destination,
                                           const std::string& visualStyle,
@@ -2131,47 +2378,8 @@ std::string AigcAnimator::exportAnimation(const AigcAnimationResult& result,
         QFile::exists(QString::fromStdString(result.exportedVideoPath))) {
         return result.exportedVideoPath;
     }
-
-    QDir dir;
-    QString qOut = QString::fromStdString(outputDir);
-    if (!dir.mkpath(qOut)) {
-        return "";
-    }
-
-    int imgIdx = 0;
-    const int n = static_cast<int>(result.frames.size());
-    const int stepsPerScene = 48;  // 24fps × 2秒/幕 = 8秒丝滑高帧率成片
-    std::vector<QByteArray> mjpegFrames;
-    mjpegFrames.reserve(static_cast<size_t>(n * stepsPerScene));
-    for (int i = 0; i < n; ++i) {
-        const auto& cur = result.frames[static_cast<size_t>(i)];
-        const auto* nxt = (n > 1) ? &result.frames[static_cast<size_t>((i + 1) % n)] : nullptr;
-        for (int step = 0; step < stepsPerScene; ++step) {
-            double prog = static_cast<double>(step) / static_cast<double>(stepsPerScene - 1);
-            QImage img = renderAnimatedFrame(cur, nxt, destination, visualStyle, prog, n, 960, 540);
-            QString fname = QString("%1/frame_%2.png").arg(qOut).arg(imgIdx++, 4, 10, QChar('0'));
-            img.save(fname);
-            QByteArray jpgBytes;
-            QBuffer buf(&jpgBytes);
-            buf.open(QIODevice::WriteOnly);
-            img.save(&buf, "JPG", 90);
-            mjpegFrames.push_back(std::move(jpgBytes));
-        }
-    }
-
-    QString mp4Path = qOut + "/travel_ai_animation.mp4";
-    QProcess proc;
-    proc.start("ffmpeg", {"-y", "-framerate", "24", "-i", qOut + "/frame_%04d.png",
-                          "-c:v", "libx264", "-pix_fmt", "yuv420p", mp4Path});
-    if (proc.waitForFinished(30000) && proc.exitCode() == 0 && QFile::exists(mp4Path)) {
-        return mp4Path.toStdString();
-    }
-    // 若系统未安装 ffmpeg，直接用自研零依赖封装器输出原生可播放的 24fps MJPEG .avi 真视频！
-    QString aviPath = qOut + "/travel_ai_animation.avi";
-    if (writeMjpegAvi(aviPath, mjpegFrames, 960, 540, 24)) {
-        return aviPath.toStdString();
-    }
-    return qOut.toStdString();
+    const QString target = QString::fromStdString(outputDir) + QStringLiteral("/travel_ai_animation.mp4");
+    return exportAnimationToFile(result, destination, visualStyle, target.toStdString());
 }
 
 }  // namespace travel::aigc

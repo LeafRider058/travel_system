@@ -35,6 +35,7 @@
 #include <sstream>
 #include <unordered_set>
 
+#include "aigc_studio_widget.h"
 #include "aigc/llm_client.h"
 #include "app_theme.h"
 #include "core/compression.h"
@@ -117,13 +118,9 @@ QPixmap makeCircularAvatarPixmap(const QString& authorName, const QString& custo
 }  // namespace
 
 QString DiaryMainWindow::currentVoterName() const {
-    // 离线模式以左侧用户栏里的账号身份投票（users.csv 用户名唯一）；
+    // 离线模式以当前会话身份投票（users.csv 用户名唯一）；
     // 服务器模式投票本身要令牌，这里返回的名字只用于界面判断「我赞过没有」。
-    const QString fromCombo =
-        userCombo_ != nullptr ? userCombo_->currentText().section(' ', 0, 0).trimmed() : QString();
-    if (!selectedUserName_.isEmpty()) return selectedUserName_;
-    if (!fromCombo.isEmpty()) return fromCombo;
-    return QString();
+    return selectedUserName_;
 }
 
 QWidget* DiaryMainWindow::buildCommentsSection(const DiaryEntry& entry) {
@@ -720,21 +717,12 @@ void DiaryMainWindow::syncSessionIdentity() {
                 store->setSessionUid(me->uid);
             }
         }
-        if (userCombo_ != nullptr) {
-            const QString label = QStringLiteral("%1 (uid=%2)").arg(selectedUserName_).arg(me->uid);
-            int idx = userCombo_->findText(label);
-            if (idx < 0) {
-                userCombo_->insertItem(0, label);
-                idx = 0;
-            }
-            userCombo_->setCurrentIndex(idx);
-        }
-        if (interestInput_ != nullptr && me->interestTags.size() > 0) {
+        if (me->interestTags.size() > 0) {
             QStringList tags;
             for (int i = 0; i < me->interestTags.size(); ++i) {
                 tags << QString::fromStdString(me->interestTags[i]);
             }
-            interestInput_->setText(tags.join(QStringLiteral(",")));
+            currentInterestTags_ = tags.join(QStringLiteral(","));
         }
         // 换身份后「我投过什么票」全变了，用新身份重新拉一次；
         // 不刷新的话已点赞的评论仍显示未投票，用户会以为自己那一票丢了。
@@ -748,6 +736,7 @@ void DiaryMainWindow::syncSessionIdentity() {
     } else {
         selectedUserId_ = -1;
         selectedUserName_.clear();
+        currentInterestTags_ = QStringLiteral("摄影,历史,自然");
     }
 }
 
@@ -755,9 +744,7 @@ void DiaryMainWindow::syncSessionIdentity() {
 bool DiaryMainWindow::ensureServerSession(QString* outName) {
     if (!remoteReady_) {
         if (outName != nullptr) {
-            *outName = userCombo_ != nullptr
-                           ? userCombo_->currentText().section(' ', 0, 0)
-                           : QStringLiteral("游客");
+            *outName = !selectedUserName_.isEmpty() ? selectedUserName_ : QStringLiteral("游客");
         }
         return true;  // 离线模式不需要会话，照旧写本地归档
     }
@@ -936,11 +923,9 @@ bool DiaryMainWindow::persistDiaryToServer(const DiaryEntry& entry, QString* out
 }
 
 DiaryMainWindow::~DiaryMainWindow() {
-#ifdef HAVE_QT_MULTIMEDIA
-    if (aigcMediaPlayer_) {
-        aigcMediaPlayer_->stop();
+    if (aigcStudio_) {
+        aigcStudio_->stopPlayback();
     }
-#endif
     saveRepository();
 }
 
@@ -969,17 +954,6 @@ void DiaryMainWindow::setupUi() {
     topBar->addWidget(titleLabel);
     topBar->addStretch();
 
-    topBar->addWidget(new QLabel("当前用户:"));
-    userCombo_ = new QComboBox();
-    userCombo_->setMinimumWidth(196);
-    userCombo_->addItems({"RobyYoung (u02)", "陈烨翔 (u01)", "林晓晴 (u03)", "周子涵 (u04)", "赵明轩 (u05)"});
-    topBar->addWidget(userCombo_);
-
-    topBar->addWidget(new QLabel("兴趣:"));
-    interestInput_ = new QLineEdit("摄影,历史,自然");
-    interestInput_->setFixedWidth(135);
-    topBar->addWidget(interestInput_);
-
     statusBadge_ = new QLabel(QString("📚 %1 篇真实游记").arg(diaryService_.count()));
     statusBadge_->setStyleSheet(
         "background:#ede9fe; color:#6d28d9; padding:5px 12px; border-radius:12px;"
@@ -999,7 +973,7 @@ void DiaryMainWindow::setupUi() {
     mainTabs_ = new QTabWidget();
     mainTabs_->addTab(createCommunityTab(), "① 真实游记与游客评价");
     mainTabs_->addTab(createWriteTab(), "② 撰写游记与无损压缩");
-    mainTabs_->addTab(createAigcTab(), "③ AIGC 旅游微电影 / 真视频");
+    mainTabs_->addTab(createAigcTab(), "③ AI 视频创作 (AIGC)");
     mainTabs_->addTab(createBenchmarkTab(), "④ 算法性能对比实验台");
     rootLayout->addWidget(mainTabs_, 1);
 
@@ -1272,15 +1246,11 @@ QWidget* DiaryMainWindow::createCommunityTab() {
     toCinemaBtn->setMinimumHeight(34);
     toCinemaBtn->setCursor(Qt::PointingHandCursor);
     connect(toCinemaBtn, &QPushButton::clicked, this, [this]() {
-        if (selectedDiaryId_ < 0 || !aigcDiaryCombo_ || !mainTabs_) return;
-        for (int i = 0; i < aigcDiaryCombo_->count(); ++i) {
-            if (aigcDiaryCombo_->itemData(i).toInt() == selectedDiaryId_) {
-                aigcDiaryCombo_->setCurrentIndex(i);
-                break;
-            }
-        }
+        if (selectedDiaryId_ < 0 || !aigcStudio_ || !mainTabs_) return;
+        const DiaryEntry* diary = diaryService_.getById(selectedDiaryId_);
+        if (!diary) return;
         mainTabs_->setCurrentIndex(2);
-        onGenerateAigc();
+        aigcStudio_->loadFromDiaryAndGenerate(*diary);
     });
     rateBar->addWidget(toCinemaBtn);
     composerVBox->addLayout(rateBar);
@@ -1394,277 +1364,9 @@ QWidget* DiaryMainWindow::createWriteTab() {
 }
 
 QWidget* DiaryMainWindow::createAigcTab() {
-    auto* page = new QWidget();
-    auto* layout = new QVBoxLayout(page);
-    layout->setSpacing(8);
-
-    auto* ctrlBox = new QGroupBox("AI 旅游电影与云端真视频引擎（支持 4 大云端真视频 MP4 + 30fps 2.5D 实景动态天气电影 · 自动识别接口）");
-    auto* ctrlVBox = new QVBoxLayout(ctrlBox);
-    ctrlVBox->setSpacing(7);
-
-    // 第一行：选择游记 + 视觉画风 + 智能识别状态徽标
-    auto* row1 = new QHBoxLayout();
-    row1->setSpacing(8);
-    row1->addWidget(new QLabel("选择游记:"));
-    aigcDiaryCombo_ = new QComboBox();
-    row1->addWidget(aigcDiaryCombo_, 2);
-
-    row1->addWidget(new QLabel("视觉画风:"));
-    aigcStyleCombo_ = new QComboBox();
-    aigcStyleCombo_->addItems({"新海诚/宫崎骏动画风", "电影胶片写实风", "中国水墨丹青风", "赛博朋克光影风"});
-    row1->addWidget(aigcStyleCombo_, 1);
-
-    aigcDetectBadge_ = new QLabel("✦ 30fps 2.5D 实景电影就绪");
-    aigcDetectBadge_->setStyleSheet(
-        "background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:4px 11px;"
-        "border-radius:11px; font-size:11.5px; font-weight:700;");
-    row1->addWidget(aigcDetectBadge_);
-    ctrlVBox->addLayout(row1);
-
-    // 第二行：视觉引擎（含 4 大云端真视频引擎）+ 模型选择 + 拉取模型 + 生成按钮
-    auto* row2 = new QHBoxLayout();
-    row2->setSpacing(8);
-    row2->addWidget(new QLabel("动画引擎:"));
-    aigcProviderCombo_ = new QComboBox();
-    for (int p = 0; p <= static_cast<int>(AigcProvider::WorkBuddyLocal); ++p) {
-        const auto prov = static_cast<AigcProvider>(p);
-        aigcProviderCombo_->addItem(aigc::LlmClient::aigcProviderDisplayName(prov), p);
-    }
-    aigcProviderCombo_->setMinimumWidth(250);
-    row2->addWidget(aigcProviderCombo_);
-
-    row2->addWidget(new QLabel("大模型:"));
-    aigcModelCombo_ = new QComboBox();
-    aigcModelCombo_->setEditable(true);
-    aigcModelCombo_->setMinimumWidth(205);
-    row2->addWidget(aigcModelCombo_, 1);
-
-    aigcPullModelsBtn_ = new QPushButton("拉取模型");
-    aigcPullModelsBtn_->setProperty("role", "accent");
-    aigcPullModelsBtn_->setCursor(Qt::PointingHandCursor);
-    row2->addWidget(aigcPullModelsBtn_);
-
-    generateBtn_ = new QPushButton("🎬 生成 AI 旅游电影");
-    generateBtn_->setProperty("role", "purple");
-    generateBtn_->setMinimumHeight(34);
-    generateBtn_->setCursor(Qt::PointingHandCursor);
-    connect(generateBtn_, &QPushButton::clicked, this, &DiaryMainWindow::onGenerateAigc);
-    row2->addWidget(generateBtn_);
-    ctrlVBox->addLayout(row2);
-
-    // 第三行：接口地址 + API Key（自动智能识别云端真视频 / 生图平台）
-    auto* row3 = new QHBoxLayout();
-    row3->setSpacing(8);
-    row3->addWidget(new QLabel("接口地址:"));
-    aigcBaseUrlInput_ = new QLineEdit();
-    aigcBaseUrlInput_->setPlaceholderText("留空使用官方默认地址；粘贴中转 Base URL 将自动识别引擎");
-    row3->addWidget(aigcBaseUrlInput_, 2);
-
-    row3->addWidget(new QLabel("API Key:"));
-    aigcApiKeyInput_ = new QLineEdit();
-    aigcApiKeyInput_->setEchoMode(QLineEdit::Password);
-    aigcApiKeyInput_->setPlaceholderText("免Key模式留空；填智谱 Key 可免费生成 CogVideoX 真视频 MP4，支持通义万相/硅基流动/豆包/Gemini");
-    row3->addWidget(aigcApiKeyInput_, 2);
-
-    auto* showAigcKeyChk = new QCheckBox("显示");
-    connect(showAigcKeyChk, &QCheckBox::toggled, this, [this](bool on) {
-        aigcApiKeyInput_->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
-    });
-    row3->addWidget(showAigcKeyChk);
-    ctrlVBox->addLayout(row3);
-
-    auto refreshModelsForProvider = [this](AigcProvider prov) {
-        aigcModelCombo_->clear();
-        aigcModelCombo_->addItems(aigc::LlmClient::presetAigcModels(prov));
-        // 若接口地址框中是另一家平台的官方默认地址（例如从 Gemini 切到智谱），自动清空以使用新平台官方默认端点！
-        if (aigc::LlmClient::isOfficialDefaultBaseUrl(aigcBaseUrlInput_->text())) {
-            const QSignalBlocker ub(aigcBaseUrlInput_);
-            aigcBaseUrlInput_->clear();
-        }
-        aigcBaseUrlInput_->setPlaceholderText(
-            QString("留空默认 %1（仅中转/代理时填写）").arg(aigc::LlmClient::defaultAigcBaseUrl(prov)));
-    };
-
-    connect(aigcProviderCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this, refreshModelsForProvider](int) {
-                const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
-                refreshModelsForProvider(prov);
-            });
-    connect(aigcProviderCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
-        const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
-        if (prov == AigcProvider::WorkBuddyLocal && aigcPullModelsBtn_ && aigcPullModelsBtn_->isEnabled()) {
-            QTimer::singleShot(0, aigcPullModelsBtn_, &QPushButton::click);
-        }
-    });
-
-    auto runSmartDetect = [this, refreshModelsForProvider]() {
-        AigcProvider detected = AigcProvider::PollinationsFreeAI;
-        QString reason;
-        if (aigc::LlmClient::detectAigcProvider(aigcApiKeyInput_->text(), aigcBaseUrlInput_->text(), &detected, &reason)) {
-            const int idx = aigcProviderCombo_->findData(static_cast<int>(detected));
-            if (idx >= 0 && aigcProviderCombo_->currentIndex() != idx) {
-                const QSignalBlocker blocker(aigcProviderCombo_);
-                aigcProviderCombo_->setCurrentIndex(idx);
-                refreshModelsForProvider(detected);
-            }
-            const bool isFree = (detected == AigcProvider::PollinationsFreeAI);
-            aigcDetectBadge_->setText(QString("✦ ") + reason);
-            aigcDetectBadge_->setStyleSheet(
-                isFree ? "background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:4px 11px; border-radius:11px; font-size:11.5px; font-weight:700;"
-                       : "background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:4px 11px; border-radius:11px; font-size:11.5px; font-weight:700;");
-        }
-    };
-    connect(aigcApiKeyInput_, &QLineEdit::textChanged, this, runSmartDetect);
-    connect(aigcBaseUrlInput_, &QLineEdit::editingFinished, this, runSmartDetect);
-
-    connect(aigcPullModelsBtn_, &QPushButton::clicked, this, [this]() {
-        const auto prov = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
-        aigcPullModelsBtn_->setEnabled(false);
-        aigcProviderLabel_->setStyleSheet("color:#2563eb; font-weight:600;");
-        if (prov == AigcProvider::WorkBuddyLocal) {
-            aigcProviderLabel_->setText("正在自动启动/连接本机 WorkBuddy 接入层并拉取模型列表...");
-        } else {
-            aigcProviderLabel_->setText("正在测试视觉接口连通性并拉取可用大模型列表...");
-        }
-        QCoreApplication::processEvents();
-
-        const auto res = aigc::LlmClient::listAigcModels(prov, aigcBaseUrlInput_->text(), aigcApiKeyInput_->text());
-        aigcPullModelsBtn_->setEnabled(true);
-        if (!res.models.isEmpty()) {
-            const QString prev = aigcModelCombo_->currentText().trimmed();
-            aigcModelCombo_->clear();
-            aigcModelCombo_->addItems(res.models);
-            if (!prev.isEmpty() && res.models.contains(prev)) aigcModelCombo_->setCurrentText(prev);
-        }
-        if (res.ok) {
-            aigcProviderLabel_->setStyleSheet("color:#059669; font-weight:700;");
-            aigcProviderLabel_->setText("✔ " + res.message);
-            if (prov == AigcProvider::WorkBuddyLocal && aigcDetectBadge_) {
-                aigcDetectBadge_->setText(
-                    QStringLiteral("✦ WorkBuddy 已连通 · %1 模型").arg(res.models.size()));
-                aigcDetectBadge_->setStyleSheet(
-                    "background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:4px 11px;"
-                    "border-radius:11px; font-size:11.5px; font-weight:700;");
-            }
-        } else {
-            aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:600;");
-            aigcProviderLabel_->setText("提示：" + res.message);
-        }
-    });
-
-    refreshModelsForProvider(AigcProvider::PollinationsFreeAI);
-    syncAigcConfigFromSaved();
-
-    auto* statusRow = new QHBoxLayout();
-    aigcProviderLabel_ = new QLabel(
-        "就绪：免Key模式使用 30fps 2.5D 实景动态天气电影；填智谱/通义万相/硅基流动/豆包 Key 可直出云端真 AI 视频 MP4 并在下方影院循环播放。");
-    aigcProviderLabel_->setStyleSheet("color:#334155; font-weight:600; font-size:12px;");
-    aigcProviderLabel_->setWordWrap(true);
-    aigcProviderLabel_->setMaximumHeight(42);
-    aigcProviderLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    statusRow->addWidget(aigcProviderLabel_, 1);
-
-    aigcProgressBar_ = new QProgressBar();
-    aigcProgressBar_->setRange(0, 4);
-    aigcProgressBar_->setValue(0);
-    aigcProgressBar_->setFixedWidth(180);
-    aigcProgressBar_->setVisible(false);
-    statusRow->addWidget(aigcProgressBar_);
-    ctrlVBox->addLayout(statusRow);
-
-    layout->addWidget(ctrlBox);
-
-    auto* contentRow = new QHBoxLayout();
-    contentRow->setSpacing(12);
-
-    // 左侧：内置影院级双模播放器（Page 0 = 30fps 2.5D 物理动效电影；Page 1 = 内置 Qt6 硬件解码真 MP4 影院）
-    auto* leftCol = new QVBoxLayout();
-    leftCol->setSpacing(8);
-
-    aigcPlayerStack_ = new QStackedWidget();
-    aigcPlayerStack_->setFixedSize(760, 428);
-    aigcPlayerStack_->setStyleSheet(
-        "QStackedWidget { background:#050810; border-radius:12px; border:2px solid #1e293b; }");
-    applyCardShadow(aigcPlayerStack_, 22, 5, 28);
-
-    aigcCanvasLabel_ = new QLabel(
-        "🎬 点击上方「生成 AI 旅游电影」\n\n"
-        "• 免Key模式：AI 扩散实景 + 30fps 2.5D 动态天气物理（飘雪/水波/落樱/云海丁达尔光）+ 2.35:1 电影画幅\n"
-        "• 真视频模式：选择 🎬 智谱 CogVideoX-Flash（官方免费）等 4 大云端引擎直出神经渲染 MP4 并在本框循环播放");
-    aigcCanvasLabel_->setAlignment(Qt::AlignCenter);
-    aigcCanvasLabel_->setWordWrap(true);
-    aigcCanvasLabel_->setStyleSheet(
-        "background:#050810; color:#cbd5e1; border:none; font-size:13px; padding:0px;");
-    aigcPlayerStack_->addWidget(aigcCanvasLabel_);
-
-#ifdef HAVE_QT_MULTIMEDIA
-    aigcVideoWidget_ = new QVideoWidget();
-    aigcVideoWidget_->setStyleSheet("background:#050810;");
-    aigcPlayerStack_->addWidget(aigcVideoWidget_);
-
-    aigcMediaPlayer_ = new QMediaPlayer(this);
-    aigcAudioOutput_ = new QAudioOutput(this);
-    aigcAudioOutput_->setVolume(0.7f);
-    aigcMediaPlayer_->setAudioOutput(aigcAudioOutput_);
-    aigcMediaPlayer_->setVideoOutput(aigcVideoWidget_);
-    aigcMediaPlayer_->setLoops(QMediaPlayer::Infinite);
-#endif
-
-    leftCol->addWidget(aigcPlayerStack_);
-
-    auto* playRow = new QHBoxLayout();
-    playPauseBtn_ = new QPushButton("暂停播放");
-    playPauseBtn_->setEnabled(false);
-    playPauseBtn_->setCursor(Qt::PointingHandCursor);
-    connect(playPauseBtn_, &QPushButton::clicked, this, &DiaryMainWindow::onTogglePlayAigc);
-
-    auto* exportBtn = new QPushButton("导出 24fps 高清视频 (MP4 / AVI)");
-    exportBtn->setProperty("role", "accent");
-    exportBtn->setCursor(Qt::PointingHandCursor);
-    connect(exportBtn, &QPushButton::clicked, this, &DiaryMainWindow::onExportAigc);
-
-    openVideoBtn_ = new QPushButton("外部播放器打开 MP4");
-    openVideoBtn_->setProperty("role", "secondary");
-    openVideoBtn_->setVisible(false);
-    openVideoBtn_->setCursor(Qt::PointingHandCursor);
-    connect(openVideoBtn_, &QPushButton::clicked, this, [this]() {
-        if (!currentAnim_.exportedVideoPath.empty()) {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(currentAnim_.exportedVideoPath)));
-        }
-    });
-
-    playRow->addWidget(playPauseBtn_);
-    playRow->addWidget(exportBtn);
-    playRow->addWidget(openVideoBtn_);
-    playRow->addStretch();
-    leftCol->addLayout(playRow);
-    contentRow->addLayout(leftCol);
-
-    auto* rightBox = new QGroupBox("电影分镜脚本与镜头切换");
-    auto* rightLayout = new QVBoxLayout(rightBox);
-    storyboardList_ = new QListWidget();
-    storyboardList_->setWordWrap(true);
-    storyboardList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    storyboardList_->setSpacing(5);
-    connect(storyboardList_, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row >= 0 && row < static_cast<int>(currentAnim_.frames.size()) && row != animFrameIdx_) {
-            if (!currentAnim_.hasRealVideo) {
-                animFrameIdx_ = row;
-                animFrameProgress_ = 0.0;
-                onAigcTick();
-            }
-        }
-    });
-    rightLayout->addWidget(storyboardList_);
-    contentRow->addWidget(rightBox, 1);
-
-    layout->addLayout(contentRow, 1);
-
-    animTimer_ = new QTimer(this);
-    animTimer_->setInterval(33);  // 30 FPS 丝滑子像素电影帧率
-    connect(animTimer_, &QTimer::timeout, this, &DiaryMainWindow::onAigcTick);
-
-    return page;
+    aigcStudio_ = new AigcStudioWidget(this);
+    aigcStudio_->setDiaryProvider([this]() { return diaryService_.getAllDiaries(); });
+    return aigcStudio_;
 }
 
 QWidget* DiaryMainWindow::createBenchmarkTab() {
@@ -1910,7 +1612,7 @@ void DiaryMainWindow::applyTheme() {
 
 void DiaryMainWindow::onRefreshRecommend() {
     auto mode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
-    auto interests = splitTags(interestInput_->text());
+    auto interests = splitTags(currentInterestTags_);
     const size_t total = diaryService_.count();
     auto list = diaryService_.recommendTopK(total, mode, interests);
 
@@ -1937,7 +1639,7 @@ void DiaryMainWindow::onRefreshRecommend() {
 
 void DiaryMainWindow::onTopKRecommend() {
     auto mode = static_cast<DiarySortMode>(sortModeCombo_->currentIndex());
-    auto interests = splitTags(interestInput_->text());
+    auto interests = splitTags(currentInterestTags_);
     const size_t total = diaryService_.count();
     const size_t k = static_cast<size_t>(topKSpin_ ? topKSpin_->value() : 30);
     auto list = diaryService_.recommendTopK(std::max(k, total), mode, interests);
@@ -2105,7 +1807,7 @@ void DiaryMainWindow::onSubmitRating() {
     }
 
     // 服务器模式下评分/点评要带 token，先确保已登录
-    QString commentAuthor = userCombo_->currentText().section(' ', 0, 0);
+    QString commentAuthor = !selectedUserName_.isEmpty() ? selectedUserName_ : QStringLiteral("游客");
     if (remoteReady_ && !ensureServerSession(&commentAuthor)) {
         QMessageBox::information(this, "需要登录", "提交评分或点评需要先登录服务器账号。");
         return;
@@ -2267,7 +1969,7 @@ void DiaryMainWindow::onPublishDiary() {
     }
 
     // 服务器模式下发布日记需要登录：先确保有会话，再取作者名
-    QString authorName = userCombo_->currentText().section(' ', 0, 0);
+    QString authorName = !selectedUserName_.isEmpty() ? selectedUserName_ : QStringLiteral("游客");
     if (remoteReady_) {
         QString sessionName;
         if (!ensureServerSession(&sessionName)) {
@@ -2337,256 +2039,16 @@ void DiaryMainWindow::onPublishDiary() {
 }
 
 void DiaryMainWindow::refreshAigcDiarySelector() {
-    aigcDiaryCombo_->clear();
-    auto all = diaryService_.getAllDiaries();
-    for (const auto& e : all) {
-        aigcDiaryCombo_->addItem(QString("#%1 [%2] %3")
-                                     .arg(e.id)
-                                     .arg(QString::fromStdString(e.destination))
-                                     .arg(QString::fromStdString(e.title)),
-                                 e.id);
-    }
+    if (aigcStudio_) aigcStudio_->refreshDiaryOptions();
 }
 
 void DiaryMainWindow::syncAigcConfigFromSaved() {
-    if (!aigcProviderCombo_ || !aigcModelCombo_ || !aigcApiKeyInput_ || !aigcBaseUrlInput_) return;
-    const auto saved = aigc::AigcAnimator::loadDefaultConfig();
-    if (saved.apiKey.empty() && saved.provider != AigcProvider::WorkBuddyLocal) {
-        return;
-    }
-    const QSignalBlocker b1(aigcProviderCombo_);
-    const QSignalBlocker b2(aigcApiKeyInput_);
-    const QSignalBlocker b3(aigcBaseUrlInput_);
-
-    AigcProvider targetProv = saved.provider;
-    QString reason;
-    aigc::LlmClient::detectAigcProvider(QString::fromStdString(saved.apiKey),
-                                        QString::fromStdString(saved.apiBaseUrl),
-                                        &targetProv, &reason);
-
-    const int idx = aigcProviderCombo_->findData(static_cast<int>(targetProv));
-    if (idx >= 0) aigcProviderCombo_->setCurrentIndex(idx);
-
-    aigcModelCombo_->clear();
-    const QStringList presets = aigc::LlmClient::presetAigcModels(targetProv);
-    aigcModelCombo_->addItems(presets);
-    // 仅当保存的模型名属于当前视觉引擎的预设系列时才恢复（WorkBuddy 本机接入层动态支持全部拉取到的模型，直接保留）
-    if (!saved.modelName.empty()) {
-        const QString m = QString::fromStdString(saved.modelName).trimmed();
-        if (targetProv == AigcProvider::WorkBuddyLocal) {
-            if (aigcModelCombo_->findText(m) < 0) aigcModelCombo_->insertItem(0, m);
-            aigcModelCombo_->setCurrentText(m);
-        } else if (presets.contains(m)) {
-            aigcModelCombo_->setCurrentText(m);
-        }
-    }
-    aigcApiKeyInput_->setText(QString::fromStdString(saved.apiKey));
-    const QString savedUrl = QString::fromStdString(saved.apiBaseUrl).trimmed();
-    // 仅当用户配置了自定义代理/中转站地址时才填入接口地址框；官方默认地址留空，切换厂商时绝不串台！
-    if (!savedUrl.isEmpty() && !aigc::LlmClient::isOfficialDefaultBaseUrl(savedUrl)) {
-        aigcBaseUrlInput_->setText(savedUrl);
-    } else {
-        aigcBaseUrlInput_->clear();
-    }
-    aigcBaseUrlInput_->setPlaceholderText(
-        QString("留空默认 %1（仅中转/代理时填写）").arg(aigc::LlmClient::defaultAigcBaseUrl(targetProv)));
-    if (aigcDetectBadge_) {
-        aigcDetectBadge_->setText(
-            QString("✦ 已同步：%1").arg(aigc::LlmClient::aigcProviderDisplayName(targetProv)));
-        aigcDetectBadge_->setStyleSheet(
-            "background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:4px 11px;"
-            "border-radius:11px; font-size:11.5px; font-weight:700;");
-    }
+    if (aigcStudio_) aigcStudio_->syncConfigFromSaved();
 }
 
 void DiaryMainWindow::runAigcDemo() {
     if (mainTabs_) mainTabs_->setCurrentIndex(2);
-    const auto curProv = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
-    if (curProv != AigcProvider::WorkBuddyLocal && aigcApiKeyInput_ && aigcApiKeyInput_->text().trimmed().isEmpty()) {
-        const int idx = aigcProviderCombo_->findData(static_cast<int>(AigcProvider::PollinationsFreeAI));
-        if (idx >= 0) aigcProviderCombo_->setCurrentIndex(idx);
-    }
-    // 优先展示故宫雪景（2.5D 飘雪电影效果惊艳）
-    for (int i = 0; i < aigcDiaryCombo_->count(); ++i) {
-        if (aigcDiaryCombo_->itemData(i).toInt() == 2) {
-            aigcDiaryCombo_->setCurrentIndex(i);
-            break;
-        }
-    }
-    onGenerateAigc();
-}
-
-void DiaryMainWindow::onGenerateAigc() {
-    if (aigcDiaryCombo_->count() == 0) return;
-    int diaryId = aigcDiaryCombo_->currentData().toInt();
-    const DiaryEntry* diary = diaryService_.getById(diaryId);
-    if (!diary) return;
-
-    aigc::LlmEndpointConfig cfg;
-    cfg.provider = static_cast<AigcProvider>(aigcProviderCombo_->currentData().toInt());
-    if (aigcBaseUrlInput_ && !aigcBaseUrlInput_->text().trimmed().isEmpty()) {
-        cfg.apiBaseUrl = aigcBaseUrlInput_->text().trimmed().toStdString();
-    }
-    if (aigcModelCombo_ && !aigcModelCombo_->currentText().trimmed().isEmpty()) {
-        cfg.modelName = aigcModelCombo_->currentText().trimmed().toStdString();
-    }
-    if (!aigcApiKeyInput_->text().trimmed().isEmpty()) {
-        cfg.apiKey = aigc::LlmClient::sanitizeApiKey(aigcApiKeyInput_->text()).toStdString();
-    }
-
-    if (cfg.provider != AigcProvider::PollinationsFreeAI &&
-        cfg.provider != AigcProvider::WorkBuddyLocal &&
-        cfg.apiKey.empty()) {
-        aigcProviderLabel_->setText("提示：当前所选大模型未填 API Key，已自动回退到免 Key 30fps 2.5D 实景电影模式...");
-        aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:600;");
-        cfg.provider = AigcProvider::PollinationsFreeAI;
-    } else {
-        aigcProviderLabel_->setStyleSheet("color:#334155; font-weight:600;");
-    }
-
-    animTimer_->stop();
-#ifdef HAVE_QT_MULTIMEDIA
-    if (aigcMediaPlayer_) aigcMediaPlayer_->stop();
-#endif
-
-    generateBtn_->setEnabled(false);
-    aigcProgressBar_->setVisible(true);
-    aigcProgressBar_->setRange(0, 4);
-    aigcProgressBar_->setValue(0);
-
-    currentAnimDest_ = diary->destination;
-    currentAnimStyle_ = aigcStyleCombo_->currentText().toStdString();
-    currentAnim_ = aigc::AigcAnimator::generateAiAnimation(
-        *diary, currentAnimStyle_, cfg,
-        [this](int cur, int total, const QString& status) {
-            aigcProgressBar_->setRange(0, total);
-            aigcProgressBar_->setValue(cur);
-            aigcProviderLabel_->setText(status);
-        });
-
-    generateBtn_->setEnabled(true);
-    aigcProgressBar_->setVisible(false);
-
-    if (!currentAnim_.errorMessage.empty() && !currentAnim_.usedRemoteAi) {
-        aigcProviderLabel_->setStyleSheet("color:#dc2626; font-weight:700; font-size:12px;");
-        aigcProviderLabel_->setText(QString("⚠ 调用诊断：%1").arg(QString::fromStdString(currentAnim_.providerSummary)));
-        aigcProviderLabel_->setToolTip(QString::fromStdString(currentAnim_.errorMessage));
-    } else if (!currentAnim_.errorMessage.empty() && currentAnim_.usedRemoteAi) {
-        aigcProviderLabel_->setStyleSheet("color:#b45309; font-weight:700; font-size:12px;");
-        aigcProviderLabel_->setText(QString("✦ %1").arg(QString::fromStdString(currentAnim_.providerSummary)));
-        aigcProviderLabel_->setToolTip(QStringLiteral("原接口返回信息：\n") + QString::fromStdString(currentAnim_.errorMessage));
-    } else {
-        aigcProviderLabel_->setStyleSheet("color:#0f172a; font-weight:600; font-size:12px;");
-        aigcProviderLabel_->setText(QString("✦ 引擎：%1 | 主题：%2")
-                                        .arg(QString::fromStdString(currentAnim_.providerSummary))
-                                        .arg(QString::fromStdString(currentAnim_.overallTheme)));
-        aigcProviderLabel_->setToolTip(QString());
-    }
-
-    openVideoBtn_->setVisible(currentAnim_.hasRealVideo && !currentAnim_.exportedVideoPath.empty());
-
-    storyboardList_->clear();
-    for (const auto& f : currentAnim_.frames) {
-        const QString tag = currentAnim_.hasRealVideo
-                                ? QStringLiteral("🎬 云端真视频")
-                                : (f.generatedByAi ? QStringLiteral("✦ AI实景+物理动效") : QStringLiteral("📷 本地/渲染"));
-        storyboardList_->addItem(QString("[%1] %2\n%3")
-                                     .arg(tag)
-                                     .arg(QString::fromStdString(f.sceneTitle))
-                                     .arg(QString::fromStdString(f.narration)));
-    }
-
-    // 若成功生成云端真实 MP4 视频，直接切至内置 Qt6 硬件解码影院循环播放！
-#ifdef HAVE_QT_MULTIMEDIA
-    if (currentAnim_.hasRealVideo && !currentAnim_.exportedVideoPath.empty() &&
-        aigcMediaPlayer_ && aigcPlayerStack_) {
-        const QString absPath = QFileInfo(QString::fromStdString(currentAnim_.exportedVideoPath)).absoluteFilePath();
-        aigcPlayerStack_->setCurrentIndex(1);
-        aigcMediaPlayer_->setSource(QUrl::fromLocalFile(absPath));
-        aigcMediaPlayer_->setLoops(QMediaPlayer::Infinite);
-        aigcMediaPlayer_->play();
-        animPlaying_ = true;
-        playPauseBtn_->setEnabled(true);
-        playPauseBtn_->setText("暂停真视频");
-        return;
-    }
-#endif
-
-    // 否则切换回 30fps 2.5D 实景动态天气物理电影模式
-    if (aigcPlayerStack_) aigcPlayerStack_->setCurrentIndex(0);
-    if (!currentAnim_.frames.empty()) {
-        animFrameIdx_ = 0;
-        animFrameProgress_ = 0.28;  // 初始画面稳定饱满且动效粒子舒展
-        animPlaying_ = true;
-        playPauseBtn_->setEnabled(true);
-        playPauseBtn_->setText("暂停播放");
-        animTimer_->start();
-        onAigcTick();
-    }
-}
-
-void DiaryMainWindow::onTogglePlayAigc() {
-    if (currentAnim_.frames.empty()) return;
-    animPlaying_ = !animPlaying_;
-
-#ifdef HAVE_QT_MULTIMEDIA
-    if (currentAnim_.hasRealVideo && aigcMediaPlayer_ && aigcPlayerStack_ && aigcPlayerStack_->currentIndex() == 1) {
-        if (animPlaying_) {
-            playPauseBtn_->setText("暂停真视频");
-            aigcMediaPlayer_->play();
-        } else {
-            playPauseBtn_->setText("继续播放真视频");
-            aigcMediaPlayer_->pause();
-        }
-        return;
-    }
-#endif
-
-    if (animPlaying_) {
-        playPauseBtn_->setText("暂停播放");
-        animTimer_->start();
-    } else {
-        playPauseBtn_->setText("继续播放");
-        animTimer_->stop();
-    }
-}
-
-void DiaryMainWindow::onAigcTick() {
-    if (currentAnim_.frames.empty()) return;
-    const int n = static_cast<int>(currentAnim_.frames.size());
-    const auto& frame = currentAnim_.frames[static_cast<size_t>(animFrameIdx_)];
-    const auto* nextFrame = (n > 1) ? &currentAnim_.frames[static_cast<size_t>((animFrameIdx_ + 1) % n)] : nullptr;
-
-    const int w = std::max(640, aigcCanvasLabel_->width());
-    const int h = std::max(360, aigcCanvasLabel_->height());
-    QImage img = aigc::AigcAnimator::renderAnimatedFrame(
-        frame, nextFrame, currentAnimDest_, currentAnimStyle_, animFrameProgress_, n, w, h);
-    aigcCanvasLabel_->setPixmap(QPixmap::fromImage(img));
-    if (storyboardList_->currentRow() != animFrameIdx_) {
-        const QSignalBlocker blocker(storyboardList_);
-        storyboardList_->setCurrentRow(animFrameIdx_);
-    }
-
-    animFrameProgress_ += 0.0085;  // 30fps × ~118 帧 ≈ 3.9 秒/幕，如实景航拍纪录片般舒展流畅
-    if (animFrameProgress_ >= 1.0) {
-        animFrameProgress_ = 0.0;
-        animFrameIdx_ = (animFrameIdx_ + 1) % n;
-    }
-}
-
-void DiaryMainWindow::onExportAigc() {
-    if (currentAnim_.frames.empty()) {
-        QMessageBox::information(this, "提示", "请先生成旅游动画分镜。");
-        return;
-    }
-    std::string outPath = aigc::AigcAnimator::exportAnimation(
-        currentAnim_, currentAnimDest_, currentAnimStyle_, "aigc_output/latest_animation");
-    if (outPath.empty()) {
-        QMessageBox::warning(this, "导出失败", "无法创建输出目录。");
-        return;
-    }
-    QMessageBox::information(this, "导出完成",
-                             QString("旅游动画已导出至：\n%1").arg(QString::fromStdString(outPath)));
+    if (aigcStudio_) aigcStudio_->runDemo();
 }
 
 void DiaryMainWindow::onRunBenchmarks() {

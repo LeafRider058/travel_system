@@ -22,18 +22,13 @@
 #include <string>
 #include <vector>
 
-#ifdef HAVE_QT_MULTIMEDIA
-#include <QAudioOutput>
-#include <QMediaPlayer>
-#include <QVideoWidget>
-#endif
-
 #include "aigc/aigc_animator.h"
 #include "services/diary_service.h"
 #include "remote_store.h"
 
 namespace travel::ui {
 
+class AigcStudioWidget;
 class ReactionPillButton;
 class StarRatingBar;
 class UserSession;
@@ -67,11 +62,6 @@ private slots:
     void onAddVideo();
     void onPreviewCompression();
     void onPublishDiary();
-
-    void onGenerateAigc();
-    void onTogglePlayAigc();
-    void onExportAigc();
-    void onAigcTick();
 
     void onRunBenchmarks();
 
@@ -134,9 +124,8 @@ private:
     // 否则赞踩选中态要等下次启动才对。
     int fetchedViewerUid_ = -2;
 
-    // 顶部用户栏
-    QComboBox* userCombo_ = nullptr;
-    QLineEdit* interestInput_ = nullptr;
+    // 顶部状态栏与内部兴趣标签
+    QString currentInterestTags_ = QStringLiteral("摄影,历史,自然");
     QLabel* statusBadge_ = nullptr;
 
     // Tab 1: 简洁现代游记社区与可折叠高级算法检索
@@ -178,35 +167,8 @@ private:
     std::vector<std::string> pendingImages_;
     std::vector<std::string> pendingVideos_;
 
-    // Tab 3: AIGC 旅游动画 & 内置云端真视频播放器
-    QComboBox* aigcDiaryCombo_ = nullptr;
-    QComboBox* aigcProviderCombo_ = nullptr;
-    QComboBox* aigcModelCombo_ = nullptr;
-    QComboBox* aigcStyleCombo_ = nullptr;
-    QLineEdit* aigcBaseUrlInput_ = nullptr;
-    QLineEdit* aigcApiKeyInput_ = nullptr;
-    QLabel* aigcDetectBadge_ = nullptr;
-    QPushButton* aigcPullModelsBtn_ = nullptr;
-    QProgressBar* aigcProgressBar_ = nullptr;
-    QStackedWidget* aigcPlayerStack_ = nullptr;
-    QLabel* aigcCanvasLabel_ = nullptr;
-#ifdef HAVE_QT_MULTIMEDIA
-    QVideoWidget* aigcVideoWidget_ = nullptr;
-    QMediaPlayer* aigcMediaPlayer_ = nullptr;
-    QAudioOutput* aigcAudioOutput_ = nullptr;
-#endif
-    QLabel* aigcProviderLabel_ = nullptr;
-    QListWidget* storyboardList_ = nullptr;
-    QPushButton* playPauseBtn_ = nullptr;
-    QPushButton* openVideoBtn_ = nullptr;
-    QPushButton* generateBtn_ = nullptr;
-    QTimer* animTimer_ = nullptr;
-    AigcAnimationResult currentAnim_;
-    std::string currentAnimDest_;
-    std::string currentAnimStyle_;
-    int animFrameIdx_ = 0;
-    double animFrameProgress_ = 0.0;
-    bool animPlaying_ = false;
+    // Tab 3: 独立 AIGC 视频创作工坊
+    AigcStudioWidget* aigcStudio_ = nullptr;
 
     // Tab 4: 性能对比实验台
     QTableWidget* benchTable_ = nullptr;

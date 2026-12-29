@@ -103,8 +103,6 @@ private:
     // 左侧会话与角色栏
     QListWidget* sessionList_ = nullptr;
     QList<QPushButton*> personaButtons_;
-    QLabel* sideModelTitle_ = nullptr;
-    QLabel* sideModelSub_ = nullptr;
     int activePersona_ = 0;
 
     // 顶部模型切换栏 & 可折叠 API 抽屉

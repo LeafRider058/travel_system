@@ -227,6 +227,8 @@ if(TS_BUILD_GUI)
             src/ui/map_renderer.h
             src/ui/local_tile_source.cpp
             src/ui/local_tile_source.h
+            src/ui/aigc_studio_widget.cpp
+            src/ui/aigc_studio_widget.h
             src/ui/ai_chat_widget.cpp
             src/ui/ai_chat_widget.h
             src/aigc/aigc_animator.cpp
@@ -355,7 +357,9 @@ if(TS_BUILD_GUI)
         # Gemini / OpenAI 大模型接口协议单元测试
         add_executable(test_llm_api
             tests/test_llm_api.cpp
+            src/aigc/aigc_animator.cpp
             src/aigc/llm_client.cpp
+            include/aigc/aigc_animator.h
             include/aigc/llm_client.h
         )
         target_include_directories(test_llm_api PRIVATE
