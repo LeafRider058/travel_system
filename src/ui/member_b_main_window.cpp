@@ -7,6 +7,7 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QDesktopServices>
 #include <QEventLoop>
 #include <QTimer>
 #include <QCheckBox>
@@ -28,10 +29,12 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QTabWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QDir>
 #include <QFileInfo>
@@ -162,6 +165,27 @@ MemberBMainWindow::MemberBMainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(session_, &UserSession::usersChanged, this, [this]() { refreshUserTable(); });
     connect(session_, &UserSession::profileChanged, this, [this](int) {
         refreshUserTable();
+        // 仅同步当前选中景点的收藏按钮态，绝不因为记录浏览足迹/收藏而重算并重置推荐榜单选中行！
+        if (spotFavBtn_ != nullptr && currentSpotUid_ >= 0) {
+            const bool fav = (currentUserId_ > 0) && users_.isFavorite(currentUserId_, currentSpotUid_);
+            spotFavBtn_->setText(fav ? QStringLiteral("♥ 已收藏") : QStringLiteral("♡ 收藏景点"));
+        }
+        if (queryFavBtn_ != nullptr && currentQuerySpotUid_ >= 0) {
+            const bool fav = (currentUserId_ > 0) && users_.isFavorite(currentUserId_, currentQuerySpotUid_);
+            queryFavBtn_->setText(fav ? QStringLiteral("♥ 已收藏") : QStringLiteral("♡ 收藏"));
+        }
+    });
+    connect(session_, &UserSession::interestsChanged, this, [this](int uid) {
+        if (uid > 0 && uid == currentUserId_ && recommendInterestInput_ != nullptr) {
+            if (const ts::UserRecord* me = users_.findByUid(uid)) {
+                QString tags;
+                for (int i = 0; i < me->interestTags.size(); ++i) {
+                    if (i > 0) tags += QStringLiteral(",");
+                    tags += toQt(me->interestTags[i]);
+                }
+                recommendInterestInput_->setText(tags);
+            }
+        }
         if (catalogReady_) onRecommend();
     });
     connect(session_, &UserSession::remoteBackendChanged, this,
@@ -546,7 +570,7 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     spotLayout->setSpacing(14);
 
     auto* spotInfoCol = new QVBoxLayout();
-    spotInfoCol->setSpacing(5);
+    spotInfoCol->setSpacing(4);
     spotCardTitle_ = new QLabel(QStringLiteral("精选目的地详情"), spotCard);
     spotCardTitle_->setStyleSheet(QStringLiteral(
         "color:#ffffff; font-size:19px; font-weight:800; border:none; background:transparent;"));
@@ -554,37 +578,64 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     spotCardMeta_->setWordWrap(true);
     spotCardMeta_->setStyleSheet(QStringLiteral(
         "color:#dbeafe; font-size:12.5px; border:none; background:transparent;"));
+    spotCardSummary_ = new QLabel(QString(), spotCard);
+    spotCardSummary_->setWordWrap(true);
+    spotCardSummary_->setStyleSheet(QStringLiteral(
+        "color:rgba(224,242,254,0.90); font-size:11.5px; border:none; background:transparent;"));
+    spotCardSummary_->setVisible(false);
     spotInfoCol->addWidget(spotCardTitle_);
     spotInfoCol->addWidget(spotCardMeta_);
+    spotInfoCol->addWidget(spotCardSummary_);
     spotLayout->addLayout(spotInfoCol, 1);
 
+    auto* spotRightCol = new QVBoxLayout();
+    spotRightCol->setSpacing(8);
+    spotRightCol->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
+
+    auto* spotMetricRow = new QHBoxLayout();
+    spotMetricRow->setSpacing(8);
     spotCardRating_ = new QLabel(QStringLiteral("★ --"), spotCard);
     spotCardRating_->setStyleSheet(QStringLiteral(
-        "background:rgba(255,255,255,0.16); color:#fde047; padding:7px 13px; "
-        "border-radius:11px; font-size:15px; font-weight:800; border:1px solid rgba(255,255,255,0.22);"));
+        "background:rgba(255,255,255,0.16); color:#fde047; padding:6px 12px; "
+        "border-radius:10px; font-size:14.5px; font-weight:800; border:1px solid rgba(255,255,255,0.22);"));
     spotCardHeat_ = new QLabel(QStringLiteral("🔥 --"), spotCard);
     spotCardHeat_->setStyleSheet(QStringLiteral(
-        "background:rgba(255,255,255,0.16); color:#ffffff; padding:7px 13px; "
-        "border-radius:11px; font-size:13px; font-weight:700; border:1px solid rgba(255,255,255,0.22);"));
+        "background:rgba(255,255,255,0.16); color:#ffffff; padding:6px 12px; "
+        "border-radius:10px; font-size:12.5px; font-weight:700; border:1px solid rgba(255,255,255,0.22);"));
+    spotMetricRow->addStretch(1);
+    spotMetricRow->addWidget(spotCardRating_);
+    spotMetricRow->addWidget(spotCardHeat_);
+    spotRightCol->addLayout(spotMetricRow);
 
+    auto* spotActRow = new QHBoxLayout();
+    spotActRow->setSpacing(8);
+    spotDetailBtn_ = new QPushButton(QStringLiteral("📄 查看全部信息"), spotCard);
+    spotDetailBtn_->setCursor(Qt::PointingHandCursor);
+    spotDetailBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:rgba(56,189,248,0.24); color:#ffffff; border:1px solid rgba(186,230,253,0.45); "
+        "border-radius:10px; padding:6px 12px; font-size:12px; font-weight:700; }"
+        "QPushButton:hover { background:rgba(56,189,248,0.38); }"
+        "QPushButton:disabled { opacity:0.5; }"));
     spotFavBtn_ = new QPushButton(QStringLiteral("♡ 收藏景点"), spotCard);
     spotFavBtn_->setCursor(Qt::PointingHandCursor);
     spotFavBtn_->setStyleSheet(QStringLiteral(
         "QPushButton { background:rgba(255,255,255,0.18); color:#ffffff; border:1px solid rgba(255,255,255,0.36); "
-        "border-radius:10px; padding:7px 14px; font-weight:700; }"
+        "border-radius:10px; padding:6px 13px; font-size:12px; font-weight:700; }"
         "QPushButton:hover { background:rgba(255,255,255,0.30); }"));
 
     spotNavBtn_ = new QPushButton(QStringLiteral("去地图导航 →"), spotCard);
     spotNavBtn_->setCursor(Qt::PointingHandCursor);
     spotNavBtn_->setStyleSheet(QStringLiteral(
         "QPushButton { background:#ffffff; color:#1d4ed8; border:none; "
-        "border-radius:10px; padding:8px 16px; font-weight:800; }"
+        "border-radius:10px; padding:7px 15px; font-size:12px; font-weight:800; }"
         "QPushButton:hover { background:#eff6ff; }"));
+    spotActRow->addStretch(1);
+    spotActRow->addWidget(spotDetailBtn_);
+    spotActRow->addWidget(spotFavBtn_);
+    spotActRow->addWidget(spotNavBtn_);
+    spotRightCol->addLayout(spotActRow);
 
-    spotLayout->addWidget(spotCardRating_);
-    spotLayout->addWidget(spotCardHeat_);
-    spotLayout->addWidget(spotFavBtn_);
-    spotLayout->addWidget(spotNavBtn_);
+    spotLayout->addLayout(spotRightCol);
     rightVBox->addWidget(spotCard);
 
     // 排行榜卡片容器
@@ -642,6 +693,9 @@ QWidget* MemberBMainWindow::createRecommendTab() {
     connect(recBtn, &QPushButton::clicked, this, &MemberBMainWindow::onRecommend);
     connect(heatBtn, &QPushButton::clicked, this, &MemberBMainWindow::onBumpHeat);
     connect(favBtn, &QPushButton::clicked, this, &MemberBMainWindow::onToggleFavorite);
+    connect(spotDetailBtn_, &QPushButton::clicked, this, [this]() {
+        if (currentSpotUid_ >= 0) showSpotFullDetailDialog(currentSpotUid_);
+    });
     connect(spotFavBtn_, &QPushButton::clicked, this, &MemberBMainWindow::onToggleFavorite);
     connect(spotNavBtn_, &QPushButton::clicked, this, [this, emitNavigateForUid]() {
         emitNavigateForUid(currentSpotUid_, currentSpotName_);
@@ -652,6 +706,12 @@ QWidget* MemberBMainWindow::createRecommendTab() {
             [this](int) { onRecommend(); });
     connect(recommendTable_, &QTableWidget::cellClicked, this,
             &MemberBMainWindow::onRecommendRowClicked);
+    connect(recommendTable_, &QTableWidget::currentCellChanged, this,
+            [this](int currentRow, int, int previousRow, int) {
+                if (currentRow >= 0 && currentRow != previousRow) {
+                    updateSpotlightCard(currentRow);
+                }
+            });
     connect(recommendTable_, &QTableWidget::cellDoubleClicked, this, [this, emitNavigateForUid](int row, int) {
         updateSpotlightCard(row);
         emitNavigateForUid(currentSpotUid_, currentSpotName_);
@@ -880,9 +940,12 @@ ts::UserInterest MemberBMainWindow::currentInterest() const {
     return interest;
 }
 
-void MemberBMainWindow::fillRecommendTable(const ts::ArrayList<ts::RecommendItem>& items) {
+void MemberBMainWindow::fillRecommendTable(const ts::ArrayList<ts::RecommendItem>& items,
+                                           int preferredUid) {
+    const QSignalBlocker tableBlocker(recommendTable_);
     recommendTable_->setRowCount(0);
     recommendUids_.clear();
+    int selectIdx = 0;
     for (int i = 0; i < items.size(); ++i) {
         const ts::RecommendItem& item = items[i];
         const int row = recommendTable_->rowCount();
@@ -923,15 +986,32 @@ void MemberBMainWindow::fillRecommendTable(const ts::ArrayList<ts::RecommendItem
         recommendTable_->setItem(row, 6, heatItem);
 
         recommendUids_.append(item.uid);
+        if (preferredUid >= 0 && item.uid == preferredUid) {
+            selectIdx = row;
+        }
     }
     if (recommendTable_->rowCount() > 0) {
-        recommendTable_->selectRow(0);
-        updateSpotlightCard(0);
+        recommendTable_->setCurrentCell(selectIdx, 1);
+        recommendTable_->selectRow(selectIdx);
+        updateSpotlightCard(selectIdx);
+    } else if (spotCardTitle_ != nullptr) {
+        currentSpotName_.clear();
+        currentSpotUid_ = -1;
+        spotCardTitle_->setText(QStringLiteral("暂无符合条件的推荐景点"));
+        spotCardMeta_->setText(QStringLiteral("请放宽地区筛选或修改兴趣标签后重试"));
+        if (spotCardSummary_ != nullptr) {
+            spotCardSummary_->clear();
+            spotCardSummary_->setVisible(false);
+        }
+        if (spotCardRating_ != nullptr) spotCardRating_->setText(QStringLiteral("★ --"));
+        if (spotCardHeat_ != nullptr) spotCardHeat_->setText(QStringLiteral("🔥 --"));
+        if (spotDetailBtn_ != nullptr) spotDetailBtn_->setEnabled(false);
     }
 }
 
 void MemberBMainWindow::updateSpotlightCard(int row) {
     if (!spotCardTitle_ || row < 0 || row >= recommendTable_->rowCount()) return;
+    if (!recommendTable_->item(row, 1)) return;
     const QString name = recommendTable_->item(row, 1)->text();
     const QString cat = recommendTable_->item(row, 2)->text();
     const QString region = recommendTable_->item(row, 3)->text();
@@ -943,15 +1023,36 @@ void MemberBMainWindow::updateSpotlightCard(int row) {
     currentSpotUid_ = (row < recommendUids_.size()) ? recommendUids_[row] : -1;
     spotCardTitle_->setText(QStringLiteral("#%1  %2").arg(row + 1).arg(name));
     QString geoTxt;
+    QString previewLine;
     if (const ts::PoiCandidate* poi = (currentSpotUid_ >= 0) ? catalog_.byUid(currentSpotUid_) : nullptr) {
         if (poi->latitude > 15.0 && poi->longitude > 70.0) {
             geoTxt = QStringLiteral("  ·  %1°N, %2°E")
                          .arg(poi->latitude, 0, 'f', 2)
                          .arg(poi->longitude, 0, 'f', 2);
         }
+        QStringList extras;
+        if (!poi->ticket.empty()) extras << QStringLiteral("🎫 %1").arg(toQt(poi->ticket));
+        if (!poi->hours.empty()) extras << QStringLiteral("🕒 %1").arg(toQt(poi->hours));
+        if (!poi->summary.empty()) {
+            QString s = toQt(poi->summary).simplified();
+            if (s.size() > 72) s = s.left(72) + QStringLiteral("…");
+            extras << s;
+        } else if (!poi->tags.empty()) {
+            QString t = toQt(poi->tags);
+            t.replace(QLatin1Char(';'), QStringLiteral(" · "));
+            extras << QStringLiteral("标签：%1").arg(t);
+        }
+        previewLine = extras.join(QStringLiteral("  |  "));
     }
     spotCardMeta_->setText(QStringLiteral("%1  ·  %2  ·  推荐分 %3%4")
                                .arg(cat, region, score, geoTxt));
+    if (spotCardSummary_ != nullptr) {
+        spotCardSummary_->setText(previewLine);
+        spotCardSummary_->setVisible(!previewLine.isEmpty());
+    }
+    if (spotDetailBtn_ != nullptr) {
+        spotDetailBtn_->setEnabled(currentSpotUid_ >= 0);
+    }
     spotCardRating_->setText(QStringLiteral("★ %1").arg(rating));
     spotCardHeat_->setText(QStringLiteral("🔥 %1").arg(heat));
     if (spotFavBtn_ && row < recommendUids_.size()) {
@@ -1033,7 +1134,7 @@ void MemberBMainWindow::onBumpHeat() {
     // 动态场景直接走索引堆，不重扫候选集
     const ts::ArrayList<ts::RecommendItem> items =
         recommend_.recommendFromIndex(recommendKSpin_->value());
-    fillRecommendTable(items);
+    fillRecommendTable(items, uid);
 
     double newHeat = 0.0;
     for (int i = 0; i < items.size(); ++i) {
@@ -1094,8 +1195,10 @@ void MemberBMainWindow::onToggleFavorite() {
 
 void MemberBMainWindow::onRecommendRowClicked(int row, int col) {
     Q_UNUSED(col);
+    if (row < 0 || row >= recommendTable_->rowCount()) return;
+    recommendTable_->selectRow(row);
     updateSpotlightCard(row);
-    if (row < 0 || row >= recommendUids_.size() || currentUserId_ <= 0) return;
+    if (row >= recommendUids_.size() || currentUserId_ <= 0) return;
     if (session_ != nullptr) {
         session_->recordVisit(recommendUids_[row], nullptr);
     } else {
@@ -1522,6 +1625,13 @@ QWidget* MemberBMainWindow::createQueryTab() {
 
     auto* actRow = new QHBoxLayout();
     actRow->setSpacing(8);
+    queryDetailMoreBtn_ = new QPushButton(QStringLiteral("📄 查看全部信息"), detailCard);
+    queryDetailMoreBtn_->setCursor(Qt::PointingHandCursor);
+    queryDetailMoreBtn_->setStyleSheet(QStringLiteral(
+        "QPushButton { background:rgba(56,189,248,0.24); color:#FFFFFF; border:1px solid rgba(186,230,253,0.45); "
+        "border-radius:10px; padding:6px 13px; font-size:12.5px; font-weight:700; }"
+        "QPushButton:hover { background:rgba(56,189,248,0.38); }"
+        "QPushButton:disabled { opacity:0.5; }"));
     queryFavBtn_ = new QPushButton(QStringLiteral("♡ 收藏"), detailCard);
     queryFavBtn_->setCursor(Qt::PointingHandCursor);
     queryFavBtn_->setStyleSheet(QStringLiteral(
@@ -1535,6 +1645,7 @@ QWidget* MemberBMainWindow::createQueryTab() {
         "border-radius:10px; padding:7px 16px; font-size:12.5px; font-weight:800; }"
         "QPushButton:hover { background:#EFF6FF; }"));
     actRow->addStretch(1);
+    actRow->addWidget(queryDetailMoreBtn_);
     actRow->addWidget(queryFavBtn_);
     actRow->addWidget(qNavBtn);
     dcRightCol->addLayout(actRow);
@@ -1688,6 +1799,12 @@ QWidget* MemberBMainWindow::createQueryTab() {
     });
     connect(queryTable_, &QTableWidget::cellClicked, this,
             &MemberBMainWindow::onQueryRowClicked);
+    connect(queryTable_, &QTableWidget::currentCellChanged, this,
+            [this](int currentRow, int, int previousRow, int) {
+                if (currentRow >= 0 && currentRow != previousRow) {
+                    updateQueryDetailCard(currentRow);
+                }
+            });
     connect(queryTable_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
         updateQueryDetailCard(row);
         const ts::PoiCandidate* poi = (currentQuerySpotUid_ >= 0) ? catalog_.byUid(currentQuerySpotUid_) : nullptr;
@@ -1696,6 +1813,9 @@ QWidget* MemberBMainWindow::createQueryTab() {
             emit navigateToSiteRequested(toQt(poi->name), toQt(poi->region),
                                          poi->latitude, poi->longitude, isCampus);
         }
+    });
+    connect(queryDetailMoreBtn_, &QPushButton::clicked, this, [this]() {
+        if (currentQuerySpotUid_ >= 0) showSpotFullDetailDialog(currentQuerySpotUid_);
     });
     connect(qNavBtn, &QPushButton::clicked, this, [this]() {
         const ts::PoiCandidate* poi = (currentQuerySpotUid_ >= 0) ? catalog_.byUid(currentQuerySpotUid_) : nullptr;
@@ -1843,6 +1963,7 @@ void MemberBMainWindow::renderQueryTable() {
         if (queryDetailHoursBadge_) queryDetailHoursBadge_->setText(QStringLiteral("🕒 --"));
         if (queryDetailRatingBadge_) queryDetailRatingBadge_->setText(QStringLiteral("★ --"));
         if (queryDetailHeatBadge_) queryDetailHeatBadge_->setText(QStringLiteral("🔥 --"));
+        if (queryDetailMoreBtn_) queryDetailMoreBtn_->setEnabled(false);
         if (queryFavBtn_) queryFavBtn_->setText(QStringLiteral("♡ 收藏"));
     }
 }
@@ -1962,13 +2083,25 @@ void MemberBMainWindow::updateQueryDetailCard(int row) {
     }
     const QString ticketText = poi->ticket.empty() ? QStringLiteral("详见公告") : toQt(poi->ticket);
     const QString hoursText = poi->hours.empty() ? QStringLiteral("全天 / 详见公告") : toQt(poi->hours);
-    if (queryDetailTicketBadge_) queryDetailTicketBadge_->setText(QStringLiteral("🎫 %1").arg(ticketText));
-    if (queryDetailHoursBadge_) queryDetailHoursBadge_->setText(QStringLiteral("🕒 %1").arg(hoursText));
+    auto shortBadge = [](const QString& s, int maxLen) {
+        return (s.size() > maxLen) ? (s.left(maxLen) + QStringLiteral("…")) : s;
+    };
+    if (queryDetailTicketBadge_) {
+        queryDetailTicketBadge_->setText(QStringLiteral("🎫 %1").arg(shortBadge(ticketText, 16)));
+        queryDetailTicketBadge_->setToolTip(QStringLiteral("门票信息：%1").arg(ticketText));
+    }
+    if (queryDetailHoursBadge_) {
+        queryDetailHoursBadge_->setText(QStringLiteral("🕒 %1").arg(shortBadge(hoursText, 18)));
+        queryDetailHoursBadge_->setToolTip(QStringLiteral("开放时间：%1").arg(hoursText));
+    }
     if (queryDetailRatingBadge_) {
         queryDetailRatingBadge_->setText(QStringLiteral("★ %1").arg(poi->rating, 0, 'f', 2));
     }
     if (queryDetailHeatBadge_) {
         queryDetailHeatBadge_->setText(QStringLiteral("🔥 %1").arg(poi->heat, 0, 'f', 0));
+    }
+    if (queryDetailMoreBtn_) {
+        queryDetailMoreBtn_->setEnabled(true);
     }
     if (queryFavBtn_) {
         const bool fav = (currentUserId_ > 0) && users_.isFavorite(currentUserId_, poi->uid);
@@ -1977,17 +2110,296 @@ void MemberBMainWindow::updateQueryDetailCard(int row) {
 
     QString info;
     if (!poi->summary.empty()) {
-        info = toQt(poi->summary);
-        if (info.size() > 110) info = info.left(110) + QStringLiteral("…");
+        info = toQt(poi->summary).simplified();
+        if (info.size() > 105) {
+            info = info.left(105) + QStringLiteral("…（点击右侧「查看全部信息」浏览完整内容）");
+        }
     } else if (!poi->tags.empty()) {
         QString tags = toQt(poi->tags);
         tags.replace(QLatin1Char(';'), QStringLiteral(" · "));
         info = QStringLiteral("特色标签：%1").arg(tags);
     } else {
-        info = QStringLiteral("点击右侧按钮收藏或一键进入高德实景地图导航");
+        info = QStringLiteral("点击右侧「查看全部信息」浏览详细资料，或一键进入高德实景地图导航");
     }
     queryDetailInfo_->setText(info);
     motion::fadeIn(queryDetailTitle_);
+}
+
+void MemberBMainWindow::showSpotFullDetailDialog(int uid) {
+    const ts::PoiCandidate* poi = (uid >= 0) ? catalog_.byUid(uid) : nullptr;
+    if (poi == nullptr) return;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("景点详细信息 · %1").arg(toQt(poi->name)));
+    dlg.resize(650, 580);
+    dlg.setMinimumSize(520, 440);
+
+    auto* root = new QVBoxLayout(&dlg);
+    root->setContentsMargins(16, 16, 16, 14);
+    root->setSpacing(12);
+
+    // 1. 顶部深海极光 Hero 头部
+    auto* hero = new GradientPanel(GradientPanel::Surface::Hero, &dlg);
+    auto* heroLay = new QHBoxLayout(hero);
+    heroLay->setContentsMargins(20, 16, 20, 16);
+    heroLay->setSpacing(14);
+
+    auto* titleCol = new QVBoxLayout();
+    titleCol->setSpacing(6);
+    auto* topBadges = new QHBoxLayout();
+    topBadges->setSpacing(6);
+    auto* catPill = new QLabel(poi->category.empty() ? QStringLiteral("景点") : toQt(poi->category), hero);
+    catPill->setStyleSheet(heroGlassPillStyle(QStringLiteral("#FFFFFF"), QStringLiteral("rgba(56,189,248,0.32)")));
+    auto* regPill = new QLabel(QStringLiteral("📍 %1").arg(
+        poi->region.empty() ? QStringLiteral("全国") : toQt(poi->region)), hero);
+    regPill->setStyleSheet(heroGlassPillStyle());
+    topBadges->addWidget(catPill);
+    topBadges->addWidget(regPill);
+    topBadges->addStretch(1);
+    titleCol->addLayout(topBadges);
+
+    auto* nameLbl = new QLabel(toQt(poi->name), hero);
+    nameLbl->setWordWrap(true);
+    nameLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    nameLbl->setStyleSheet(QStringLiteral(
+        "color:#FFFFFF; font-size:21px; font-weight:800; background:transparent; border:none;"));
+    titleCol->addWidget(nameLbl);
+
+    if (!poi->nameEn.empty()) {
+        auto* enLbl = new QLabel(toQt(poi->nameEn), hero);
+        enLbl->setWordWrap(true);
+        enLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        enLbl->setStyleSheet(QStringLiteral(
+            "color:#BFDBFE; font-size:12.5px; font-weight:600; background:transparent; border:none;"));
+        titleCol->addWidget(enLbl);
+    }
+    heroLay->addLayout(titleCol, 1);
+
+    auto* scoreCol = new QVBoxLayout();
+    scoreCol->setSpacing(6);
+    scoreCol->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
+    auto* ratLbl = new QLabel(QStringLiteral("★ %1").arg(poi->rating, 0, 'f', 2), hero);
+    ratLbl->setAlignment(Qt::AlignCenter);
+    ratLbl->setStyleSheet(QStringLiteral(
+        "background:rgba(255,255,255,0.18); color:#FDE047; padding:6px 14px; "
+        "border-radius:10px; font-size:16px; font-weight:800; border:1px solid rgba(255,255,255,0.24);"));
+    auto* heatLbl = new QLabel(QStringLiteral("🔥 热度 %1").arg(poi->heat, 0, 'f', 0), hero);
+    heatLbl->setAlignment(Qt::AlignCenter);
+    heatLbl->setStyleSheet(QStringLiteral(
+        "background:rgba(255,255,255,0.16); color:#FFFFFF; padding:5px 12px; "
+        "border-radius:10px; font-size:12.5px; font-weight:700; border:1px solid rgba(255,255,255,0.22);"));
+    scoreCol->addWidget(ratLbl);
+    scoreCol->addWidget(heatLbl);
+    heroLay->addLayout(scoreCol);
+    root->addWidget(hero);
+
+    // 2. 中部可滚动完整信息区（绝不截断）
+    auto* scroll = new QScrollArea(&dlg);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet(QStringLiteral(
+        "QScrollArea { background:transparent; border:none; }"
+        "QScrollArea > QWidget > QWidget { background:transparent; }"));
+
+    auto* body = new QWidget();
+    auto* bodyLay = new QVBoxLayout(body);
+    bodyLay->setContentsMargins(2, 2, 6, 4);
+    bodyLay->setSpacing(12);
+
+    // 2.1 实用信息卡片
+    auto* metaCard = new QFrame(body);
+    metaCard->setObjectName(QStringLiteral("FullSpotMetaCard"));
+    metaCard->setStyleSheet(surfaceCardStyle(QStringLiteral("FullSpotMetaCard"), 14));
+    auto* metaGrid = new QGridLayout(metaCard);
+    metaGrid->setContentsMargins(16, 14, 16, 14);
+    metaGrid->setHorizontalSpacing(14);
+    metaGrid->setVerticalSpacing(10);
+    metaGrid->setColumnStretch(1, 1);
+
+    int gridRow = 0;
+    auto addField = [&](const QString& label, const QString& value, bool isLink = false) {
+        auto* kLbl = new QLabel(label, metaCard);
+        kLbl->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        kLbl->setMinimumWidth(84);
+        kLbl->setStyleSheet(QStringLiteral(
+            "color:%1; font-size:12.5px; font-weight:700; background:transparent; border:none;")
+                                .arg(QString::fromUtf8(ink::kMuted)));
+        auto* vLbl = new QLabel(metaCard);
+        vLbl->setWordWrap(true);
+        vLbl->setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                      (isLink ? Qt::LinksAccessibleByMouse : Qt::NoTextInteraction));
+        if (isLink) {
+            vLbl->setOpenExternalLinks(true);
+            const QString escaped = value.toHtmlEscaped();
+            vLbl->setText(QStringLiteral("<a href=\"%1\" style=\"color:#2563EB; text-decoration:none;\">%1</a>")
+                              .arg(escaped));
+        } else {
+            vLbl->setText(value);
+        }
+        vLbl->setStyleSheet(QStringLiteral(
+            "color:%1; font-size:13px; line-height:1.5; background:transparent; border:none;")
+                                .arg(QString::fromUtf8(ink::kTitle)));
+        metaGrid->addWidget(kLbl, gridRow, 0);
+        metaGrid->addWidget(vLbl, gridRow, 1);
+        ++gridRow;
+    };
+
+    addField(QStringLiteral("📍 归属地区"),
+             poi->region.empty() ? QStringLiteral("全国 / 暂未细分") : toQt(poi->region));
+    addField(QStringLiteral("🏷️ 景点类别"),
+             poi->category.empty() ? QStringLiteral("景点") : toQt(poi->category));
+    addField(QStringLiteral("🎫 门票信息"),
+             poi->ticket.empty() ? QStringLiteral("暂未收录（以景区当日公告为准）") : toQt(poi->ticket));
+    addField(QStringLiteral("🕒 开放时间"),
+             poi->hours.empty() ? QStringLiteral("全天开放 / 详见景区官方公告") : toQt(poi->hours));
+    if (poi->latitude > 15.0 && poi->longitude > 70.0) {
+        addField(QStringLiteral("🧭 地理坐标"),
+                 QStringLiteral("北纬 %1°  东经 %2°（WGS-84）")
+                     .arg(poi->latitude, 0, 'f', 6)
+                     .arg(poi->longitude, 0, 'f', 6));
+    }
+    if (!poi->website.empty()) {
+        addField(QStringLiteral("🌐 官方网站"), toQt(poi->website), true);
+    }
+    const QString idInfo = poi->qid.empty()
+                               ? QStringLiteral("目录编号 #%1").arg(poi->uid)
+                               : QStringLiteral("目录编号 #%1  ·  Wikidata %2")
+                                     .arg(poi->uid)
+                                     .arg(toQt(poi->qid));
+    addField(QStringLiteral("🆔 数据标识"), idInfo);
+    bodyLay->addWidget(metaCard);
+
+    // 2.2 特色标签卡片
+    if (!poi->tags.empty()) {
+        auto* tagCard = new QFrame(body);
+        tagCard->setObjectName(QStringLiteral("FullSpotTagCard"));
+        tagCard->setStyleSheet(surfaceCardStyle(QStringLiteral("FullSpotTagCard"), 14));
+        auto* tagLay = new QVBoxLayout(tagCard);
+        tagLay->setContentsMargins(16, 12, 16, 14);
+        tagLay->setSpacing(8);
+        auto* tagHead = new QLabel(QStringLiteral("✨ 全部特色标签"), tagCard);
+        tagHead->setStyleSheet(QStringLiteral(
+            "color:%1; font-size:13.5px; font-weight:800; background:transparent; border:none;")
+                                   .arg(QString::fromUtf8(ink::kTitle)));
+        tagLay->addWidget(tagHead);
+
+        QStringList tagList = toQt(poi->tags).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        QString htmlTags;
+        for (const QString& rawTag : tagList) {
+            const QString t = rawTag.trimmed();
+            if (t.isEmpty()) continue;
+            htmlTags += QStringLiteral(
+                "<span style=\"display:inline-block; background:#EFF6FF; color:#1D4ED8; "
+                "padding:3px 9px; margin:2px; border-radius:8px; font-size:12px; font-weight:600;\">"
+                "# %1</span>&nbsp;&nbsp;").arg(t.toHtmlEscaped());
+        }
+        auto* tagsLbl = new QLabel(htmlTags, tagCard);
+        tagsLbl->setWordWrap(true);
+        tagsLbl->setTextFormat(Qt::RichText);
+        tagsLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        tagsLbl->setStyleSheet(QStringLiteral("background:transparent; border:none; line-height:1.8;"));
+        tagLay->addWidget(tagsLbl);
+        bodyLay->addWidget(tagCard);
+    }
+
+    // 2.3 完整景点简介卡片
+    auto* sumCard = new QFrame(body);
+    sumCard->setObjectName(QStringLiteral("FullSpotSummaryCard"));
+    sumCard->setStyleSheet(surfaceCardStyle(QStringLiteral("FullSpotSummaryCard"), 14));
+    auto* sumLay = new QVBoxLayout(sumCard);
+    sumLay->setContentsMargins(16, 12, 16, 16);
+    sumLay->setSpacing(8);
+    auto* sumHead = new QLabel(QStringLiteral("📖 景点完整简介"), sumCard);
+    sumHead->setStyleSheet(QStringLiteral(
+        "color:%1; font-size:13.5px; font-weight:800; background:transparent; border:none;")
+                               .arg(QString::fromUtf8(ink::kTitle)));
+    auto* sumBody = new QLabel(
+        poi->summary.empty()
+            ? QStringLiteral("该景点暂无文字简介，可点击下方按钮进入高德实景地图查看周边道路与景区设施。")
+            : toQt(poi->summary),
+        sumCard);
+    sumBody->setWordWrap(true);
+    sumBody->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    sumBody->setStyleSheet(QStringLiteral(
+        "color:%1; font-size:13px; line-height:1.7; background:transparent; border:none;")
+                               .arg(QString::fromUtf8(ink::kBody)));
+    sumLay->addWidget(sumHead);
+    sumLay->addWidget(sumBody);
+    bodyLay->addWidget(sumCard);
+    bodyLay->addStretch(1);
+
+    scroll->setWidget(body);
+    root->addWidget(scroll, 1);
+
+    // 3. 底部快捷操作栏
+    auto* footRow = new QHBoxLayout();
+    footRow->setSpacing(10);
+
+    auto* dlgFavBtn = new QPushButton(&dlg);
+    dlgFavBtn->setProperty("role", QStringLiteral("secondary"));
+    dlgFavBtn->setCursor(Qt::PointingHandCursor);
+    dlgFavBtn->setMinimumHeight(36);
+    auto refreshDlgFav = [this, dlgFavBtn, uid]() {
+        const bool fav = (currentUserId_ > 0) && users_.isFavorite(currentUserId_, uid);
+        dlgFavBtn->setText(fav ? QStringLiteral("♥ 已收藏") : QStringLiteral("♡ 收藏景点"));
+    };
+    refreshDlgFav();
+
+    auto* dlgNavBtn = new QPushButton(QStringLiteral("去地图导航 →"), &dlg);
+    dlgNavBtn->setCursor(Qt::PointingHandCursor);
+    dlgNavBtn->setMinimumHeight(36);
+
+    auto* closeBtn = new QPushButton(QStringLiteral("关闭"), &dlg);
+    closeBtn->setProperty("role", QStringLiteral("secondary"));
+    closeBtn->setCursor(Qt::PointingHandCursor);
+    closeBtn->setMinimumHeight(36);
+
+    footRow->addWidget(dlgFavBtn);
+    footRow->addStretch(1);
+    footRow->addWidget(dlgNavBtn);
+    footRow->addWidget(closeBtn);
+    root->addLayout(footRow);
+
+    const QString spotName = toQt(poi->name);
+    const QString spotRegion = toQt(poi->region);
+    const double lat = poi->latitude;
+    const double lon = poi->longitude;
+    const bool isCampus = toQt(poi->category).contains(QStringLiteral("大学")) ||
+                          spotName.contains(QStringLiteral("大学"));
+
+    connect(dlgFavBtn, &QPushButton::clicked, &dlg, [this, uid, spotName, refreshDlgFav]() {
+        if (currentUserId_ <= 0) {
+            motion::showToast(this, QStringLiteral("请先登录账号后再收藏景点"),
+                              motion::ToastTone::Info, 2200);
+            return;
+        }
+        const bool willFav = !users_.isFavorite(currentUserId_, uid);
+        if (session_ != nullptr) {
+            QString favErr;
+            if (!session_->toggleFavorite(uid, &favErr) && !favErr.isEmpty()) {
+                motion::showToast(this, favErr, motion::ToastTone::Warning, 2400);
+                return;
+            }
+        } else {
+            if (willFav) users_.addFavorite(currentUserId_, uid);
+            else users_.removeFavorite(currentUserId_, uid);
+            syncFavoriteToServer(currentUserId_, uid, willFav);
+        }
+        refreshDlgFav();
+        refreshUserTable();
+        motion::showToast(this,
+                          willFav ? QStringLiteral("♥ 已收藏景点：%1").arg(spotName)
+                                  : QStringLiteral("已取消收藏：%1").arg(spotName),
+                          willFav ? motion::ToastTone::Success : motion::ToastTone::Info, 1800);
+    });
+    connect(dlgNavBtn, &QPushButton::clicked, &dlg, [&dlg, this, spotName, spotRegion, lat, lon, isCampus]() {
+        dlg.accept();
+        emit navigateToSiteRequested(spotName, spotRegion, lat, lon, isCampus);
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    dlg.exec();
 }
 
 void MemberBMainWindow::onAutoComplete() {

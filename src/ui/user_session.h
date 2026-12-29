@@ -141,6 +141,8 @@ signals:
     void usersChanged();
     // 当前用户的画像 / 收藏 / 足迹变化
     void profileChanged(int uid);
+    // 当前用户的兴趣标签变化（仅兴趣标签变更时通知推荐榜单重算，避免足迹/收藏冲掉当前选中项）
+    void interestsChanged(int uid);
     // 后端连接状态变化（如离线态自动拉起本地后端并切换为服务器托管）
     void remoteBackendChanged(bool connected, const QString& baseUrl);
 

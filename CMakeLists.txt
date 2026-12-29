@@ -388,6 +388,7 @@ if(TS_BUILD_GUI)
             ${CMAKE_CURRENT_SOURCE_DIR}/src/ui
         )
         target_link_libraries(test_tile_cache PRIVATE
+            ts_core
             Qt6::Core
         )
         set_target_properties(test_tile_cache PROPERTIES

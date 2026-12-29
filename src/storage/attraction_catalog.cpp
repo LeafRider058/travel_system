@@ -483,10 +483,11 @@ bool AttractionCatalog::load(const std::string& path, CatalogStats* stats) {
         // 地区：统一成「省 市」短名；原始字段缺失时按坐标反查城市补全
         poi.region = resolveRegion(table.get(r, "province"), table.get(r, "city"),
                                    poi.latitude, poi.longitude);
-        poi.summary = clipUtf8(trim(table.get(r, "summary")), 600);
+        poi.summary = clipUtf8(trim(table.get(r, "summary")), 2400);
         poi.hours = trim(table.get(r, "opening_hours"));
         poi.ticket = trim(table.get(r, "ticket"));
         poi.tags = normalizeTags(table.get(r, "tags"));
+        poi.website = trim(table.get(r, "website"));
         poi.kind = NodeKind::Attraction;
 
         // 评分：数据集没有真实点评分，用 popularity_score 单调映射并如实标注来源
@@ -589,7 +590,7 @@ bool AttractionCatalog::save(const std::string& path) const {
         fields.pushBack(std::string());  // sitelinks 不参与业务，留空
         fields.pushBack(std::string());  // popularity_score 已折算进 rating，留空
         fields.pushBack(poi.summary);
-        fields.pushBack(std::string());  // website 未进 PoiCandidate
+        fields.pushBack(poi.website);
         fields.pushBack(poi.qid);
         fields.pushBack(poi.name);
         text += CsvTable::joinRow(fields);

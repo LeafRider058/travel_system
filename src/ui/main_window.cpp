@@ -38,6 +38,7 @@
 
 #include "app_theme.h"
 #include "map_road_extractor.h"
+#include "map_tiles.h"
 #include "map_view.h"
 #include "motion.h"
 
@@ -737,75 +738,50 @@ void MainWindow::focusAttraction(const QString& name,
                                  double wgsLon,
                                  bool isCampus) {
     if (!map_) return;
-    // 若坐标有效（中国境内真实经纬度），直接精准纠偏落图并高亮标出该景点
+    // 1. 优先匹配已校准的预置景区/校园（名称 + 经纬度地理距离校验）：
+    //    命中后直接使用导航页中已经修正好的中心坐标、缩放层级与大画幅网格（如青海湖二郎剑、
+    //    黄山完整核心景区、西湖、九寨沟、神农架、长白山、天山天池等），确保推荐/检索双击跳转
+    //    与导航页直接切换所见地图 100% 一致，不再被目录中的粗糙坐标或小画幅覆盖。
+    const int matched =
+        travel::ui::matchPresetSiteIndex(name, region, wgsLat, wgsLon, isCampus);
+    if (matched >= 0 && siteCombo_ && siteRegionCombo_) {
+        const QString matchedRegion =
+            QString::fromStdString(ts::Dataset::siteInfo(matched).region);
+        for (int i = 0; i < siteRegionCombo_->count(); ++i) {
+            if (siteRegionCombo_->itemData(i).toString() == matchedRegion) {
+                const QSignalBlocker blocker(siteRegionCombo_);
+                siteRegionCombo_->setCurrentIndex(i);
+                break;
+            }
+        }
+        rebuildSiteCombo(matched);
+        activateSiteFromCombo();
+        const QString siteLabel = QString::fromStdString(service_.site().name);
+        log(QStringLiteral("已匹配预置校准景区「%1」（来源：%2），同步加载完整地图与路网")
+                .arg(siteLabel, name));
+        return;
+    }
+
+    // 2. 非预置景点且坐标有效（中国境内真实经纬度）：走精准 GCJ-02 实时定位
     if (wgsLat > 15.0 && wgsLat < 55.0 && wgsLon > 70.0 && wgsLon < 140.0) {
-        // 同步左侧「地区 + 园区」下拉：匹配到预置园区就把地区切到该城市并选中园区；
-        // 否则先解除地区过滤，末尾追加临时「★ 实时定位」项，绝不滞留旧园区名。
         if (siteCombo_ && siteRegionCombo_) {
-            const QString k = name.trimmed();
-            const QString reg = region.trimmed();
-            int matched = -1;
-            // 优先精确同名匹配（防止「故宫(北京)」误匹配到「沈阳故宫」），其次要求地区一致再子串匹配
-            for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
-                const auto info = ts::Dataset::siteInfo(i);
-                const QString sName = QString::fromStdString(info.name);
-                if (sName.compare(k, Qt::CaseInsensitive) == 0) {
-                    const QString sReg = QString::fromStdString(info.region);
-                    if (reg.isEmpty() || reg.contains(sReg, Qt::CaseInsensitive) ||
-                        sReg.contains(reg, Qt::CaseInsensitive)) {
-                        matched = i;
-                        break;
-                    }
-                }
+            // 确保 service_ 的站点类型（景区 vs 校园）与目标一致，
+            // 避免从高校切到任意景区时界面暂留/回退成某所学校的路网和教学楼地标。
+            const bool curIsCampus = (service_.site().kind == ts::SiteKind::Campus);
+            if (curIsCampus != isCampus) {
+                service_.selectSite(isCampus ? 100 : 0);
             }
-            if (matched < 0) {
-                for (int i = 0; i < ts::Dataset::siteCount(); ++i) {
-                    const auto info = ts::Dataset::siteInfo(i);
-                    const QString sName = QString::fromStdString(info.name);
-                    const QString sReg = QString::fromStdString(info.region);
-                    const bool regionOk = reg.isEmpty() ||
-                                          reg.contains(sReg, Qt::CaseInsensitive) ||
-                                          sReg.contains(reg, Qt::CaseInsensitive);
-                    if (regionOk && (sName.contains(k, Qt::CaseInsensitive) ||
-                                     k.contains(sName, Qt::CaseInsensitive))) {
-                        matched = i;
-                        break;
-                    }
-                }
+            {
+                const QSignalBlocker blocker(siteRegionCombo_);
+                siteRegionCombo_->setCurrentIndex(0);
             }
-            if (matched >= 0) {
-                // 同步切换底层站点路网（不走 activateSiteFromCombo 避免双重 rebuild），
-                // 彻底消除「切到新景点却仍卡在上一个学校网络图」的问题。
-                service_.selectSite(matched);
-                const QString matchedRegion =
-                    QString::fromStdString(ts::Dataset::siteInfo(matched).region);
-                for (int i = 0; i < siteRegionCombo_->count(); ++i) {
-                    if (siteRegionCombo_->itemData(i).toString() == matchedRegion) {
-                        const QSignalBlocker blocker(siteRegionCombo_);
-                        siteRegionCombo_->setCurrentIndex(i);
-                        break;
-                    }
-                }
-                rebuildSiteCombo(matched);
-            } else {
-                // 未命中预置园区时，确保 service_ 的站点类型（景区 vs 校园）与目标一致，
-                // 避免从高校切到任意景区时界面暂留/回退成某所学校的路网和教学楼地标。
-                const bool curIsCampus = (service_.site().kind == ts::SiteKind::Campus);
-                if (curIsCampus != isCampus) {
-                    service_.selectSite(isCampus ? 100 : 0);
-                }
-                {
-                    const QSignalBlocker blocker(siteRegionCombo_);
-                    siteRegionCombo_->setCurrentIndex(0);
-                }
-                rebuildSiteCombo(-1);  // 内部已屏蔽信号，不会误切路网
-                const QSignalBlocker blocker(siteCombo_);
-                const QString customLabel = region.isEmpty()
-                                                ? QStringLiteral("★ 实时定位：%1").arg(name)
-                                                : QStringLiteral("★ 实时定位：%1（%2）").arg(name, region);
-                siteCombo_->addItem(customLabel, -1);
-                siteCombo_->setCurrentIndex(siteCombo_->count() - 1);
-            }
+            rebuildSiteCombo(-1);  // 内部已屏蔽信号，不会误切路网
+            const QSignalBlocker blocker(siteCombo_);
+            const QString customLabel = region.isEmpty()
+                                            ? QStringLiteral("★ 实时定位：%1").arg(name)
+                                            : QStringLiteral("★ 实时定位：%1（%2）").arg(name, region);
+            siteCombo_->addItem(customLabel, -1);
+            siteCombo_->setCurrentIndex(siteCombo_->count() - 1);
         }
         rebuildPlaceLists();
         refreshPoiList();

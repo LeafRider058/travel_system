@@ -702,16 +702,36 @@ bool MapView::currentSiteGeo(double& gcjLat, double& gcjLon, int& baseZoom,
         gcjLat = customGcjLat_;
         gcjLon = customGcjLon_;
         baseZoom = customGeoZoom_;
-        gridX = customGeoIsCampus_ ? kGridX : 5;
-        gridY = customGeoIsCampus_ ? kGridY : 4;
+        if (customGeoIsCampus_) {
+            gridX = kGridX;
+            gridY = kGridY;
+        } else {
+            // 非预置自然山水/大型景区自动采用更大画幅，避免道路与设施仅覆盖中间一小块
+            static const QStringList kWideScenicHints = {
+                QStringLiteral("山"),   QStringLiteral("峰"),   QStringLiteral("湖"),
+                QStringLiteral("峡"),   QStringLiteral("谷"),   QStringLiteral("湾"),
+                QStringLiteral("江"),   QStringLiteral("河"),   QStringLiteral("海"),
+                QStringLiteral("林"),   QStringLiteral("草原"), QStringLiteral("湿地"),
+                QStringLiteral("岛"),   QStringLiteral("瀑布"), QStringLiteral("风景"),
+                QStringLiteral("地质"), QStringLiteral("保护区"), QStringLiteral("公园")};
+            bool isWideScenic = false;
+            for (const QString& hint : kWideScenicHints) {
+                if (customGeoName_.contains(hint)) {
+                    isWideScenic = true;
+                    break;
+                }
+            }
+            gridX = isWideScenic ? 8 : 6;
+            gridY = isWideScenic ? 6 : 5;
+        }
         return true;
     }
     if (service_ == nullptr) return false;
     const travel::ui::SiteGeo raw = siteGeoFor(service_->site());
     wgs84ToGcj02(raw.lat, raw.lon, gcjLat, gcjLon);
     baseZoom = raw.zoom;
-    gridX = std::clamp(raw.gridX, 3, 10);
-    gridY = std::clamp(raw.gridY, 2, 8);
+    gridX = std::clamp(raw.gridX, 3, 12);
+    gridY = std::clamp(raw.gridY, 2, 10);
     return true;
 }
 
@@ -1520,7 +1540,7 @@ void MapView::fetchSingleTile(const QString& layerKey,
     req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
     QNetworkReply* reply = net_->get(req);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, cacheFile, fallbackUrl, feedExtractor, gen, handleImage]() {
+            [this, reply, cacheFile, fallbackUrl, feedExtractor, gen, tx, ty, zoom, handleImage]() {
         QImage img;
         if (reply->error() == QNetworkReply::NoError) {
             const QByteArray data = reply->readAll();
@@ -1540,7 +1560,8 @@ void MapView::fetchSingleTile(const QString& layerKey,
             QNetworkRequest fbReq{QUrl(fallbackUrl)};
             fbReq.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
             QNetworkReply* fbReply = net_->get(fbReq);
-            connect(fbReply, &QNetworkReply::finished, this, [fbReply, cacheFile, handleImage]() {
+            connect(fbReply, &QNetworkReply::finished, this,
+                    [this, fbReply, cacheFile, feedExtractor, gen, tx, ty, zoom, handleImage]() {
                 QImage fbImg;
                 if (fbReply->error() == QNetworkReply::NoError) {
                     const QByteArray data = fbReply->readAll();
@@ -1554,6 +1575,31 @@ void MapView::fetchSingleTile(const QString& layerKey,
                     }
                 }
                 fbReply->deleteLater();
+                // 大画幅纯路网瓦片偶发并发超时时，换一个高德子域做 1 次轻量重试，避免拼图留出方形空洞
+                if (fbImg.isNull() && feedExtractor && gen == roadGen_) {
+                    const int altSrv = ((tx + ty + 1) & 3) + 1;
+                    const QString retryUrl = travel::ui::amapRoadTileUrl(tx, ty, zoom, altSrv);
+                    QNetworkRequest rReq{QUrl(retryUrl)};
+                    rReq.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TravelSystem/1.0");
+                    QNetworkReply* rReply = net_->get(rReq);
+                    connect(rReply, &QNetworkReply::finished, this, [rReply, cacheFile, handleImage]() {
+                        QImage rImg;
+                        if (rReply->error() == QNetworkReply::NoError) {
+                            const QByteArray data = rReply->readAll();
+                            if (rImg.loadFromData(data)) {
+                                QFile out(cacheFile);
+                                if (out.open(QIODevice::WriteOnly)) {
+                                    out.write(data);
+                                    out.close();
+                                    pruneTileCacheIfNeeded();
+                                }
+                            }
+                        }
+                        rReply->deleteLater();
+                        handleImage(rImg);
+                    });
+                    return;
+                }
                 handleImage(fbImg);
             });
             return;

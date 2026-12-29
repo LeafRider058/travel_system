@@ -156,9 +156,10 @@ private:
     void refreshUserTable();
     void refreshUserBadge();
     void refreshNearbyPoiList();
-    void fillRecommendTable(const ts::ArrayList<ts::RecommendItem>& items);
+    void fillRecommendTable(const ts::ArrayList<ts::RecommendItem>& items, int preferredUid = -1);
     void updateSpotlightCard(int row);
     void updateQueryDetailCard(int row);
+    void showSpotFullDetailDialog(int uid);
     void renderQueryTable();
     void syncQueryQuickPills();
     void setupSpotHoverPreview();
@@ -222,8 +223,10 @@ private:
     QLabel* recommendStatsLabel_ = nullptr;
     QLabel* spotCardTitle_ = nullptr;
     QLabel* spotCardMeta_ = nullptr;
+    QLabel* spotCardSummary_ = nullptr;
     QLabel* spotCardRating_ = nullptr;
     QLabel* spotCardHeat_ = nullptr;
+    QPushButton* spotDetailBtn_ = nullptr;
     QPushButton* spotFavBtn_ = nullptr;
     QPushButton* spotNavBtn_ = nullptr;
     QList<QPushButton*> recommendSceneBtns_;
@@ -253,6 +256,7 @@ private:
     QLabel* queryDetailHoursBadge_ = nullptr;
     QLabel* queryDetailRatingBadge_ = nullptr;
     QLabel* queryDetailHeatBadge_ = nullptr;
+    QPushButton* queryDetailMoreBtn_ = nullptr;
     QPushButton* queryFavBtn_ = nullptr;
     QWidget* queryAdvancedPanel_ = nullptr;
     QPushButton* queryAdvancedToggleBtn_ = nullptr;

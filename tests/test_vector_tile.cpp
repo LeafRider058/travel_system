@@ -680,6 +680,42 @@ void testRoadExtractorImprovements() {
         }
         check(!hasFerryNode, "浅蓝色水上轮渡/游船航线应被完全过滤，不得在开阔水面生成道路节点");
     }
+
+    // 7. 大画幅四象限路网（含被峡谷分隔的独立景区片区）：验证地标与服务设施均匀覆盖全部 4 个象限
+    {
+        QImage img(2048, 1536, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setPen(QPen(QColor(235, 225, 200, 255), 5, Qt::SolidLine, Qt::RoundCap));
+        // 左上 + 右上 + 左下连通主网
+        for (int y : {220, 420, 620}) p.drawLine(140, y, 1800, y);
+        for (int x : {220, 520, 820, 1220, 1560}) p.drawLine(x, 180, x, 660);
+        for (int y : {940, 1140, 1340}) p.drawLine(140, y, 860, y);
+        for (int x : {220, 520, 820}) p.drawLine(x, 620, x, 1380);
+        // 右下独立景区片区（模拟被索道/峡谷分隔的另一片游览区）
+        for (int y : {1020, 1200, 1360}) p.drawLine(1220, y, 1780, y);
+        for (int x : {1280, 1500, 1720}) p.drawLine(x, 980, x, 1400);
+        p.end();
+
+        ts::DirectedGraph g;
+        ts::ArrayList<ts::PoiInfo> pois;
+        const bool ok = MapRoadExtractor::extractFromRoadOnlyLayer(img, 2.0, site, &g, &pois);
+        check(ok, "2048x1536 大画幅多片区景区路网应成功提取");
+        bool quadPoi[4] = {false, false, false, false};
+        bool quadFac[4] = {false, false, false, false};
+        for (int i = 0; i < pois.size(); ++i) {
+            const auto& n = g.node(pois[i].nodeId);
+            const double px = n.x / 2.0;
+            const double py = -n.y / 2.0;
+            const int q = (py >= 768.0 ? 2 : 0) + (px >= 1024.0 ? 1 : 0);
+            if (pois[i].kind == ts::NodeKind::Facility) quadFac[q] = true;
+            else quadPoi[q] = true;
+        }
+        check(quadPoi[0] && quadPoi[1] && quadPoi[2] && quadPoi[3],
+              "大画幅景区的地标应均匀覆盖全部 4 个象限（含次级景区片区）");
+        check(quadFac[0] && quadFac[1] && quadFac[2] && quadFac[3],
+              "大画幅景区的服务设施应均匀覆盖全部 4 个象限（含次级景区片区）");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -747,12 +783,42 @@ void testAllScenicCoordinatesUnique() {
     bool allGridsInRange = true;
     for (int i = 0; i < 100; ++i) {
         const SiteGeo g = siteGeoFor(ts::Dataset::siteInfo(i));
-        if (g.gridX < 3 || g.gridX > 10 || g.gridY < 2 || g.gridY > 8 || g.zoom < 14 || g.zoom > 18) {
+        if (g.gridX < 3 || g.gridX > 12 || g.gridY < 2 || g.gridY > 10 || g.zoom < 14 || g.zoom > 18) {
             allGridsInRange = false;
             break;
         }
     }
-    check(allGridsInRange, "全部 100 个景区的网格尺寸与缩放层级均应在合法上限 [3..10]x[2..8] 内");
+    check(allGridsInRange, "全部 100 个景区的网格尺寸与缩放层级均应在合法上限 [3..12]x[2..10] 内");
+    check(siteGeoFor(ts::Dataset::siteInfo(1)).gridX >= 12 &&
+              siteGeoFor(ts::Dataset::siteInfo(1)).gridY >= 10,
+          "黄山应扩展至 12x10 以完整覆盖西海/北海/光明顶/迎客松/天都峰/云谷寺全核心景区");
+
+    // 推荐/检索双击跳转预置园区匹配：青海湖/黄山/神农架/九寨沟/长白山/武夷山/漓江/天山天池必须精准命中
+    // 已校准预置站点，同时跨城重名景点（北京故宫/瘦西湖/九华山/洛阳白云山/上海欢乐谷）绝不能误匹配
+    check(matchPresetSiteIndex(QStringLiteral("青海湖"), QStringLiteral("青海"), 37.0, 100.0, false) == 27,
+          "青海湖(目录湖心坐标 37.0,100.0)应匹配到已修正的预置站点 #27");
+    check(matchPresetSiteIndex(QStringLiteral("黄山"), QStringLiteral("安徽"), 30.125, 118.1667, false) == 1,
+          "黄山(省名仅安徽)应匹配到预置站点 #1");
+    check(matchPresetSiteIndex(QStringLiteral("九寨沟风景名胜区"), QStringLiteral("四川"), 33.2, 103.9, false) == 5,
+          "九寨沟风景名胜区应匹配到预置站点 #5");
+    check(matchPresetSiteIndex(QStringLiteral("神农架林区"), QStringLiteral("湖北"), 31.7457, 110.6746, false) == 24,
+          "神农架林区应匹配到预置站点 #24");
+    check(matchPresetSiteIndex(QStringLiteral("长白山脉"), QString(), 41.733, 128.067, false) == 8,
+          "长白山脉应匹配到预置站点 #8");
+    check(matchPresetSiteIndex(QStringLiteral("武夷山"), QStringLiteral("福建"), 27.7167, 117.6833, false) == 13,
+          "武夷山应匹配到预置站点 #13");
+    check(matchPresetSiteIndex(QStringLiteral("漓江"), QString(), 24.6331, 110.6333, false) == 29,
+          "漓江应匹配到预置站点 #29 桂林漓江");
+    check(matchPresetSiteIndex(QStringLiteral("天池"), QString(), 43.8858, 88.1325, false) == 26,
+          "新疆天池应匹配到预置站点 #26 天山天池");
+    check(matchPresetSiteIndex(QStringLiteral("故宫"), QStringLiteral("北京"), 39.9158, 116.3908, false) == -1,
+          "北京故宫绝不能误匹配到沈阳故宫");
+    check(matchPresetSiteIndex(QStringLiteral("瘦西湖"), QStringLiteral("江苏 扬州"), 32.405, 119.423, false) == -1,
+          "扬州瘦西湖绝不能误匹配到杭州西湖");
+    check(matchPresetSiteIndex(QStringLiteral("九华山"), QStringLiteral("安徽"), 30.483, 117.8, false) == -1,
+          "安徽九华山绝不能误匹配到陕西华山");
+    check(matchPresetSiteIndex(QStringLiteral("上海欢乐谷"), QStringLiteral("上海"), 31.095, 121.213, false) == -1,
+          "上海欢乐谷绝不能误匹配到深圳欢乐谷");
 }
 
 // ---------------------------------------------------------------------------

@@ -609,6 +609,7 @@ bool UserSession::setInterests(const QStringList& tags, QString* error) {
         return false;
     }
     persistQuietly();
+    emit interestsChanged(currentUid_);
     emit profileChanged(currentUid_);
     if (remoteBacked_ && remote_ != nullptr) {
         QString syncError;

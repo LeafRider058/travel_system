@@ -23,6 +23,14 @@ struct SiteGeo {
 
 SiteGeo siteGeoFor(const ts::SiteInfo& info);
 
+// 将景点目录或外部入口传入的「名称 + 地区 + WGS-84 坐标」精准匹配到内置预置园区（0..siteCount()-1）。
+// 命中后返回站点索引，使推荐/检索双击跳转与导航页已修正的完整地图严格一致；未命中返回 -1。
+int matchPresetSiteIndex(const QString& name,
+                         const QString& region,
+                         double wgsLat,
+                         double wgsLon,
+                         bool isCampus);
+
 // 精确中国国测局坐标系纠偏（精度 < 2 米）
 void wgs84ToGcj02(double wgsLat, double wgsLon, double& gcjLat, double& gcjLon);
 

@@ -23,6 +23,7 @@ struct PoiCandidate {
     std::string hours;     // 开放时间（可能为空）
     std::string ticket;    // 门票（可能为空）
     std::string tags;      // 以 ';' 分隔的标签串（可为空）
+    std::string website;   // 官方网站（可能为空）
     NodeKind kind = NodeKind::Attraction;
     double rating = 4.5;      // 评分 0~5
     double heat = 1000.0;     // 热度（浏览量或内部热度分）
